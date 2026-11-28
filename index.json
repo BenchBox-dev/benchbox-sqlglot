@@ -1,6 +1,13 @@
 {
   "batches": {},
   "items": {
+    "annotated-translation-patch-inventory-20261128": {
+      "claim": null,
+      "needs": [],
+      "priority": "medium",
+      "status": "open",
+      "title": "Inventory: which carried patches only stand in for missing types, and what annotate_types would retire or break"
+    },
     "carried-patch-drift-unseen-until-release-20261112": {
       "claim": null,
       "needs": [],
