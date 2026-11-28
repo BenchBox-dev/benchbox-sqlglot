@@ -1,0 +1,23 @@
+{
+  "acceptance": [
+    "Real-Doris evidence (version, queries, rows) recorded in context for ORDER BY, window ORDER BY and positional keys.",
+    "On a tree replayed on upstream main, tests/test_benchbox_null_ordering.py and the Doris Havoc byte-identity test pass, and null-ordering-engines still passes on the engines CI runs.",
+    "Any staged file applies in a fresh clone, and the drift probe and contract test pass."
+  ],
+  "context": "Found 2026-11-28 while resolving the drift issues opened against upstream main c891883e. Same detection gap as day-of-week-upstream-9365-drift-20261128: the probe compares text only.",
+  "description": "## Problem\nUpstream tobymao/sqlglot#9361 (785366d6, after v30.35.0) sets Doris to generate native NULLS FIRST/LAST in ORDER BY. The fork's null-ordering-source-semantics patch and its tests treat Doris as an engine without a NULLS clause and simulate placement with a CASE WHEN key IS NULL sort key. Every carried patch still applies, so the drift probe reports nothing, but on upstream main Doris now writes ORDER BY a NULLS LAST, b DESC NULLS FIRST, including in window ORDER BY and with positional keys.\n\nOn the replayed tree, 8 tests in tests/test_benchbox_null_ordering.py TestSimulatedPlacement fail: test_engines_without_a_nulls_clause_sort_on_a_case_key, test_positional_order_by_keeps_the_source_placement, test_window_frames_that_admit_an_extra_sort_key and test_range_offsets_keep_one_sort_key_and_warn, all using Doris as the example. tests/test_benchbox_doris_starrocks_generators.py::TestByteIdenticalToBenchBox::test_havoc_variants_match_the_text_benchbox_wrote also fails, because a Doris Havoc variant now ends ORDER BY ... NULLS LAST instead of the CASE keys. A refresh onto a tag containing #9361 will fail CI on them.\n\n## Change\nConfirm on a real Doris (the version BenchBox targets) that native NULLS FIRST/LAST works in ORDER BY, in window ORDER BY, and with positional keys, with the same rows. If it does, accept upstream's native output for Doris: move the simulated-placement tests to an engine that still lacks a NULLS clause, such as StarRocks or MySQL if that still holds upstream, and update the Doris golden text, staging any carried-patch change. If it does not, keep the fork's simulation for Doris and offer the evidence upstream under the annotated-repro rule in downstream/MAINTAINING.md.",
+  "links": [
+    "https://github.com/tobymao/sqlglot/pull/9361",
+    "https://github.com/BenchBox-dev/benchbox-sqlglot/pull/177"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-11-28T13:08:30Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "88165cf315580e21375f13c91a39af8d",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
