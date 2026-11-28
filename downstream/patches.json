@@ -1060,7 +1060,7 @@
         "tests.test_benchbox_null_ordering",
         "tests.test_benchbox_null_ordering_engines"
       ],
-      "reason": "The NULL placement each target writes for Netezza, DuckDB and ClickHouse sources, as golden text and as rows on every engine in CI (eight queries over six rows with two NULL keys: ASC and DESC with LIMIT, positional, GROUP BY, ROWS and RANGE window frames), written out by hand so the reference engine is not the only check."
+      "reason": "The NULL placement each target writes for Netezza, DuckDB and ClickHouse sources, as golden text and as rows on every engine in CI (eight queries over six rows with two NULL keys: ASC and DESC with LIMIT, positional, GROUP BY, ROWS and RANGE window frames), written out by hand so the reference engine is not the only check. Doris also runs hand-written native NULLS FIRST/LAST in ORDER BY, window ORDER BY (with and without a frame) and positional keys against CASE-key forms and DuckDB: Doris honours the clause, so upstream #9361 writing it natively and the fork writing CASE keys on v30.35.0 return the same rows, and tests/test_benchbox_null_ordering.py accepts either text for Doris and pins the simulation on the engines that still lack a clause."
     },
     {
       "id": "spark-databricks-regexp-trunc",

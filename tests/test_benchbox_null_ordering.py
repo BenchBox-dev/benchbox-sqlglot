@@ -64,9 +64,42 @@ class TestExplicitPlacement(unittest.TestCase):
             )
 
 
+class TestDorisPlacement(unittest.TestCase):
+    """Doris honours NULLS FIRST/LAST (``tests/test_benchbox_null_ordering_engines.py``).
+
+    Upstream writes the clause from #9361; v30.35.0 simulates it with a CASE key. Either keeps the
+    source placement, so these assertions hold on both bases and the rows are checked on Doris.
+    """
+
+    def check(self, query, native, simulated):
+        text = sql(query, "netezza", "doris")
+        self.assertIn(text, (native, simulated))
+
+    def test_plain_and_positional_order_by_keep_the_source_placement(self):
+        self.check(
+            "SELECT a, b FROM t ORDER BY a, b DESC",
+            "SELECT a, b FROM t ORDER BY a NULLS LAST, b DESC NULLS FIRST",
+            f"SELECT a, b FROM t ORDER BY {KEY.format('a')}, a, {KEY.format('b')} DESC, b DESC",
+        )
+        self.check(
+            "SELECT a, b FROM t ORDER BY 2, 1 DESC",
+            "SELECT a, b FROM t ORDER BY 2 NULLS LAST, 1 DESC NULLS FIRST",
+            f"SELECT a, b FROM t ORDER BY {KEY.format('b')}, 2, {KEY.format('a')} DESC, 1 DESC",
+        )
+
+    def test_window_order_by_keeps_the_source_placement(self):
+        for frame in ("", " ROWS BETWEEN 2 PRECEDING AND CURRENT ROW"):
+            with self.subTest(frame):
+                self.check(
+                    f"SELECT SUM(x) OVER (PARTITION BY p ORDER BY d{frame}) FROM t",
+                    f"SELECT SUM(x) OVER (PARTITION BY p ORDER BY d NULLS LAST{frame}) FROM t",
+                    f"SELECT SUM(x) OVER (PARTITION BY p ORDER BY {KEY.format('d')}, d{frame}) FROM t",
+                )
+
+
 class TestSimulatedPlacement(unittest.TestCase):
     def test_engines_without_a_nulls_clause_sort_on_a_case_key(self):
-        for dialect in ("tsql", "mysql", "doris", "starrocks", "questdb"):
+        for dialect in ("tsql", "mysql", "starrocks", "questdb"):
             with self.subTest(dialect):
                 self.assertEqual(
                     sql("SELECT a, b FROM t ORDER BY a, b DESC", "netezza", dialect),
@@ -78,7 +111,7 @@ class TestSimulatedPlacement(unittest.TestCase):
                 )
 
     def test_positional_order_by_keeps_the_source_placement(self):
-        for dialect in ("tsql", "mysql", "doris", "starrocks", "questdb"):
+        for dialect in ("tsql", "mysql", "starrocks", "questdb"):
             with self.subTest(dialect):
                 self.assertEqual(
                     sql("SELECT a, b FROM t ORDER BY 2, 1 DESC", "netezza", dialect),
@@ -86,7 +119,9 @@ class TestSimulatedPlacement(unittest.TestCase):
                 )
 
         self.assertEqual(
-            sql("SELECT a, SUM(b) AS s FROM t GROUP BY a ORDER BY 2 DESC, 1", "netezza", "doris"),
+            sql(
+                "SELECT a, SUM(b) AS s FROM t GROUP BY a ORDER BY 2 DESC, 1", "netezza", "starrocks"
+            ),
             "SELECT a, SUM(b) AS s FROM t GROUP BY a ORDER BY "
             f"{KEY.format('SUM(b)')} DESC, 2 DESC, {KEY.format('a')}, 1",
         )
@@ -111,7 +146,7 @@ class TestSimulatedPlacement(unittest.TestCase):
             " ROWS BETWEEN 2 PRECEDING AND CURRENT ROW",
             " RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
         )
-        for dialect in ("bigquery", "tsql", "mysql", "doris", "starrocks"):
+        for dialect in ("bigquery", "tsql", "mysql", "starrocks"):
             for frame in frames:
                 with self.subTest(f"{dialect}{frame}"):
                     self.assertEqual(
@@ -132,7 +167,7 @@ class TestSimulatedPlacement(unittest.TestCase):
                     )
 
     def test_range_offsets_keep_one_sort_key_and_warn(self):
-        for dialect in ("bigquery", "tsql", "mysql", "doris"):
+        for dialect in ("bigquery", "tsql", "mysql", "starrocks"):
             with self.subTest(dialect):
                 with self.assertLogs(generator_logger, level="WARNING") as logs:
                     text = sql(
