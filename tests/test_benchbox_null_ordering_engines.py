@@ -145,6 +145,93 @@ for _source in SOURCES:
 del _source, _name, _case
 
 
+def flag(key, nulls_first):
+    return (
+        f"CASE WHEN {key} IS NULL THEN {0 if nulls_first else 1} ELSE {1 if nulls_first else 0} END"
+    )
+
+
+# Hand-written, so independent of the sqlglot base: (native NULLS clause SQL, CASE-key SQL).
+NATIVE_PAIRS = {
+    "asc_nulls_first": (
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY k NULLS FIRST, id",
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY {flag('k', True)}, k, id",
+    ),
+    "asc_nulls_last": (
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY k NULLS LAST, id",
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY {flag('k', False)}, k, id",
+    ),
+    "desc_nulls_first": (
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY k DESC NULLS FIRST, id",
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY {flag('k', True)}, k DESC, id",
+    ),
+    "desc_nulls_last": (
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY k DESC NULLS LAST, id",
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY {flag('k', False)}, k DESC, id",
+    ),
+    "limit": (
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY k DESC NULLS LAST, id LIMIT 3",
+        f"SELECT id, k FROM ({ROWS}) AS t ORDER BY {flag('k', False)}, k DESC, id LIMIT 3",
+    ),
+    "positional": (
+        f"SELECT g, k, id FROM ({ROWS}) AS t ORDER BY 2 NULLS LAST, 3",
+        f"SELECT g, k, id FROM ({ROWS}) AS t ORDER BY {flag('k', False)}, 2, 3",
+    ),
+    "positional_desc": (
+        f"SELECT g, k, id FROM ({ROWS}) AS t ORDER BY 2 DESC NULLS FIRST, 3",
+        f"SELECT g, k, id FROM ({ROWS}) AS t ORDER BY {flag('k', True)}, 2 DESC, 3",
+    ),
+    "window": (
+        f"SELECT id, SUM(v) OVER (ORDER BY k NULLS LAST, id) AS s FROM ({ROWS}) AS t ORDER BY id",
+        f"SELECT id, SUM(v) OVER (ORDER BY {flag('k', False)}, k, id) AS s "
+        f"FROM ({ROWS}) AS t ORDER BY id",
+    ),
+    "window_rows": (
+        "SELECT id, SUM(v) OVER (ORDER BY k DESC NULLS FIRST, id "
+        f"ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s FROM ({ROWS}) AS t ORDER BY id",
+        f"SELECT id, SUM(v) OVER (ORDER BY {flag('k', True)}, k DESC, id "
+        f"ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s FROM ({ROWS}) AS t ORDER BY id",
+    ),
+    "window_range": (
+        "SELECT id, SUM(v) OVER (ORDER BY k DESC NULLS LAST "
+        f"RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s FROM ({ROWS}) AS t ORDER BY id",
+        f"SELECT id, SUM(v) OVER (ORDER BY {flag('k', False)}, k DESC "
+        f"RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS s FROM ({ROWS}) AS t ORDER BY id",
+    ),
+    "window_partition": (
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY k DESC NULLS LAST, id) AS n "
+        f"FROM ({ROWS}) AS t ORDER BY id",
+        f"SELECT id, ROW_NUMBER() OVER (PARTITION BY g ORDER BY {flag('k', False)}, k DESC, id) AS n "
+        f"FROM ({ROWS}) AS t ORDER BY id",
+    ),
+}
+
+
+@requires_engine("doris")
+class TestDorisNativeNullsClause(unittest.TestCase):
+    """Doris honours NULLS FIRST/LAST in ORDER BY and window ORDER BY, as upstream #9361 writes."""
+
+    def test_native_clause_matches_case_keys_and_duckdb(self):
+        for key, (native, simulated) in NATIVE_PAIRS.items():
+            with self.subTest(key):
+                with engines.connect("doris") as connection:
+                    native_rows = normalise(connection.execute(native))
+                    case_rows = normalise(connection.execute(simulated))
+                self.assertEqual(native_rows, case_rows)
+                if engines.is_available("duckdb"):
+                    with engines.connect("duckdb") as connection:
+                        self.assertEqual(native_rows, normalise(connection.execute(native)))
+
+    def test_native_clause_places_nulls(self):
+        with engines.connect("doris") as connection:
+            first = normalise(connection.execute(NATIVE_PAIRS["asc_nulls_first"][0]))
+            last = normalise(connection.execute(NATIVE_PAIRS["asc_nulls_last"][0]))
+            positional = normalise(connection.execute(NATIVE_PAIRS["positional_desc"][0]))
+        self.assertEqual(first[:2], [(2, None), (4, None)])
+        self.assertEqual(last[-2:], [(2, None), (4, None)])
+        self.assertEqual([row[1] for row in positional[:2]], [None, None])
+
+
 class TestSQLiteIndexNullOrdering(unittest.TestCase):
     @requires_engine("sqlite")
     def test_duckdb_create_index_executes_on_sqlite(self):
