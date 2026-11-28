@@ -4,6 +4,7 @@
     "Every dialect whose day-of-week output changes from the fork's pinned text has engine evidence (rows equal to DuckDB or PostgreSQL) for the new text, or keeps the fork's lowering.",
     "The staged file applies in a fresh clone (no local preimage blobs), and the drift probe and contract test pass."
   ],
+  "closing_note": "Done 2026-11-28. BenchBox-dev/benchbox-sqlglot#179 merged as e6e6c81c (version 30.35.0.8). Cause: upstream #9365 makes the DuckDB parser read EXTRACT(DOW FROM x) as DayOfWeek(zero_based=True), so the fork's extract_sql hooks no longer see DuckDB-read input. Fix: the SQLite generator sets DAYOFWEEK_ZERO_BASED = True and adds _native_dayofweek_sql, which routes through the existing STRFTIME('%w') lowering and keeps the numeric-operand refusal. Both are unused before #9365, so v30.35.0 output is unchanged. Snowflake and DuckDB accept upstream's DAYOFWEEK(x) spelling: DuckDB 2.0.1 returns 0-6 Sunday-based for both spellings over a full week; Snowflake rests on its documentation. Evidence: SQLite 3.53.1 STRFTIME output matches DuckDB over 2019-01-06..13; tests/test_benchbox_extract_parts.py passes on fork main and on the upstream-main tree (c891883e) replayed from a fresh clone, where the drift probe reports every carried patch applies; all 20 PR checks passed. Left as before: on v30.35.0 a one-based DayOfWeek on SQLite still writes DAY_OF_WEEK(x); upstream's path writes a valid STRFTIME(...) + 1.",
   "context": "Found 2026-11-28 while resolving the drift issues opened by the controller against upstream main (#163 to #175). The drift probe compares text only, so semantic drift in fork-owned modules shows up only in tests.",
   "description": "## Problem\nUpstream tobymao/sqlglot#9365 (8da47dc5, after v30.35.0) changes day-of-week generation across dialects in sqlglot/generator.py and sqlglot/dialects/dialect.py (new DAYOFWEEK_NAME and DAYOFWEEK_ZERO_BASED generator attributes). Every carried patch still applies, so the drift probe reports nothing, but on upstream main the fork's extract-parts module and extract-day-epoch-generators no longer control the output:\n- SQLite: EXTRACT(DOW FROM x) from PostgreSQL becomes (DAY_OF_WEEK(x) - 1), and SQLite fails with \"no such function: DAY_OF_WEEK\". The fork writes CAST(STRFTIME('%w', x) AS INTEGER).\n- Snowflake: DAYOFWEEK(x) instead of the fork's DATE_PART(DAYOFWEEK, x).\n- DuckDB: DAYOFWEEK(x) instead of EXTRACT(DAYOFWEEK FROM x).\n- SQLite also no longer raises for an operand typed as a number.\n\nOn the replayed tree, 9 tests in tests/test_benchbox_extract_parts.py fail: TestDayOfWeek, TestShapes.test_day_of_week and three TestSQLiteExecution tests. A refresh onto a tag containing #9365 will fail CI on them.\n\n## Change\nDecide per dialect whether upstream's new output is correct on the real engine; Snowflake and DuckDB may only be different spellings. Keep or restore the fork's lowering where upstream is wrong (SQLite at least). Stage the result as downstream/staged/<entry>.patch for the carried entry that owns the code (probably extract-day-epoch-generators). If the fix needs a code change while every carried patch still applies, put it in the staged file of the earliest conflicting entry, or restage, as downstream/MAINTAINING.md describes. Update pinned test text only where upstream's output is engine-verified equivalent.\n\n## How to reproduce\nIn a fresh clone of the fork, replay the carried patches on upstream main with downstream.refresh (probe, or candidate plus apply_entry), then run tests/test_benchbox_extract_parts.py. On 2026-11-28 against upstream main c891883e, the 9 failures appeared with only the sqlite-temporal-lowering and empty-group-by-generator staged files in place.",
   "links": [
@@ -26,6 +27,15 @@
       "generation": "bc73616eaaa74cac894c1e8d515657f5",
       "op": "take",
       "op_id": "235a7e7f47edf87ee2989abd37f07054",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-11-28T14:03:46Z",
+      "client": "omp-coding-agent",
+      "generation": "bc73616eaaa74cac894c1e8d515657f5",
+      "op": "finish",
+      "op_id": "75c02c76666e2d34c9210c00e51eb31c",
       "session_id": "89a3c703264a431490f08b5cc9183389"
     }
   ]
