@@ -65,11 +65,27 @@ def translate(sql, dialect):
     return tree.sql(dialect, identify=True)
 
 
+DORIS_NATIVE_TAIL = "ORDER BY `l_returnflag` NULLS LAST, `l_linestatus` NULLS LAST"
+DORIS_CASE_TAIL = (
+    "ORDER BY CASE WHEN `l_returnflag` IS NULL THEN 1 ELSE 0 END, `l_returnflag`, "
+    "CASE WHEN `l_linestatus` IS NULL THEN 1 ELSE 0 END, `l_linestatus`"
+)
+
+
+def as_benchbox_wrote(sql, dialect):
+    # Doris honours NULLS LAST; upstream writes it from #9361 where v30.35.0 wrote the CASE keys.
+    # The rows are identical on Doris (tests/test_benchbox_null_ordering_engines.py), so only that
+    # tail may differ and the rest stays byte for byte.
+    if dialect == "doris" and sql.endswith(DORIS_NATIVE_TAIL):
+        return sql.removesuffix(DORIS_NATIVE_TAIL) + DORIS_CASE_TAIL
+    return sql
+
+
 class TestByteIdenticalToBenchBox(unittest.TestCase):
     def test_havoc_variants_match_the_text_benchbox_wrote(self):
         for query_id, dialect, sql, expected in BENCHBOX_OUTPUT:
             with self.subTest(query=query_id, dialect=dialect):
-                self.assertEqual(translate(sql, dialect), expected)
+                self.assertEqual(as_benchbox_wrote(translate(sql, dialect), dialect), expected)
 
 
 class TestNamedWindows(unittest.TestCase):
