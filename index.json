@@ -29,6 +29,13 @@
       "status": "done",
       "title": "Converge the fork SQLite interval and HAVING patches with upstream #9240 and #9286"
     },
+    "day-of-week-upstream-9365-drift-20261128": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Reconcile the fork's day-of-week lowering with upstream #9365 before the next refresh; SQLite would get DAY_OF_WEEK, which it lacks"
+    },
     "delivery-recovery-without-push-runs-20261126": {
       "claim": null,
       "needs": [],

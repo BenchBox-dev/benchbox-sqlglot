@@ -1,0 +1,23 @@
+{
+  "acceptance": [
+    "On a tree replayed on upstream main with the staged files, tests/test_benchbox_extract_parts.py passes, including the SQLite execution tests.",
+    "Every dialect whose day-of-week output changes from the fork's pinned text has engine evidence (rows equal to DuckDB or PostgreSQL) for the new text, or keeps the fork's lowering.",
+    "The staged file applies in a fresh clone (no local preimage blobs), and the drift probe and contract test pass."
+  ],
+  "context": "Found 2026-11-28 while resolving the drift issues opened by the controller against upstream main (#163 to #175). The drift probe compares text only, so semantic drift in fork-owned modules shows up only in tests.",
+  "description": "## Problem\nUpstream tobymao/sqlglot#9365 (8da47dc5, after v30.35.0) changes day-of-week generation across dialects in sqlglot/generator.py and sqlglot/dialects/dialect.py (new DAYOFWEEK_NAME and DAYOFWEEK_ZERO_BASED generator attributes). Every carried patch still applies, so the drift probe reports nothing, but on upstream main the fork's extract-parts module and extract-day-epoch-generators no longer control the output:\n- SQLite: EXTRACT(DOW FROM x) from PostgreSQL becomes (DAY_OF_WEEK(x) - 1), and SQLite fails with \"no such function: DAY_OF_WEEK\". The fork writes CAST(STRFTIME('%w', x) AS INTEGER).\n- Snowflake: DAYOFWEEK(x) instead of the fork's DATE_PART(DAYOFWEEK, x).\n- DuckDB: DAYOFWEEK(x) instead of EXTRACT(DAYOFWEEK FROM x).\n- SQLite also no longer raises for an operand typed as a number.\n\nOn the replayed tree, 9 tests in tests/test_benchbox_extract_parts.py fail: TestDayOfWeek, TestShapes.test_day_of_week and three TestSQLiteExecution tests. A refresh onto a tag containing #9365 will fail CI on them.\n\n## Change\nDecide per dialect whether upstream's new output is correct on the real engine; Snowflake and DuckDB may only be different spellings. Keep or restore the fork's lowering where upstream is wrong (SQLite at least). Stage the result as downstream/staged/<entry>.patch for the carried entry that owns the code (probably extract-day-epoch-generators). If the fix needs a code change while every carried patch still applies, put it in the staged file of the earliest conflicting entry, or restage, as downstream/MAINTAINING.md describes. Update pinned test text only where upstream's output is engine-verified equivalent.\n\n## How to reproduce\nIn a fresh clone of the fork, replay the carried patches on upstream main with downstream.refresh (probe, or candidate plus apply_entry), then run tests/test_benchbox_extract_parts.py. On 2026-11-28 against upstream main c891883e, the 9 failures appeared with only the sqlite-temporal-lowering and empty-group-by-generator staged files in place.",
+  "links": [
+    "https://github.com/tobymao/sqlglot/pull/9365",
+    "https://github.com/BenchBox-dev/benchbox-sqlglot/pull/177"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-11-28T13:08:22Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "3903506d3e37a686f6d6a5a20d029ac8",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
