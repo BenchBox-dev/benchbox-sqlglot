@@ -85,7 +85,7 @@
         "https://github.com/tobymao/sqlglot/issues/9385",
         "https://github.com/tobymao/sqlglot/pull/9386"
       ],
-      "upstream_reason": "Offered as tobymao/sqlglot#9385 and fixed upstream by #9386 after v30.35.0: SQLite now writes YEAR, MONTH and DAY extraction of a typed DATE as CAST(STRFTIME(...) AS INTEGER), as this patch does. The patch stays carried until a refresh onto a tag that contains #9386 compares the two outputs and retires the parts upstream now covers.",
+      "upstream_reason": "Offered as tobymao/sqlglot#9385; upstream fixed it with its own change, #9386, after v30.35.0. Upstream writes YEAR, MONTH, DAY, QUARTER and DOY of a typed DATE with STRFTIME, cast to INTEGER only when the EXTRACT is typed as an integer and otherwise to REAL. Input without type annotation, which is how BenchBox calls sqlglot, and PostgreSQL input both get REAL; this patch writes INTEGER. The staged sqlite-temporal-lowering resolution keeps this patch's INTEGER output and adopts upstream's QUARTER and DOY, so the patch stays carried.",
       "depends": [
         "postgres-extract-return-types"
       ],
