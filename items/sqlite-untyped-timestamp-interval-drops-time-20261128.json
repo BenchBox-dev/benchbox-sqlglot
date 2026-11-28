@@ -1,0 +1,22 @@
+{
+  "acceptance": [
+    "A test pins the repro above and passes with rows equal to DuckDB on SQLite, or a documented refusal (UnsupportedError) where the base type cannot be proven.",
+    "TPC-DS Q21/Q40-shaped DATE predicates keep their current output.",
+    "The BenchBox strict-mode question is answered in context."
+  ],
+  "context": "Found 2026-11-28 by the annotated-translation inventory (annotated-translation-patch-inventory-20261128) and reproduced independently on fork main.",
+  "description": "## Problem\nOn fork main (30.35.0.x), with no type annotation (how BenchBox calls sqlglot), PostgreSQL or DuckDB `SELECT COUNT(*) FROM t WHERE ts + INTERVAL '1' DAY >= TIMESTAMP '2024-01-02 12:00:00'` becomes `DATE(ts, '1 DAY') >= DATETIME('2024-01-02 12:00:00')`. SQLite 3.53.1 returns 0 rows for rows 2024-01-01 06:00 and 18:00; DuckDB 2.0.1 returns 1. sqlglot only logs \"SQLite DATE() may discard the time in interval arithmetic\" (unsupported), so non-strict callers get wrong rows. The fork's DATE + interval stays DATE policy (sqlite-date-interval-arithmetic) treats an operand of unknown type as DATE. With annotate_types and a TIMESTAMP schema, both upstream and the fork write DATETIME and are correct.\n\n## Change\nDecide the unknown-type default: write DATETIME(...) for an unknown-type base unless it is proven DATE (DATE literal, CAST AS DATE, CURRENT_DATE, a mark_date_columns column), or keep DATE and raise. Check which BenchBox benchmarks have TIMESTAMP columns translated to SQLite (NYC Taxi, ClickBench) and whether BenchBox runs SQLite translation in strict mode; if strict, this already raises rather than returning wrong rows.\n\n## Guardrails\nTPC-DS Q21 and Q40 rely on DATE + interval staying DATE for DATE columns (BenchBox marks them with mark_date_columns); keep those results. Any output change needs SQLite-vs-DuckDB row evidence. Follow downstream/MAINTAINING.md for carried-patch edits and staging.",
+  "links": [
+    "https://github.com/tobymao/sqlglot/issues/9391"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-11-28T13:33:40Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "d81873bcc3a2dfbd2aac251e5615f43b",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}

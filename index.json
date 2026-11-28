@@ -214,6 +214,13 @@
       "status": "done",
       "title": "Fork App readiness reports ready even when the installation has excess write permissions"
     },
+    "sqlite-untyped-timestamp-interval-drops-time-20261128": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "SQLite: ts + INTERVAL on an untyped TIMESTAMP column is written with DATE() and drops the time, returning wrong rows"
+    },
     "stage-drift-resolutions-before-upstream-tags-20261117": {
       "claim": null,
       "needs": [],
