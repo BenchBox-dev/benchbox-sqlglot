@@ -51,10 +51,15 @@
       "title": "null"
     },
     "doris-native-null-ordering-upstream-9361-drift-20261128": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-11-29T14:04:20Z",
+        "generation": "4b52d3ed223d440687784c307cb27ace",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
+      },
       "needs": [],
       "priority": "medium",
-      "status": "open",
+      "status": "active",
       "title": "Reconcile the fork's simulated NULL placement with upstream #9361, which makes Doris write NULLS FIRST/LAST natively"
     },
     "drift-probe-stops-at-first-failing-patch-20261117": {
