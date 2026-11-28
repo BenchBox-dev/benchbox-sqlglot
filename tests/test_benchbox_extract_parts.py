@@ -42,11 +42,13 @@ def translate(sql, dialect):
 
 
 class TestShapes(unittest.TestCase):
-    def extract(self, sql):
-        return parse_one(sql, read="duckdb").find(exp.Extract)
+    def extract(self, sql, read="duckdb"):
+        return parse_one(sql, read=read).find(exp.Extract)
 
     def test_day_of_week(self):
-        self.assertTrue(is_day_of_week(self.extract(DOW)))
+        # DuckDB's parser reads EXTRACT(DOW FROM x) as exp.DayOfWeek once upstream has #9365, so
+        # PostgreSQL, which keeps the exp.Extract on every base, supplies the shape
+        self.assertTrue(is_day_of_week(self.extract(DOW, "postgres")))
         self.assertFalse(is_day_of_week(self.extract(EPOCH)))
 
     def test_epoch_difference_returns_both_operands(self):
@@ -64,6 +66,22 @@ class TestShapes(unittest.TestCase):
                 self.assertIsNone(epoch_difference(self.extract(sql)))
 
 
+# Snowflake's DATE_PART(DAYOFWEEK, x) and DAYOFWEEK(x) are the same Sunday = 0 count, and so are
+# DuckDB's EXTRACT(DAYOFWEEK FROM x) and DAYOFWEEK(x) (TestDuckDBReference executes both over a
+# week). Upstream writes the function form since #9365 (exp.DayOfWeek with zero_based set), the
+# fork's EXTRACT path writes the other, so either is accepted.
+DOW_SPELLINGS = {
+    "snowflake": (
+        "SELECT DATE_PART(DAYOFWEEK, pickup_datetime) AS dow FROM trips",
+        "SELECT DAYOFWEEK(pickup_datetime) AS dow FROM trips",
+    ),
+    "duckdb": (
+        "SELECT EXTRACT(DAYOFWEEK FROM pickup_datetime) AS dow FROM trips",
+        "SELECT DAYOFWEEK(pickup_datetime) AS dow FROM trips",
+    ),
+}
+
+
 class TestDayOfWeek(unittest.TestCase):
     def test_every_dialect(self):
         for dialect, expected in {
@@ -72,11 +90,23 @@ class TestDayOfWeek(unittest.TestCase):
             "databricks": "SELECT (DAYOFWEEK(pickup_datetime) - 1) AS dow FROM trips",
             "singlestore": "SELECT (DAYOFWEEK(pickup_datetime) - 1) AS dow FROM trips",
             "sqlite": "SELECT CAST(STRFTIME('%w', pickup_datetime) AS INTEGER) AS dow FROM trips",
-            "snowflake": "SELECT DATE_PART(DAYOFWEEK, pickup_datetime) AS dow FROM trips",
-            "duckdb": "SELECT EXTRACT(DAYOFWEEK FROM pickup_datetime) AS dow FROM trips",
         }.items():
             with self.subTest(dialect=dialect):
                 self.assertEqual(translate(DOW, dialect), expected)
+
+        for dialect, spellings in DOW_SPELLINGS.items():
+            with self.subTest(dialect=dialect):
+                self.assertIn(translate(DOW, dialect), spellings)
+
+    def test_postgres_source_reaches_the_same_lowerings(self):
+        # PostgreSQL's EXTRACT(DOW ...) is an exp.Extract on every base; it must write what the
+        # DuckDB source writes (the Sunday = 0 count is the same in both)
+        for dialect in ("bigquery", "spark", "databricks", "singlestore", "sqlite"):
+            with self.subTest(dialect=dialect):
+                self.assertEqual(
+                    sqlglot.transpile(DOW, read="postgres", write=dialect)[0],
+                    translate(DOW, dialect),
+                )
 
     def test_group_by_and_in_list(self):
         self.assertEqual(
@@ -204,6 +234,13 @@ TRIPS = [
     ("2019-01-09 12:00:00", "2019-01-09 13:00:00", "2019-01-09 11:55:00"),
 ]
 EXPECTED_DOW = [6, 0, 3]
+# 2019-01-06 is a Sunday: every weekday, then Sunday again, at the start and end of the day
+WEEK = [
+    (f"2019-01-{day:02d} {clock}", f"2019-01-{day:02d} {clock}", f"2019-01-{day:02d} {clock}")
+    for day in range(6, 14)
+    for clock in ("00:00:00", "23:59:59")
+]
+EXPECTED_WEEK = [day % 7 for day in range(0, 8) for _ in (0, 1)]
 EXPECTED_SECONDS = [
     (datetime.datetime.fromisoformat(d) - datetime.datetime.fromisoformat(p)).total_seconds()
     for p, d, _ in TRIPS
@@ -218,14 +255,21 @@ class ExtractExecution:
     ENGINE = ""
     DIALECT = ""
 
-    def trips(self):
+    def trips(self, rows=TRIPS):
         raise NotImplementedError
 
-    def execute(self, sql):
+    def execute(self, sql, rows=TRIPS):
         with engines.connect(self.ENGINE) as connection:
             return connection.execute(
-                translate(sql, self.DIALECT).replace(" FROM trips", self.trips())
+                translate(sql, self.DIALECT).replace(" FROM trips", self.trips(rows))
             )
+
+    def test_day_of_week_over_a_full_week(self):
+        result = self.execute(
+            "SELECT EXTRACT(DOW FROM pickup_datetime) AS dow FROM trips ORDER BY pickup_datetime",
+            WEEK,
+        )
+        self.assertEqual([int(r[0]) for r in result], EXPECTED_WEEK)
 
     def test_day_of_week(self):
         rows = self.execute(
@@ -264,10 +308,10 @@ class ExtractExecution:
 class TestSQLiteExecution(ExtractExecution, unittest.TestCase):
     ENGINE = DIALECT = "sqlite"
 
-    def trips(self):
+    def trips(self, rows=TRIPS):
         rows = " UNION ALL ".join(
             f"SELECT '{p}' AS pickup_datetime, '{d}' AS dropoff_datetime, '{r}' AS request_datetime"
-            for p, d, r in TRIPS
+            for p, d, r in rows
         )
         return f" FROM ({rows}) AS trips"
 
@@ -277,11 +321,11 @@ class TestSparkExecution(ExtractExecution, unittest.TestCase):
     ENGINE = "pyspark"
     DIALECT = "spark"
 
-    def trips(self):
+    def trips(self, rows=TRIPS):
         rows = " UNION ALL ".join(
             f"SELECT CAST('{p}' AS TIMESTAMP) AS pickup_datetime, CAST('{d}' AS TIMESTAMP) AS "
             f"dropoff_datetime, CAST('{r}' AS TIMESTAMP) AS request_datetime"
-            for p, d, r in TRIPS
+            for p, d, r in rows
         )
         return f" FROM ({rows}) AS trips"
 
@@ -290,11 +334,11 @@ class TestSparkExecution(ExtractExecution, unittest.TestCase):
 class TestDuckDBReference(unittest.TestCase):
     """The source dialect returns the values the other engines are compared with."""
 
-    def run_source(self, sql):
+    def run_source(self, sql, trips=TRIPS):
         rows = " UNION ALL ".join(
             f"SELECT TIMESTAMP '{p}' AS pickup_datetime, TIMESTAMP '{d}' AS dropoff_datetime, "
             f"TIMESTAMP '{r}' AS request_datetime"
-            for p, d, r in TRIPS
+            for p, d, r in trips
         )
         with engines.connect("duckdb") as connection:
             return connection.execute(sql.replace(" FROM trips", f" FROM ({rows}) AS trips"))
@@ -304,6 +348,12 @@ class TestDuckDBReference(unittest.TestCase):
         self.assertEqual([int(r[0]) for r in rows], EXPECTED_DOW)
         rows = self.run_source(EPOCH + " ORDER BY pickup_datetime")
         self.assertEqual(numbers(rows), [(s,) for s in EXPECTED_SECONDS])
+
+    def test_every_accepted_day_of_week_spelling_counts_from_sunday(self):
+        for spelling in DOW_SPELLINGS["duckdb"] + (translate(DOW, "duckdb"),):
+            with self.subTest(spelling=spelling):
+                rows = self.run_source(spelling + " ORDER BY pickup_datetime", WEEK)
+                self.assertEqual([int(r[0]) for r in rows], EXPECTED_WEEK)
 
 
 if __name__ == "__main__":

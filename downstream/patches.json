@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.35.0.7",
+  "version": "30.35.0.8",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.35.0",
@@ -1202,7 +1202,7 @@
       "tests": [
         "tests.test_benchbox_extract_parts"
       ],
-      "reason": "is_day_of_week and epoch_difference find EXTRACT(DOW FROM x) and EXTRACT(EPOCH FROM (a - b)) so each generator can write them in its own functions; the tests pin every dialect's text and execute the output on SQLite and PySpark against DuckDB (the NYC Taxi source) and hand-computed values."
+      "reason": "is_day_of_week and epoch_difference find EXTRACT(DOW FROM x) and EXTRACT(EPOCH FROM (a - b)) so each generator can write them in its own functions; the tests pin every dialect's text (Snowflake and DuckDB accept the EXTRACT and the DAYOFWEEK spelling, which DuckDB executes to the same rows over a week) and execute the output on SQLite and PySpark against DuckDB (the NYC Taxi source) and hand-computed values."
     },
     {
       "id": "extract-day-epoch-generators",
@@ -1227,7 +1227,7 @@
       "tests": [
         "tests.test_benchbox_extract_parts"
       ],
-      "reason": "EXTRACT(DOW FROM x) is (EXTRACT(DAYOFWEEK FROM x) - 1) on BigQuery, (DAYOFWEEK(x) - 1) on Spark, Databricks and SingleStore and CAST(STRFTIME('%w', x) AS INTEGER) on SQLite; EXTRACT(EPOCH FROM (a - b)) is a difference of UNIX_SECONDS(TIMESTAMP(.)) on BigQuery, of UNIX_TIMESTAMP(.) on Spark and Databricks, of CAST(STRFTIME('%s', .) AS INTEGER) on SQLite, (DATEDIFF(second, b, a)) on Snowflake and TIMESTAMPDIFF(SECOND, b, a) on SingleStore, where the MySQL form UNIX_TIMESTAMP((a - b)) subtracted two datetimes as numbers. These engines had left the field in the output (BigQuery, Spark, Databricks, SQLite) or computed a wrong number (SingleStore, Snowflake's DATE_PART of a difference). Output matches the regexes BenchBox's NYC Taxi benchmark applied, except on SingleStore where the epoch difference is now correct.",
+      "reason": "EXTRACT(DOW FROM x) is (EXTRACT(DAYOFWEEK FROM x) - 1) on BigQuery, (DAYOFWEEK(x) - 1) on Spark, Databricks and SingleStore and CAST(STRFTIME('%w', x) AS INTEGER) on SQLite; EXTRACT(EPOCH FROM (a - b)) is a difference of UNIX_SECONDS(TIMESTAMP(.)) on BigQuery, of UNIX_TIMESTAMP(.) on Spark and Databricks, of CAST(STRFTIME('%s', .) AS INTEGER) on SQLite, (DATEDIFF(second, b, a)) on Snowflake and TIMESTAMPDIFF(SECOND, b, a) on SingleStore, where the MySQL form UNIX_TIMESTAMP((a - b)) subtracted two datetimes as numbers. These engines had left the field in the output (BigQuery, Spark, Databricks, SQLite) or computed a wrong number (SingleStore, Snowflake's DATE_PART of a difference). Output matches the regexes BenchBox's NYC Taxi benchmark applied, except on SingleStore where the epoch difference is now correct. Upstream #9365 reads DuckDB's EXTRACT(DOW FROM x) as exp.DayOfWeek with zero_based set, which the SQLite generator would write as DAY_OF_WEEK(x) (a function SQLite lacks) without the DAYOFWEEK_ZERO_BASED flag and the _native_dayofweek_sql hook this patch adds; both are unused on bases before #9365. Snowflake then writes DAYOFWEEK(x) and DuckDB DAYOFWEEK(x) for the same Sunday = 0 count, which the tests accept.",
       "patch": "downstream/patches/extract-day-epoch-generators.patch"
     },
     {

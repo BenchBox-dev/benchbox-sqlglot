@@ -237,6 +237,9 @@ class SQLiteGenerator(generator.Generator):
     # SQLite's indexed-column grammar (CREATE INDEX) has no NULLS FIRST/LAST
     # clause, so index key definitions drop the null ordering ORDER BY keeps.
     INDEX_NULL_ORDERING_SUPPORTED = False
+    # Upstream's DayOfWeek generation reads this (the attribute is unused before it): SQLite
+    # counts weekdays from Sunday = 0 in STRFTIME('%w'), and has no DAY_OF_WEEK function
+    DAYOFWEEK_ZERO_BASED = True
     SELECT_KINDS = ()
     TRY_SUPPORTED = False
     SUPPORTS_UESCAPE = False
@@ -533,6 +536,11 @@ class SQLiteGenerator(generator.Generator):
             "(YEAR/MONTH/DAY for a DATE) with integer or decimal return semantics"
         )
         return super().extract_sql(expression)
+
+    def _native_dayofweek_sql(self, expression: exp.DayOfWeek) -> str:
+        # Written as EXTRACT(DOW FROM x) so it takes the STRFTIME lowering and its refusal of
+        # an operand typed as a number
+        return self.sql(exp.Extract(this=exp.var("DOW"), expression=expression.this.copy()))
 
     def insert_sql(self, expression: exp.Insert) -> str:
         if expression.args.get("ignore"):

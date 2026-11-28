@@ -132,7 +132,7 @@ index 19b6493..c79a592 100644
          return generator.Generator.ignorenulls_sql(self, expression)
  
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 60f5f77..c16b85e 100644
+index 60f5f77..a5923d7 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -17,6 +17,7 @@ from sqlglot.dialects.dialect import (
@@ -151,7 +151,17 @@ index 60f5f77..c16b85e 100644
  }
  DATE_PARTS = {"YEAR", "MONTH", "DAY"}
  TRUNC_FORMATS = {
-@@ -514,6 +516,18 @@ class SQLiteGenerator(generator.Generator):
+@@ -235,6 +237,9 @@ class SQLiteGenerator(generator.Generator):
+     # SQLite's indexed-column grammar (CREATE INDEX) has no NULLS FIRST/LAST
+     # clause, so index key definitions drop the null ordering ORDER BY keeps.
+     INDEX_NULL_ORDERING_SUPPORTED = False
++    # Upstream's DayOfWeek generation reads this (the attribute is unused before it): SQLite
++    # counts weekdays from Sunday = 0 in STRFTIME('%w'), and has no DAY_OF_WEEK function
++    DAYOFWEEK_ZERO_BASED = True
+     SELECT_KINDS = ()
+     TRY_SUPPORTED = False
+     SUPPORTS_UESCAPE = False
+@@ -514,12 +519,29 @@ class SQLiteGenerator(generator.Generator):
                      exp.DType.INT,
                  )
              )
@@ -170,3 +180,14 @@ index 60f5f77..c16b85e 100644
          self.unsupported(
              "SQLite EXTRACT requires a YEAR to SECOND field of an input of unknown type "
              "(YEAR/MONTH/DAY for a DATE) with integer or decimal return semantics"
+         )
+         return super().extract_sql(expression)
+ 
++    def _native_dayofweek_sql(self, expression: exp.DayOfWeek) -> str:
++        # Written as EXTRACT(DOW FROM x) so it takes the STRFTIME lowering and its refusal of
++        # an operand typed as a number
++        return self.sql(exp.Extract(this=exp.var("DOW"), expression=expression.this.copy()))
++
+     def insert_sql(self, expression: exp.Insert) -> str:
+         if expression.args.get("ignore"):
+             expression.set("ignore", False)
