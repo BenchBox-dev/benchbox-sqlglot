@@ -243,6 +243,15 @@
       "status": "done",
       "title": "Stage the nine SQLite patches that conflict with upstream v30.34.0 and merge the refresh"
     },
+    "refresh-version-rewrite-pins-only-20261201": {
+      "claim": null,
+      "needs": [
+        "refresh-strict-apply-everywhere-20261201"
+      ],
+      "priority": "medium",
+      "status": "open",
+      "title": "Stop the refresh version rewrite from editing history in prose, and repair the false runbook and manifest text"
+    },
     "remove-upstream-main-probe-and-staging-20261201": {
       "claim": null,
       "needs": [

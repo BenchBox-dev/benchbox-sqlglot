@@ -1,0 +1,19 @@
+{
+  "acceptance": [
+    "A test shows a prose sentence with an old version survives the rewrite while pins and command examples update.",
+    "The stranded-version line, the #9323 line, the one-owner claim and the Doris manifest text are correct on main (quoted before/after in the PR).",
+    "SHIP verdict before merge, recorded on this item."
+  ],
+  "context": "Owner decisions 2026-12-01 (choice dialogs, after the adversarial review of the fork's refresh process): (1) stop watching upstream main; refresh only on tags. (2) Resolve conflicts on the refresh branch at tag time; remove staged resolutions. (3) Hands-off means a conflict-free tag reaches BenchBox with no one acting; a conflicting tag gets a hand refresh within 5 working days of its issue, with conflict count and minutes recorded. (4) Theseus review with the shared benchbox-review App; SHIP required before merge; conflict-free controller refreshes bypass review by ruleset; agent does the settings it can, owner installs the App if the API refuses and pastes the secrets agents cannot read; local review until the hosted gate is live. (5) Measured SQLite consolidation spike. (6) Wrong-rows SQLite case: fail loudly in BenchBox, pin the typed case in the fork. These supersede the 2026-11-14 (daily probe) and 2026-11-17 (staging; certification definition) decisions.",
+  "description": "## Problem\n`follow_base_version` (downstream/refresh.py, `BASE_VERSION_FILES`) rewrites every old version string in the listed files, including history. MAINTAINING.md now wrongly says the stranded version was 30.36.0.2 (it was 30.35.0.2) and that BigQuery #9323 landed from v30.36.0 (it was v30.35.0). MAINTAINING.md also says each file belongs to one manifest entry, which is false (11 carried patches edit sqlite.py), and the Doris manifest text is stale.\n\n## Change\nLimit the rewrite to anchored version pins and command examples; prose keeps its versions. Repair the false lines and the Doris manifest text; replace the one-owner claim with the true rule. Quote each repaired line before and after in the PR body.\n\n## Guardrails\n- Work in a dedicated worktree (`../sqlglot.wt-<slug>`) created from a fresh `origin/main`; never edit the primary checkout.\n- Commit as Joe Harris <joeharris76@gmail.com>; stage paths explicitly (never `git add -A`); Conventional Commit subjects ending ` CLAUDE`.\n- Before opening a PR run, once: `uvx -q ruff@0.15.6 check` and `format --check`; mypy as CI runs it (`uv run --no-project --python 3.11 --with 'mypy>=2.4.0' --with pytest --with duckdb --with pyyaml --with types-pytz --with types-PyYAML -q mypy sqlglot tests`); the targeted tests; and any patch replay from a fresh clone, never from a working checkout.\n- Merge only after a SHIP verdict: the hosted `review-gate` once it is live, until then a `theseus local-review` exit 0 recorded in the PR body (owner decision 2026-12-01). Merge with `gh pr merge N -R BenchBox-dev/benchbox-sqlglot --merge --match-head-commit <sha> --delete-branch`.\n- No change to generated SQL for any dialect unless this item says so; no posts to tobymao/sqlglot.\n- Report only what was observed; name anything not run.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-01T23:55:29Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "2343550d882c412683fd3c9b0ea9bc19",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
