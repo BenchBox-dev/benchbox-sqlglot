@@ -78,6 +78,13 @@
       "status": "done",
       "title": "Drift check reports only the first failing carried patch and closes issues for patches that still fail"
     },
+    "fork-theseus-review-wiring-20261201": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Wire the Theseus reviewer into the fork so every PR into main needs a SHIP verdict"
+    },
     "fork-workflow-actions-run-on-deprecated-node20-20261117": {
       "claim": null,
       "needs": [],
