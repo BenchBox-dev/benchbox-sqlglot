@@ -132,7 +132,7 @@ index 8e941286b..3d3c681f0 100644
          return generator.Generator.ignorenulls_sql(self, expression)
  
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index adf6f6f4b..9839425b0 100644
+index dec22ff0b..533f1efb1 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -17,6 +17,7 @@ from sqlglot.dialects.dialect import (

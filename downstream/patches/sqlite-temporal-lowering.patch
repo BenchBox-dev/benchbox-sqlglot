@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 33e17744a..b626e1098 100644
+index 7c5952efc..f2a92bfb2 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -38,6 +38,24 @@ DATE_PART_FORMATS = {

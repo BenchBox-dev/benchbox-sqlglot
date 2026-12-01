@@ -755,7 +755,7 @@ class SQLiteGenerator(generator.Generator):
         if not operands:
             return None
         base, interval = operands
-        unit = interval.unit.name.upper().removesuffix("S")
+        unit = interval.text("unit").upper().removesuffix("S")
         typed = annotate_types(base.copy(), dialect=self.dialect, overwrite_types=False)
         if unit not in ("HOUR", "MINUTE", "SECOND") and typed.is_type(exp.DType.DATE):
             # A DATE plus a day-or-larger interval stays a DATE, so it compares correctly

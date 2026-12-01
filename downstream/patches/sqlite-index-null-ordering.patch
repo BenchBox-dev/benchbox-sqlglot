@@ -27,7 +27,7 @@ index 4274a9d99..2314ddfdc 100644
          if nulls_sort_change and not self.NULL_ORDERING_SUPPORTED:
              window = expression.find_ancestor(exp.Window, exp.Select)
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 80e78587d..e05db5407 100644
+index 63eaa2eb3..6186694fa 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -280,6 +280,9 @@ def _global_having_to_subquery(expression: exp.Expr) -> exp.Expr:

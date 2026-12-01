@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index bad7e2247..33e17744a 100644
+index bad7e2247..7c5952efc 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -496,10 +496,32 @@ class SQLiteGenerator(generator.Generator):
@@ -70,7 +70,7 @@ index bad7e2247..33e17744a 100644
 +        if not operands:
 +            return None
 +        base, interval = operands
-+        unit = interval.unit.name.upper().removesuffix("S")
++        unit = interval.text("unit").upper().removesuffix("S")
 +        typed = annotate_types(base.copy(), dialect=self.dialect, overwrite_types=False)
 +        if unit not in ("HOUR", "MINUTE", "SECOND") and typed.is_type(exp.DType.DATE):
 +            # A DATE plus a day-or-larger interval stays a DATE, so it compares correctly
