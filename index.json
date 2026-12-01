@@ -286,7 +286,9 @@
     },
     "sqlite-untyped-timestamp-interval-drops-time-20261128": {
       "claim": null,
-      "needs": [],
+      "needs": [
+        "fork-theseus-review-wiring-20261201"
+      ],
       "priority": "high",
       "status": "open",
       "title": "SQLite: ts + INTERVAL on an untyped TIMESTAMP column is written with DATE() and drops the time, returning wrong rows"

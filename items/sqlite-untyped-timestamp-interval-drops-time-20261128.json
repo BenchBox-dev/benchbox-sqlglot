@@ -1,10 +1,11 @@
 {
   "acceptance": [
-    "A test pins the repro above and passes with rows equal to DuckDB on SQLite, or a documented refusal (UnsupportedError) where the base type cannot be proven.",
-    "TPC-DS Q21/Q40-shaped DATE predicates keep their current output.",
-    "The BenchBox strict-mode question is answered in context."
+    "A fork test pins `ts + INTERVAL '1' DAY` on a column typed TIMESTAMP (schema or CAST) written with DATETIME(), with rows equal to DuckDB on sqlite3.",
+    "TPC-DS Q21/Q40-shaped DATE predicates keep their current output; no generated SQL changes.",
+    "downstream/ENGINE-GAPS.md records the untyped case, the exact warning text ('SQLite DATE() may discard the time in interval arithmetic') and that BenchBox refuses it (BenchBox item sqlite-translation-refuses-time-dropping-date-arithmetic-20261201).",
+    "SHIP verdict before merge, recorded on this item."
   ],
-  "context": "Found 2026-11-28 by the annotated-translation inventory (annotated-translation-patch-inventory-20261128) and reproduced independently on fork main.",
+  "context": "Found 2026-11-28 by the annotated-translation inventory (annotated-translation-patch-inventory-20261128) and reproduced independently on fork main.\n\n\n\nOwner decision 2026-12-01 (choice dialog, option A): fail loudly rather than guess. The fork keeps DATE for an operand of unknown type and adds no output change; BenchBox's SQLite translation raises when sqlglot reports this warning. Search on 2026-12-01 found no BenchBox query that runs on SQLite and adds an interval to a TIMESTAMP column; every interval in TPC-H, TPC-H Havoc, TPC-DS, Data Vault and TPC-DI applies to a DATE, so the bug is latent. Typing TIMESTAMP columns from BenchBox schemas (option B) was declined for now.\n\n## Guardrails\n- Work in a dedicated worktree (`../sqlglot.wt-<slug>`) created from a fresh `origin/main`; never edit the primary checkout.\n- Commit as Joe Harris <joeharris76@gmail.com>; stage paths explicitly (never `git add -A`); Conventional Commit subjects ending ` CLAUDE`.\n- Before opening a PR run, once: `uvx -q ruff@0.15.6 check` and `format --check`; mypy as CI runs it (`uv run --no-project --python 3.11 --with 'mypy>=2.4.0' --with pytest --with duckdb --with pyyaml --with types-pytz --with types-PyYAML -q mypy sqlglot tests`); the targeted tests; and any patch replay from a fresh clone, never from a working checkout.\n- Merge only after a SHIP verdict: the hosted `review-gate` once it is live, until then a `theseus local-review` exit 0 recorded in the PR body (owner decision 2026-12-01). Merge with `gh pr merge N -R BenchBox-dev/benchbox-sqlglot --merge --match-head-commit <sha> --delete-branch`.\n- No change to generated SQL for any dialect unless this item says so; no posts to tobymao/sqlglot.\n- Report only what was observed; name anything not run.",
   "description": "## Problem\nOn fork main (30.35.0.x), with no type annotation (how BenchBox calls sqlglot), PostgreSQL or DuckDB `SELECT COUNT(*) FROM t WHERE ts + INTERVAL '1' DAY >= TIMESTAMP '2024-01-02 12:00:00'` becomes `DATE(ts, '1 DAY') >= DATETIME('2024-01-02 12:00:00')`. SQLite 3.53.1 returns 0 rows for rows 2024-01-01 06:00 and 18:00; DuckDB 2.0.1 returns 1. sqlglot only logs \"SQLite DATE() may discard the time in interval arithmetic\" (unsupported), so non-strict callers get wrong rows. The fork's DATE + interval stays DATE policy (sqlite-date-interval-arithmetic) treats an operand of unknown type as DATE. With annotate_types and a TIMESTAMP schema, both upstream and the fork write DATETIME and are correct.\n\n## Change\nDecide the unknown-type default: write DATETIME(...) for an unknown-type base unless it is proven DATE (DATE literal, CAST AS DATE, CURRENT_DATE, a mark_date_columns column), or keep DATE and raise. Check which BenchBox benchmarks have TIMESTAMP columns translated to SQLite (NYC Taxi, ClickBench) and whether BenchBox runs SQLite translation in strict mode; if strict, this already raises rather than returning wrong rows.\n\n## Guardrails\nTPC-DS Q21 and Q40 rely on DATE + interval staying DATE for DATE columns (BenchBox marks them with mark_date_columns); keep those results. Any output change needs SQLite-vs-DuckDB row evidence. Follow downstream/MAINTAINING.md for carried-patch edits and staging.",
   "links": [
     "https://github.com/tobymao/sqlglot/issues/9391"
@@ -16,6 +17,14 @@
       "client": "omp-coding-agent",
       "op": "create",
       "op_id": "d81873bcc3a2dfbd2aac251e5615f43b",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-01T23:55:43Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "c8a77567dd7747cfa407ce0d59a9e115",
       "session_id": "89a3c703264a431490f08b5cc9183389"
     }
   ]
