@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/bigquery.py b/sqlglot/generators/bigquery.py
-index 826d4e0..021bb4a 100644
+index d2bf8f0ba..923ae9fa3 100644
 --- a/sqlglot/generators/bigquery.py
 +++ b/sqlglot/generators/bigquery.py
 @@ -7,6 +7,7 @@ from decimal import Decimal
@@ -10,7 +10,7 @@ index 826d4e0..021bb4a 100644
  from sqlglot.dialects.dialect import (
      arg_max_or_min_no_count,
      array_sort_order,
-@@ -853,6 +854,18 @@ class BigQueryGenerator(generator.Generator):
+@@ -852,6 +853,18 @@ class BigQueryGenerator(generator.Generator):
          quantiles = exp.func("APPROX_QUANTILES", expression.this, fraction.denominator, copy=False)
          return self.sql(quantiles[fraction.numerator])
  
@@ -30,7 +30,7 @@ index 826d4e0..021bb4a 100644
          if expression.this.name.upper() == "SUNDAY":
              # BigQuery specific optimization since WEEK(SUNDAY) == WEEK
 diff --git a/sqlglot/generators/singlestore.py b/sqlglot/generators/singlestore.py
-index f2d7346..2159377 100644
+index f2d73461f..21593775f 100644
 --- a/sqlglot/generators/singlestore.py
 +++ b/sqlglot/generators/singlestore.py
 @@ -4,6 +4,7 @@ import re
@@ -62,7 +62,7 @@ index f2d7346..2159377 100644
          return self.sql(
              exp.paren(expression.this.rlike(exp.Literal.string("^[\x00-\x7f]*$")), copy=False)
 diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
-index 88252d5..5e9dbf0 100644
+index 5586e9417..016167ac2 100644
 --- a/sqlglot/generators/snowflake.py
 +++ b/sqlglot/generators/snowflake.py
 @@ -5,6 +5,7 @@ import typing as t
@@ -73,7 +73,7 @@ index 88252d5..5e9dbf0 100644
  from sqlglot.dialects.dialect import (
      array_append_sql,
      array_concat_sql,
-@@ -533,9 +534,6 @@ class SnowflakeGenerator(generator.Generator):
+@@ -534,9 +535,6 @@ class SnowflakeGenerator(generator.Generator):
          exp.DayOfYear: rename_func("DAYOFYEAR"),
          exp.DotProduct: rename_func("VECTOR_INNER_PRODUCT"),
          exp.Explode: rename_func("FLATTEN"),
@@ -83,7 +83,7 @@ index 88252d5..5e9dbf0 100644
          exp.Filter: no_filter_sql,
          exp.CosineDistance: rename_func("VECTOR_COSINE_SIMILARITY"),
          exp.EuclideanDistance: rename_func("VECTOR_L2_DISTANCE"),
-@@ -679,6 +677,16 @@ class SnowflakeGenerator(generator.Generator):
+@@ -680,6 +678,16 @@ class SnowflakeGenerator(generator.Generator):
          ),
      }
  
@@ -101,7 +101,7 @@ index 88252d5..5e9dbf0 100644
          this = self.func("IDENTIFIER", expression.this)
          if "expressions" in expression.args:
 diff --git a/sqlglot/generators/spark.py b/sqlglot/generators/spark.py
-index 19b6493..c79a592 100644
+index 8e941286b..3d3c681f0 100644
 --- a/sqlglot/generators/spark.py
 +++ b/sqlglot/generators/spark.py
 @@ -2,6 +2,7 @@ from __future__ import annotations
@@ -112,7 +112,7 @@ index 19b6493..c79a592 100644
  from sqlglot.dialects.dialect import (
      array_append_sql,
      rename_func,
-@@ -166,6 +167,18 @@ class SparkGenerator(Spark2Generator):
+@@ -155,6 +156,18 @@ class SparkGenerator(Spark2Generator):
  
          return super().dateadd_sql(expression)
  
@@ -132,7 +132,7 @@ index 19b6493..c79a592 100644
          return generator.Generator.ignorenulls_sql(self, expression)
  
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 60f5f77..a5923d7 100644
+index adf6f6f4b..9839425b0 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -17,6 +17,7 @@ from sqlglot.dialects.dialect import (
@@ -143,7 +143,7 @@ index 60f5f77..a5923d7 100644
  from sqlglot.benchbox.grouping_sets import expand_grouping_sets
  from sqlglot.benchbox.moments import SUPPORTED as MOMENT_AGGREGATES, expand_moments, is_expandable
  from sqlglot.benchbox.pivot import expand_order_by_all, lower_pivots, reject_pivot_sql
-@@ -40,6 +41,7 @@ EXTRACT_FORMATS = {
+@@ -48,6 +49,7 @@ EXTRACT_FORMATS = {
      "HOUR": "%H",
      "MINUTE": "%M",
      "SECOND": "%S",
@@ -151,7 +151,7 @@ index 60f5f77..a5923d7 100644
  }
  DATE_PARTS = {"YEAR", "MONTH", "DAY"}
  TRUNC_FORMATS = {
-@@ -235,6 +237,9 @@ class SQLiteGenerator(generator.Generator):
+@@ -283,6 +285,9 @@ class SQLiteGenerator(generator.Generator):
      # SQLite's indexed-column grammar (CREATE INDEX) has no NULLS FIRST/LAST
      # clause, so index key definitions drop the null ordering ORDER BY keeps.
      INDEX_NULL_ORDERING_SUPPORTED = False
@@ -161,7 +161,7 @@ index 60f5f77..a5923d7 100644
      SELECT_KINDS = ()
      TRY_SUPPORTED = False
      SUPPORTS_UESCAPE = False
-@@ -514,12 +519,29 @@ class SQLiteGenerator(generator.Generator):
+@@ -572,12 +577,29 @@ class SQLiteGenerator(generator.Generator):
                      exp.DType.INT,
                  )
              )

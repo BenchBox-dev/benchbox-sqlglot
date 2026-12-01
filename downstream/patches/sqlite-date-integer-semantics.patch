@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 7ad96dddf..d39421513 100644
+index bf3024646..6f0f14b3e 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
-@@ -574,11 +574,49 @@ class SQLiteGenerator(generator.Generator):
+@@ -648,11 +648,49 @@ class SQLiteGenerator(generator.Generator):
              expression.type = exp.DType.DATE
          return self._date_delta_sql(expression, base, interval)
  
@@ -54,7 +54,7 @@ index 7ad96dddf..d39421513 100644
  
      def interval_sql(self, expression: exp.Interval) -> str:
          self.unsupported("SQLite does not support this INTERVAL expression")
-@@ -599,6 +637,47 @@ class SQLiteGenerator(generator.Generator):
+@@ -731,6 +769,47 @@ class SQLiteGenerator(generator.Generator):
          )
          return self.function_fallback_sql(expression)
  
@@ -103,10 +103,10 @@ index 7ad96dddf..d39421513 100644
          return self._truncate_sql(expression)
  
 diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
-index 0026d2932..4b1c1d38d 100644
+index 27ce06ada..080eed961 100644
 --- a/tests/dialects/test_sqlite.py
 +++ b/tests/dialects/test_sqlite.py
-@@ -2416,3 +2416,141 @@ class TestSQLite(Validator):
+@@ -2595,3 +2595,141 @@ class TestSQLite(Validator):
                      self.validate_all(sql, write={"sqlite": expected, "duckdb": expected})
                      expression = self.parse_one(sql).expressions[0]
                      self.assertIsInstance(expression.this if negate else expression, exp.Is)

@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/databricks.py b/sqlglot/generators/databricks.py
-index 7513053b5..75ba842d0 100644
+index 25044c073..2b820b01d 100644
 --- a/sqlglot/generators/databricks.py
 +++ b/sqlglot/generators/databricks.py
-@@ -183,6 +183,11 @@ class DatabricksGenerator(SparkGenerator):
+@@ -184,6 +184,11 @@ class DatabricksGenerator(SparkGenerator):
  
          return super().columndef_sql(expression, sep)
  
@@ -15,7 +15,7 @@ index 7513053b5..75ba842d0 100644
          return f"{self.sql(expression, 'this')} TIMESERIES"
  
 diff --git a/sqlglot/parsers/databricks.py b/sqlglot/parsers/databricks.py
-index 7c2fc2cae..2c31a399b 100644
+index f0a2cf1d6..e2c78dbe0 100644
 --- a/sqlglot/parsers/databricks.py
 +++ b/sqlglot/parsers/databricks.py
 @@ -98,6 +98,11 @@ class DatabricksParser(SparkParser):
@@ -31,10 +31,10 @@ index 7c2fc2cae..2c31a399b 100644
  
      def _parse_cluster_property(self):
 diff --git a/tests/dialects/test_databricks.py b/tests/dialects/test_databricks.py
-index ee0e99b13..a74e248a7 100644
+index ec07398b4..d6a427388 100644
 --- a/tests/dialects/test_databricks.py
 +++ b/tests/dialects/test_databricks.py
-@@ -883,6 +883,35 @@ class TestDatabricks(Validator):
+@@ -945,6 +945,35 @@ class TestDatabricks(Validator):
              },
          )
  

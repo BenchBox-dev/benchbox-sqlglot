@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 474f3e361..5cfc59a97 100644
+index bad7e2247..33e17744a 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
-@@ -424,6 +424,25 @@ class SQLiteGenerator(generator.Generator):
+@@ -496,10 +496,32 @@ class SQLiteGenerator(generator.Generator):
      def dateadd_sql(self, expression: exp.DateAdd) -> str:
          return self._date_delta_sql(expression, expression.this, expression.expression)
  
@@ -26,20 +26,8 @@ index 474f3e361..5cfc59a97 100644
 +        return date is not None and int(date[-2:]) <= 28
 +
      def _date_delta_sql(self, expression: exp.Expr, base: exp.Expr, modifier: exp.Expr) -> str:
-         unit = expression.args.get("unit")
-         # An INTERVAL amount carries its own unit, e.g. DATE_ADD(d, INTERVAL 1 DAY);
-@@ -449,11 +468,17 @@ class SQLiteGenerator(generator.Generator):
-             # SQLite otherwise rolls overflowing days into the following month.
-             if self.dialect.version >= (3, 46):
-                 floor = "'floor'"
--            else:
--                self.unsupported("Clamping month-end interval arithmetic requires SQLite 3.46+")
-+            elif not self._month_offset_cannot_overflow(base):
-+                self.unsupported(
-+                    "Clamping month-end interval arithmetic requires SQLite 3.46+ "
-+                    "unless the base is a DATE literal whose day of month is at most 28"
-+                )
- 
+-        unit_name, modifiers = self._date_modifiers(expression, modifier)
++        unit_name, modifiers = self._date_modifiers(expression, modifier, base)
          # DATE + INTERVAL can return DATE or TIMESTAMP depending on the source dialect.
 -        if expression.is_type(exp.DType.DATE, exp.DType.DATE32):
 +        # A CURRENT_DATE base is a DATE even in a tree that was not type-annotated.
@@ -49,41 +37,39 @@ index 474f3e361..5cfc59a97 100644
              func = "DATE"
          elif expression.is_type(exp.DType.TIME, exp.DType.TIMETZ):
              func = "TIME"
-@@ -490,22 +515,6 @@ class SQLiteGenerator(generator.Generator):
-             modifier = exp.Literal.string(f"{value} {unit.name}" if unit else value)
-         return self.func(func, base, modifier, floor)
+@@ -524,7 +546,7 @@ class SQLiteGenerator(generator.Generator):
+         return self.func(func, base, *modifiers)
  
--    # SQLite has no INTERVAL type, so `x +/- INTERVAL n unit` uses date modifiers.
--    # Intervals without a unit (e.g. Postgres INTERVAL '1 day 2 hours') are left as is.
+     def _date_modifiers(
+-        self, expression: exp.Expr, modifier: exp.Expr
++        self, expression: exp.Expr, modifier: exp.Expr, base: exp.Expr | None = None
+     ) -> tuple[str, list[exp.Expr]]:
+         unit = expression.args.get("unit")
+         # An INTERVAL amount carries its own unit, e.g. DATE_ADD(d, INTERVAL 1 DAY);
+@@ -563,21 +585,38 @@ class SQLiteGenerator(generator.Generator):
+             # SQLite otherwise rolls overflowing days into the following month.
+             if self.dialect.version >= (3, 46):
+                 modifiers.append(exp.Literal.string("floor"))
+-            else:
+-                self.unsupported("Clamping month-end interval arithmetic requires SQLite 3.46+")
++            elif base is None or not self._month_offset_cannot_overflow(base):
++                self.unsupported(
++                    "Clamping month-end interval arithmetic requires SQLite 3.46+ "
++                    "unless the base is a DATE literal whose day of month is at most 28"
++                )
+         return unit_name, modifiers
+ 
 -    def add_sql(self, expression: exp.Add) -> str:
--        this, other = expression.this, expression.expression
--        if isinstance(this, exp.Interval) and not isinstance(other, exp.Interval):
--            this, other = other, this
--        if isinstance(other, exp.Interval) and other.unit:
--            return self._date_delta_sql(expression, this, other)
--        return super().add_sql(expression)
--
--    def sub_sql(self, expression: exp.Sub) -> str:
--        interval = expression.expression
--        if isinstance(interval, exp.Interval) and interval.unit:
--            return self._date_delta_sql(expression, expression.this, interval)
--        return super().sub_sql(expression)
--
-     def datesub_sql(self, expression: exp.DateSub) -> str:
-         return self._date_delta_sql(expression, expression.this, expression.expression)
- 
-@@ -522,6 +531,33 @@ class SQLiteGenerator(generator.Generator):
-             else exp.paren(amount, copy=False)
-         )
- 
 +    def _date_interval_sql(self, expression: exp.Add | exp.Sub) -> str | None:
 +        from sqlglot.optimizer.annotate_types import annotate_types
 +
-+        base, interval = expression.this, expression.expression
-+        if isinstance(expression, exp.Add) and isinstance(base, exp.Interval):
-+            base, interval = interval, base
-+        if not (isinstance(interval, exp.Interval) and interval.unit):
+         operands = _date_delta_operands(expression)
+-        if operands:
+-            return self._date_delta_sql(expression, *operands)
+-        return super().add_sql(expression)
++        if not operands:
 +            return None
++        base, interval = operands
 +        unit = interval.unit.name.upper().removesuffix("S")
 +        typed = annotate_types(base.copy(), dialect=self.dialect, overwrite_types=False)
 +        if unit not in ("HOUR", "MINUTE", "SECOND") and typed.is_type(exp.DType.DATE):
@@ -95,22 +81,34 @@ index 474f3e361..5cfc59a97 100644
 +
 +    def add_sql(self, expression: exp.Add) -> str:
 +        return self._date_interval_sql(expression) or super().add_sql(expression)
-+
-+    def sub_sql(self, expression: exp.Sub) -> str:
+ 
+     def sub_sql(self, expression: exp.Sub) -> str:
+-        operands = _date_delta_operands(expression)
+-        if operands:
+-            return self._date_delta_sql(expression, *operands)
+-        return super().sub_sql(expression)
 +        return self._date_interval_sql(expression) or super().sub_sql(expression)
 +
 +    def interval_sql(self, expression: exp.Interval) -> str:
 +        self.unsupported("SQLite does not support this INTERVAL expression")
 +        return super().interval_sql(expression)
-+
-     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
-         if expression.is_type("date"):
-             return self.func("DATE", expression.this)
+ 
+     def datesub_sql(self, expression: exp.DateSub) -> str:
+         return self._date_delta_sql(expression, expression.this, expression.expression)
+@@ -626,7 +665,7 @@ class SQLiteGenerator(generator.Generator):
+                 ):
+                     break
+                 base, amount = delta
+-                _, inner_modifiers = self._date_modifiers(value, amount)
++                _, inner_modifiers = self._date_modifiers(value, amount, base)
+                 modifiers = inner_modifiers + modifiers
+                 value = base.unnest()
+             operand.replace(exp.func("JULIANDAY", value, *modifiers))
 diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
-index 24846d6b3..f8485a78c 100644
+index 2682d8470..0afa6bddb 100644
 --- a/tests/dialects/test_sqlite.py
 +++ b/tests/dialects/test_sqlite.py
-@@ -443,18 +443,10 @@ class TestSQLite(Validator):
+@@ -444,18 +444,10 @@ class TestSQLite(Validator):
          connection = sqlite3.connect(":memory:")
          try:
              for read, sql, expected in (
@@ -131,7 +129,7 @@ index 24846d6b3..f8485a78c 100644
                  ("postgres", "SELECT TIME '14:30:00' - INTERVAL '1 hour'", "13:30:00"),
                  (
                      "postgres",
-@@ -484,16 +476,18 @@ class TestSQLite(Validator):
+@@ -525,16 +517,18 @@ class TestSQLite(Validator):
      @unittest.skipIf(sqlite3.sqlite_version_info < (3, 46), "Requires SQLite's floor modifier")
      def test_month_end_interval_arithmetic(self):
          with closing(sqlite3.connect(":memory:")) as connection:
@@ -152,7 +150,7 @@ index 24846d6b3..f8485a78c 100644
                  ),
                  (
                      "postgres",
-@@ -523,6 +517,93 @@ class TestSQLite(Validator):
+@@ -564,6 +558,93 @@ class TestSQLite(Validator):
              "SELECT DATE(d, '-1 MONTH') FROM t",
          )
  
@@ -246,7 +244,7 @@ index 24846d6b3..f8485a78c 100644
      def test_interval_arithmetic_unknown_type(self):
          for sql in (
              "SELECT ts + INTERVAL 1 DAY FROM t",
-@@ -565,6 +646,64 @@ class TestSQLite(Validator):
+@@ -606,6 +687,64 @@ class TestSQLite(Validator):
                  with self.assertRaisesRegex(UnsupportedError, "may discard the time"):
                      query.sql("sqlite", unsupported_level=ErrorLevel.RAISE)
  

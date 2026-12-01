@@ -420,6 +420,8 @@ TBLPROPERTIES (
         )
 
     def test_spark(self):
+        self.validate_identity("SELECT -+2147483648, -(+2147483648)")
+
         # COLLATE on CHAR/VARCHAR should be preserved when the type is rewritten to STRING
         self.validate_identity(
             "SELECT CAST('a' AS CHAR(10) COLLATE UTF8_BINARY)",
@@ -479,6 +481,15 @@ TBLPROPERTIES (
         self.validate_identity("SELECT * FROM t1 SEMI JOIN t2 ON t1.x = t2.x")
         self.validate_identity("SELECT TRANSFORM(ARRAY(1, 2, 3), x -> x + 1)")
         self.validate_identity("SELECT TRANSFORM(ARRAY(1, 2, 3), (x, i) -> x + i)")
+        self.validate_identity(
+            "SELECT TRANSFORM(ARRAY(1), o -> o + outer) FROM (SELECT 3 AS outer)"
+        )
+        self.validate_identity("SELECT TRANSFORM(ARRAY(1), outer -> outer + 1)")
+        self.validate_identity("SELECT TRANSFORM(ARRAY(1), inner -> inner + 1)")
+        self.validate_identity("SELECT TRANSFORM(ARRAY(1), cross -> cross + 1)")
+        self.validate_identity(
+            "SELECT outer, inner, cross FROM (SELECT 1 AS outer, 2 AS inner, 3 AS cross) AS t CROSS JOIN u INNER JOIN v ON outer = inner LEFT OUTER JOIN w ON inner = cross"
+        )
         self.validate_identity("REFRESH TABLE a.b.c")
         self.validate_identity("REFRESH FUNCTION db.func1", check_command_warning=True)
         self.validate_identity("INTERVAL '-86' DAYS")
@@ -974,6 +985,7 @@ TBLPROPERTIES (
         self.validate_all(
             "SELECT * FROM ((VALUES 1))", write={"spark": "SELECT * FROM (VALUES (1))"}
         )
+        self.validate_identity("SELECT * FROM (VALUES (1, 2) AS v(x, y) JOIN b ON v.x = b.x)")
         self.validate_all(
             "SELECT CAST(STRUCT('fooo') AS STRUCT<a: VARCHAR(2)>)",
             write={"spark": "SELECT CAST(STRUCT('fooo' AS col1) AS STRUCT<a: STRING>)"},
@@ -1042,6 +1054,11 @@ TBLPROPERTIES (
                 "databricks": "SELECT * FROM quarterly_sales PIVOT(SUM(amount) AS amount, 'dummy' AS bar FOR quarter IN ('2023_Q1'))",
             },
         )
+
+        self.validate_identity("SELECT * FROM t PIVOT(FIRST(x).c FOR y IN (1))")
+        self.validate_identity("SELECT * FROM t PIVOT(FIRST(x).c AS a FOR y IN (1))")
+        self.validate_identity("SELECT * FROM t PIVOT(FIRST(x)[0] FOR y IN (1))")
+        self.validate_identity("SELECT * FROM t PIVOT((FIRST(x).c) FOR y IN (1))")
 
         for data_type in (
             "BOOLEAN",
@@ -1290,7 +1307,7 @@ TBLPROPERTIES (
         self.validate_all(
             "STRING_AGG(x, ', ')",
             write={
-                "spark, version=3.0.0": "ARRAY_JOIN(COLLECT_LIST(x), ', ')",
+                "spark, version=3.0.0": "ARRAY_JOIN(NULLIF(COLLECT_LIST(x), ARRAY()), ', ')",
                 "spark, version=4.0.0": "LISTAGG(x, ', ')",
                 "spark": "LISTAGG(x, ', ')",
             },
@@ -1302,7 +1319,7 @@ TBLPROPERTIES (
                 "databricks": "LISTAGG(ALL x, ', ')",
             },
             write={
-                "spark, version=3.0.0": "ARRAY_JOIN(COLLECT_LIST(x), ', ')",
+                "spark, version=3.0.0": "ARRAY_JOIN(NULLIF(COLLECT_LIST(x), ARRAY()), ', ')",
                 "spark, version=4.0.0": "LISTAGG(x, ', ')",
                 "spark": "LISTAGG(x, ', ')",
             },

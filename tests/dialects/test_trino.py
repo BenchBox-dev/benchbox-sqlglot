@@ -7,6 +7,58 @@ from tests.dialects.test_dialect import Validator
 class TestTrino(Validator):
     dialect = "trino"
 
+    def test_reserved_keyword_identifiers(self):
+        for name in ("current_date", "CURRENT_USER", "unnest", "listagg", "json_serialize"):
+            with self.subTest(name=name):
+                query = exp.select(exp.column(name)).from_(
+                    exp.select(exp.Literal.number(42).as_(name)).subquery("t")
+                )
+                self.assertEqual(
+                    query.sql("trino"), f'SELECT "{name}" FROM (SELECT 42 AS "{name}") AS t'
+                )
+
+        self.validate_all(
+            "SELECT 1 AS execute",
+            write={
+                "athena": 'SELECT 1 AS "execute"',
+                "presto": 'SELECT 1 AS "execute"',
+                "trino": "SELECT 1 AS execute",
+            },
+        )
+
+    def test_current_path(self):
+        query = self.validate_identity(
+            'SELECT CURRENT_PATH AS p, "CURRENT_PATH" AS c FROM (VALUES (42)) AS t("CURRENT_PATH")'
+        )
+        query.expressions[0].this.assert_is(exp.CurrentPath)
+        query.expressions[1].this.assert_is(exp.Column)
+
+    def test_group_by_auto(self):
+        self.validate_identity(
+            "SELECT x, SUM(y) FROM (VALUES (1, 2), (1, 3)) AS t(x, y) GROUP BY AUTO"
+        )
+        self.validate_identity(
+            'SELECT "auto", COUNT(*) FROM (VALUES (1), (1)) AS t("auto") GROUP BY "auto"'
+        )
+        self.validate_identity(
+            "SELECT x, COUNT(*) FROM (VALUES (1, 2)) AS t(x, y) GROUP BY DISTINCT y, AUTO"
+        )
+        self.validate_all(
+            'SELECT COUNT(*) FROM (VALUES (1), (1)) AS t("auto") GROUP BY "auto"',
+            read={"athena": "SELECT COUNT(*) FROM (VALUES (1), (1)) AS t(auto) GROUP BY auto"},
+        )
+
+    def test_current_schema(self):
+        self.validate_all(
+            'SELECT CURRENT_SCHEMA, "current_schema" FROM (VALUES (42)) AS t("current_schema")',
+            read={
+                "duckdb": "SELECT CURRENT_SCHEMA(), current_schema FROM (VALUES (42)) AS t(current_schema)"
+            },
+            write={
+                "duckdb": 'SELECT CURRENT_SCHEMA(), "current_schema" FROM (VALUES (42)) AS t("current_schema")'
+            },
+        )
+
     def test_execute_command_comments(self):
         statements = [
             "EXECUTE stmt USING 7 /* job; 42 */",
@@ -492,6 +544,38 @@ class TestTrino(Validator):
 
         self.validate_identity("SELECT VERSION()")
 
+    def test_match_recognize(self):
+        clause = "MATCH_RECOGNIZE (PARTITION BY x ORDER BY y PATTERN (A+) DEFINE A AS y > 0)"
+
+        self.validate_identity(f"SELECT * FROM a AS o {clause} m JOIN b ON m.x = b.x")
+        self.validate_identity(f"SELECT * FROM a JOIN b {clause} m ON a.x = m.x")
+        self.validate_identity(f"SELECT * FROM a {clause} m JOIN b {clause} n ON m.x = n.x")
+        self.validate_identity(f"SELECT * FROM a {clause} m, b {clause} n")
+        self.validate_identity(f"SELECT * FROM (a {clause} m)")
+        self.validate_identity(f"SELECT * FROM (a {clause} m JOIN b ON m.x = b.x)")
+        self.validate_identity(f"SELECT * FROM (a CROSS JOIN c) {clause} m")
+        self.validate_identity(f"SELECT * FROM a CROSS JOIN b {clause} m")
+        self.validate_identity(f"SELECT * FROM (a {clause} m TABLESAMPLE BERNOULLI (0))")
+        self.validate_identity(
+            f"SELECT * FROM a {clause} m TABLESAMPLE BERNOULLI (0) JOIN b ON TRUE"
+        )
+
+        self.validate_identity(f"SELECT * FROM (SELECT x, y FROM a WHERE y > 1) AS s {clause} m")
+        self.validate_identity(f"SELECT * FROM (VALUES (1, 1), (1, 2)) AS v(x, y) {clause} m")
+        self.validate_identity(
+            "SELECT * FROM (VALUES (1), (2)) MATCH_RECOGNIZE (MEASURES COUNT(*) AS n PATTERN (P+) DEFINE P AS 1 = 1) m"
+        )
+        self.validate_identity(
+            "SELECT * FROM UNNEST(ARRAY[1, 2]) AS u(y) MATCH_RECOGNIZE (ORDER BY y MEASURES COUNT(*) AS n PATTERN (A+) DEFINE A AS y > 0) m"
+        )
+        self.validate_identity(
+            "SELECT * FROM TABLE(SEQUENCE(start => 1, stop => 3)) MATCH_RECOGNIZE (ORDER BY sequential_number MEASURES COUNT(*) AS n PATTERN (A+) DEFINE A AS sequential_number > 0) m"
+        )
+
+        self.validate_identity(
+            "SELECT * FROM a MATCH_RECOGNIZE (ORDER BY y MEASURES CLASSIFIER(AB) AS c PATTERN (A B+) SUBSET AB = (A, B), BB = (B) DEFINE B AS AB.y > 0)"
+        )
+
     def test_listagg(self):
         self.validate_identity(
             "SELECT LISTAGG(DISTINCT col, ',') WITHIN GROUP (ORDER BY col ASC) FROM tbl"
@@ -513,7 +597,7 @@ class TestTrino(Validator):
         )
         self.validate_identity(
             "SELECT LISTAGG(col) WITHIN GROUP (ORDER BY col DESC) FROM tbl",
-            "SELECT LISTAGG(col, ',') WITHIN GROUP (ORDER BY col DESC) FROM tbl",
+            "SELECT LISTAGG(col, '') WITHIN GROUP (ORDER BY col DESC) FROM tbl",
         )
 
     def test_trim(self):

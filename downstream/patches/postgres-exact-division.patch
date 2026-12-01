@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index d423f879f..817d5f699 100644
+index c7df44fc7..cb063a32a 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -8,6 +8,7 @@ from decimal import Decimal
@@ -20,7 +20,7 @@ index d423f879f..817d5f699 100644
      # The string used for creating an index on a table
      INDEX_ON = "ON"
  
-@@ -4856,6 +4860,9 @@ class Generator:
+@@ -4888,6 +4892,9 @@ class Generator:
              divisor.replace(exp.Nullif(this=divisor.copy(), expression=exp.Literal.number(0)))
  
      def div_sql(self, expression: exp.Div) -> str:
@@ -31,10 +31,10 @@ index d423f879f..817d5f699 100644
          self.nullif_zero_divisor(expression)
  
 diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
-index ae5ed0cca..c9ab3c756 100644
+index 7c63ab272..eb63114b6 100644
 --- a/sqlglot/generators/postgres.py
 +++ b/sqlglot/generators/postgres.py
-@@ -292,6 +292,7 @@ class PostgresGenerator(generator.Generator):
+@@ -294,6 +294,7 @@ class PostgresGenerator(generator.Generator):
      TRY_SUPPORTED = False
      SUPPORTS_DECODE_CASE = False
      SUPPORTS_MULTI_ARG_CHR = False
@@ -43,10 +43,10 @@ index ae5ed0cca..c9ab3c756 100644
      AFTER_HAVING_MODIFIER_TRANSFORMS = generator.AFTER_HAVING_MODIFIER_TRANSFORMS
  
 diff --git a/sqlglot/generators/redshift.py b/sqlglot/generators/redshift.py
-index c287c8551..7c03ef404 100644
+index dad732316..a4e4c022b 100644
 --- a/sqlglot/generators/redshift.py
 +++ b/sqlglot/generators/redshift.py
-@@ -20,6 +20,7 @@ from sqlglot.helper import seq_get
+@@ -21,6 +21,7 @@ from sqlglot.helper import seq_get
  
  class RedshiftGenerator(PostgresGenerator):
      DATE_PART_WITH_EXPRESSION = "PGDATE_PART"

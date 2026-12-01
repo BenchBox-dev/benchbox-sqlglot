@@ -518,7 +518,6 @@ class BigQueryGenerator(generator.Generator):
         exp.DateFromUnixDate: rename_func("DATE_FROM_UNIX_DATE"),
         exp.Day: _extract_part("DAY"),
         exp.DayOfMonth: _extract_part("DAY"),
-        exp.DayOfWeek: _extract_part("DAYOFWEEK"),
         exp.DayOfWeekIso: _day_of_week_iso_sql,
         exp.DayOfYear: _extract_part("DAYOFYEAR"),
         exp.Filter: no_filter_sql,
@@ -995,6 +994,9 @@ class BigQueryGenerator(generator.Generator):
         )
         return self.sql(like)
 
+    def _native_dayofweek_sql(self, expression: exp.DayOfWeek) -> str:
+        return self.sql(exp.Extract(this=exp.var("DAYOFWEEK"), expression=expression.this))
+
     def attimezone_sql(self, expression: exp.AtTimeZone) -> str:
         parent = expression.parent
 
@@ -1066,6 +1068,12 @@ class BigQueryGenerator(generator.Generator):
         if expression.args.get("is_literal"):
             return f"JSON {self.sql(expression, 'this')}"
         return super().parsejson_sql(expression)
+
+    def stgeogfromgeojson_sql(self, expression: exp.StGeogFromGeoJson) -> str:
+        make_valid = expression.args.get("make_valid")
+        if make_valid is not None and not isinstance(make_valid, exp.Kwarg):
+            make_valid = exp.Kwarg(this=exp.var("make_valid"), expression=make_valid)
+        return self.func(expression.sql_name(), expression.this, make_valid)
 
     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
         this = expression.this

@@ -3472,6 +3472,8 @@ PIVOT(SUM(x) FOR x IN (1))""",
         self.validate_all(
             "SELECT a IS NOT DISTINCT FROM b",
             read={
+                "clickhouse": "SELECT a <=> b",
+                "hive": "SELECT a <=> b",
                 "mysql": "SELECT a <=> b",
                 "postgres": "SELECT a IS NOT DISTINCT FROM b",
             },
@@ -3480,6 +3482,8 @@ PIVOT(SUM(x) FOR x IN (1))""",
                 "postgres": "SELECT a IS NOT DISTINCT FROM b",
             },
         )
+        with self.assertRaises(ParseError):
+            parse_one("SELECT a <=> b", read="trino")
 
     def test_nullsafe_neq(self):
         self.validate_all(
@@ -4787,6 +4791,7 @@ FROM subquery2""",
             "SELECT SUM(x) FILTER(WHERE c = 'US'), COUNT(*) FILTER(WHERE c > 1), COUNT(DISTINCT x) FILTER(WHERE c > 1) FROM t",
             write={
                 "bigquery": "SELECT SUM(IF(c = 'US', x, NULL)), COUNTIF(c > 1), COUNT(DISTINCT IF(c > 1, x, NULL)) FROM t",
+                "doris": "SELECT SUM(IF(c = 'US', x, NULL)), COUNT(IF(c > 1, 1, NULL)), COUNT(DISTINCT IF(c > 1, x, NULL)) FROM t",
                 "snowflake": "SELECT SUM(IFF(c = 'US', x, NULL)), COUNT_IF(c > 1), COUNT(DISTINCT IFF(c > 1, x, NULL)) FROM t",
                 "tsql": "SELECT SUM(IIF(c = 'US', x, NULL)), COUNT(IIF(c > 1, 1, NULL)), COUNT_BIG(DISTINCT IIF(c > 1, x, NULL)) FROM t",
             },

@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
-index ea6a010..66105ee 100644
+index 0974fd960..00db7cae3 100644
 --- a/sqlglot/generators/doris.py
 +++ b/sqlglot/generators/doris.py
 @@ -2,7 +2,7 @@ from __future__ import annotations
@@ -10,8 +10,8 @@ index ea6a010..66105ee 100644
 +from sqlglot import exp, transforms
  from sqlglot.dialects.dialect import (
      approx_count_distinct_sql,
-     property_sql,
-@@ -74,6 +74,17 @@ class DorisGenerator(MySQLGenerator):
+     no_filter_sql,
+@@ -78,6 +78,17 @@ class DorisGenerator(MySQLGenerator):
              "GROUP_CONCAT", e.this, e.args.get("separator") or exp.Literal.string(",")
          ),
          exp.JSONExtractScalar: lambda self, e: self.func("JSON_EXTRACT", e.this, e.expression),
@@ -30,7 +30,7 @@ index ea6a010..66105ee 100644
          exp.Lead: _lag_lead_sql,
          exp.Map: rename_func("ARRAY_MAP"),
 diff --git a/sqlglot/generators/starrocks.py b/sqlglot/generators/starrocks.py
-index ad27b2d..1cdae60 100644
+index ad27b2db5..1cdae6017 100644
 --- a/sqlglot/generators/starrocks.py
 +++ b/sqlglot/generators/starrocks.py
 @@ -131,6 +131,7 @@ class StarRocksGenerator(MySQLGenerator):

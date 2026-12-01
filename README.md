@@ -128,6 +128,10 @@ sqlglot.transpile("SELECT EPOCH_MS(1618088028295)", read="duckdb", write="hive")
 'SELECT FROM_UNIXTIME(1618088028295 / POW(10, 3))'
 ```
 
+For version-dependent SQL, include the target engine version in `write`. For example,
+`write="spark, version=3.5"` or `write="databricks, version=15.4"` translates PostgreSQL's
+`STRING_AGG` using array functions on engines that predate `LISTAGG`.
+
 SQLGlot can even translate custom time formats:
 
 ```python
@@ -645,6 +649,7 @@ Without dateutil, the optimizer leaves this arithmetic unevaluated.
 | TSQL | Official |
 | YDB | [Plugin](https://pypi.org/project/ydb-sqlglot-plugin) |
 | MaxCompute | [Plugin](https://pypi.org/project/sqlglot-maxcompute) |
+| Pinot | [Plugin](https://pypi.org/project/sqlglot-pinot) |
 
 **Official Dialects** are maintained by the core SQLGlot team with higher priority for bug fixes and feature additions.
 

@@ -53,7 +53,12 @@ def _build_dateadd(args: list) -> exp.Expr:
 
 
 class SparkParser(Spark2Parser):
+    EXTRACT_FUNCTIONS = dict.fromkeys(("DAYOFWEEK", "DOW"), Spark2Parser.FUNCTIONS["DAYOFWEEK"])
+
     DECIMAL_LITERALS_ALLOW_NEGATIVE_SCALE = False
+    STRING_AGG_DEFAULT_SEPARATOR = ""
+
+    RANGE_PARSERS = {k: v for k, v in Spark2Parser.RANGE_PARSERS.items() if k != TokenType.FOR}
 
     NO_PAREN_FUNCTIONS = {
         **Spark2Parser.NO_PAREN_FUNCTIONS,
@@ -151,5 +156,4 @@ class SparkParser(Spark2Parser):
     def _parse_pivot_aggregation(self) -> exp.Expr | None:
         # Spark 3+ and Databricks support non aggregate functions in PIVOT too, e.g
         # PIVOT (..., 'foo' AS bar FOR col_to_pivot IN (...))
-        aggregate_expr = self._parse_function() or self._parse_disjunction()
-        return self._parse_alias(aggregate_expr)
+        return self._parse_alias(self._parse_disjunction())
