@@ -220,6 +220,15 @@
       "status": "done",
       "title": "Patch normalization emitted a hunk that adds only blank lines"
     },
+    "refresh-strict-apply-everywhere-20261201": {
+      "claim": null,
+      "needs": [
+        "remove-upstream-main-probe-and-staging-20261201"
+      ],
+      "priority": "medium",
+      "status": "open",
+      "title": "Apply carried patches strictly in refresh so a local replay behaves exactly like CI"
+    },
     "refresh-upstream-v30-33-0-patch-conflicts-20261117": {
       "claim": null,
       "needs": [],
