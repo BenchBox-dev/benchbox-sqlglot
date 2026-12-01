@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 80642c0bd..488772b14 100644
+index 6fe095e7d..63eaa2eb3 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
-@@ -184,6 +184,53 @@ def _has_aggregate_projection(select: exp.Select) -> bool:
+@@ -232,6 +232,53 @@ def _has_aggregate_projection(select: exp.Select) -> bool:
      )
  
  
@@ -56,7 +56,7 @@ index 80642c0bd..488772b14 100644
  class SQLiteGenerator(generator.Generator):
      SELECT_KINDS = ()
      TRY_SUPPORTED = False
-@@ -268,6 +315,7 @@ class SQLiteGenerator(generator.Generator):
+@@ -312,6 +359,7 @@ class SQLiteGenerator(generator.Generator):
          **{kind: _moments_sql for kind in MOMENT_AGGREGATES},
          exp.Select: transforms.preprocess(
              [
@@ -65,7 +65,7 @@ index 80642c0bd..488772b14 100644
                  transforms.eliminate_qualify,
                  transforms.eliminate_semi_and_anti_joins,
 diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
-index 1d1630567..278743e3a 100644
+index b575033c3..56dc4307b 100644
 --- a/tests/dialects/test_sqlite.py
 +++ b/tests/dialects/test_sqlite.py
 @@ -294,13 +294,16 @@ class TestSQLite(Validator):

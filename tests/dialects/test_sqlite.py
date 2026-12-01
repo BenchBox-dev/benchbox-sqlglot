@@ -365,6 +365,7 @@ class TestSQLite(Validator):
             write={
                 "sqlite": "SELECT GROUP_CONCAT(x, NULL) FROM t",
                 "duckdb": "SELECT LISTAGG(x, COALESCE(NULL, '')) FROM t",
+                "spark, version=3.5": "SELECT ARRAY_JOIN(NULLIF(COLLECT_LIST(x), ARRAY()), COALESCE(NULL, '')) FROM t",
             },
         )
         for sql, expected in (
@@ -475,6 +476,46 @@ class TestSQLite(Validator):
                     self.assertEqual([(expected,)], connection.execute(generated).fetchall())
         finally:
             connection.close()
+
+    def test_date_timestamp_comparison(self):
+        schema = {"t": {"d": "DATE", "ts": "TIMESTAMP"}}
+        with closing(sqlite3.connect(":memory:")) as connection:
+            connection.execute(
+                "CREATE TABLE t (d DATE, ts TIMESTAMP DEFAULT '2024-02-05 00:00:00')"
+            )
+            connection.executemany(
+                "INSERT INTO t (d) VALUES (?)", [("2024-02-04",), ("2024-02-05",), ("2024-02-06",)]
+            )
+            for read in ("postgres", "duckdb"):
+                for predicate, expected_count in (
+                    ("t.d >= DATE '2024-03-05' - INTERVAL '29' DAY", 2),
+                    ("DATE '2024-03-05' - INTERVAL '29' DAY > t.d", 1),
+                    ("DATE '2024-03-05' - INTERVAL '29' DAY <= t.d", 2),
+                    ("t.d BETWEEN DATE '2024-03-05' - INTERVAL '29' DAY AND DATE '2024-02-06'", 2),
+                    ("t.d BETWEEN t.d - INTERVAL '1' DAY AND '2024-02-05'", 2),
+                    ("t.d BETWEEN '2024-02-05' AND t.d + INTERVAL '1' DAY", 2),
+                    ("t.d = INTERVAL '29' DAY + DATE '2024-01-07'", 1),
+                    ("t.d <> DATE '2024-03-05' - INTERVAL '29' DAY", 2),
+                    ("t.d IS DISTINCT FROM (DATE '2024-03-05' - INTERVAL '29' DAY)", 2),
+                    ("t.d IS NOT DISTINCT FROM (DATE '2024-03-05' - INTERVAL '29' DAY)", 1),
+                    ("t.d = CAST(DATE '2024-03-05' - INTERVAL '29' DAY AS TIMESTAMP)", 1),
+                    ("t.d = CAST(t.d + INTERVAL '0.001' SECOND AS TIMESTAMP(3))", 0),
+                    ("t.d = t.d + INTERVAL '0.5' SECOND", 0),
+                    ("t.d < CAST((t.d + INTERVAL '0.5' SECOND) AS TIMESTAMP)", 3),
+                    ("t.d = (t.d + INTERVAL '0.5' SECOND) - INTERVAL '0.5' SECOND", 3),
+                    ("t.d = TIMESTAMP '2024-02-05 00:00:00.500' - INTERVAL '0.5' SECOND", 1),
+                ):
+                    with self.subTest(read=read, predicate=predicate):
+                        query = parse_one(f"SELECT COUNT(*) FROM t WHERE {predicate}", read)
+                        sql = annotate_types(query, schema=schema, dialect=read).sql("sqlite")
+                        self.assertEqual(connection.execute(sql).fetchone(), (expected_count,))
+
+            query = "SELECT COUNT(*) FROM t WHERE t.d = t.ts"
+            sql = annotate_types(self.parse_one(query), schema=schema, dialect="sqlite").sql(
+                "sqlite"
+            )
+            self.assertEqual(sql, query)
+            self.assertEqual(connection.execute(sql).fetchone(), (0,))
 
     @unittest.skipIf(sqlite3.sqlite_version_info < (3, 46), "Requires SQLite's floor modifier")
     def test_month_end_interval_arithmetic(self):
@@ -1967,6 +2008,57 @@ class TestSQLite(Validator):
             read={"duckdb": "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC'"},
         )
         self.validate_identity("SELECT DATE(now), STRFTIME('%f', now) FROM t")
+
+    def test_extract_date_parts(self):
+        for part, fmt in (("YEAR", "%Y"), ("MONTH", "%m"), ("DAY", "%d")):
+            self.validate_all(
+                f"SELECT CAST(STRFTIME('{fmt}', DATE('2024-03-05')) AS INTEGER)",
+                read={
+                    "postgres": f"SELECT EXTRACT('{part.lower()}' FROM DATE '2024-03-05')",
+                    "duckdb": f"SELECT EXTRACT({part} FROM DATE '2024-03-05')",
+                },
+            )
+
+        self.validate_all(
+            "SELECT CAST(STRFTIME('%Y', DATE(d)) AS INTEGER) FROM t",
+            read={"postgres": "SELECT EXTRACT(YEAR FROM CAST(d AS DATE)) FROM t"},
+        )
+        for source in ("postgres", "duckdb"):
+            query = annotate_types(
+                parse_one("SELECT EXTRACT(DAY FROM t.d) FROM t", read=source),
+                schema={"t": {"d": "DATE"}},
+                dialect=source,
+            )
+            self.assertEqual(
+                query.sql("sqlite"), "SELECT CAST(STRFTIME('%d', t.d) AS INTEGER) FROM t"
+            )
+
+        self.validate_all(
+            "SELECT CAST(STRFTIME('%j', DATE('2024-03-31')) AS INTEGER)",
+            read={
+                "postgres": "SELECT EXTRACT(DOY FROM DATE '2024-03-31')",
+                "duckdb": "SELECT EXTRACT(DAYOFYEAR FROM DATE '2024-03-31')",
+            },
+        )
+        self.validate_all(
+            "SELECT CAST(CAST((STRFTIME('%m', DATE('2024-04-01')) + 2) AS REAL) / 3 AS INTEGER)",
+            read={"duckdb": "SELECT EXTRACT(QUARTER FROM DATE '2024-04-01')"},
+        )
+
+    def test_extract_quarter_and_day_of_year(self):
+        query = parse_one(
+            "WITH t(d) AS (VALUES ('2024-03-31'), ('2024-04-01'), ('2024-12-31'), (NULL)) "
+            "SELECT 5 / EXTRACT(QUARTER FROM CAST(d AS DATE)), "
+            "5 / EXTRACT(MONTH FROM CAST(d AS DATE)), EXTRACT(DOY FROM CAST(d AS DATE)) "
+            "FROM t ORDER BY d NULLS LAST",
+            read="postgres",
+        )
+        with closing(sqlite3.connect(":memory:")) as conn:
+            for expr in (query, annotate_types(query.copy(), dialect="postgres")):
+                self.assertEqual(
+                    conn.execute(expr.sql("sqlite")).fetchall(),
+                    [(5, 5 / 3, 91), (2.5, 1.25, 92), (1.25, 5 / 12, 366), (None, None, None)],
+                )
 
     def test_strftime(self):
         self.validate_identity("SELECT STRFTIME('%Y-%m-%d', '2016-10-16', 'start of month')")

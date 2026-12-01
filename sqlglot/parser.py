@@ -82,6 +82,13 @@ def build_array_sort_nulls_last(args: BuilderArgs) -> exp.ArraySort:
     )
 
 
+def build_st_geogfromgeojson(args: BuilderArgs) -> exp.StGeogFromGeoJson:
+    make_valid = seq_get(args, 1)
+    if isinstance(make_valid, exp.Kwarg) and make_valid.name.lower() == "make_valid":
+        make_valid = make_valid.expression
+    return exp.StGeogFromGeoJson(this=seq_get(args, 0), make_valid=make_valid)
+
+
 def binary_range_parser(
     expr_type: Type[exp.Expr], reverse_args: bool = False
 ) -> t.Callable[[Parser, exp.Expr | None], exp.Expr | None]:
@@ -421,6 +428,9 @@ class Parser:
             this=seq_get(args, 0),
             to=exp.DataType(this=exp.DType.TEXT),
         ),
+        **dict.fromkeys(
+            exp.DayOfWeek.sql_names(), lambda args: exp.DayOfWeek(this=seq_get(args, 0))
+        ),
         "GENERATE_DATE_ARRAY": lambda args: exp.GenerateDateArray(
             start=seq_get(args, 0),
             end=seq_get(args, 1),
@@ -464,6 +474,7 @@ class Parser:
             if len(args) != 2
             else exp.ScopeResolution(this=seq_get(args, 0), expression=seq_get(args, 1))
         ),
+        "ST_GEOGFROMGEOJSON": build_st_geogfromgeojson,
         "STRPOS": exp.StrPosition.from_arg_list,
         "CHARINDEX": lambda args: build_locate_strposition(args),
         "INSTR": exp.StrPosition.from_arg_list,
@@ -979,7 +990,7 @@ class Parser:
         TokenType.OR: exp.Or,
     }
 
-    EQUALITY: t.ClassVar = {
+    EQUALITY: t.ClassVar[dict[TokenType, type[exp.Binary]]] = {
         TokenType.EQ: exp.EQ,
         TokenType.NEQ: exp.NEQ,
         TokenType.NULLSAFE_EQ: exp.NullSafeEQ,
@@ -992,7 +1003,7 @@ class Parser:
         TokenType.LTE: exp.LTE,
     }
 
-    BITWISE: t.ClassVar = {
+    BITWISE: t.ClassVar[dict[TokenType, t.Callable[..., exp.Expr]]] = {
         TokenType.AMP: exp.BitwiseAnd,
         TokenType.CARET: exp.BitwiseXor,
         TokenType.PIPE: exp.BitwiseOr,
@@ -1590,6 +1601,8 @@ class Parser:
 
     KEY_VALUE_DEFINITIONS: t.ClassVar = (exp.Alias, exp.EQ, exp.PropertyEQ, exp.Slice)
 
+    EXTRACT_FUNCTIONS: t.ClassVar[dict[str, t.Callable[[list], exp.Expr]]] = {}
+
     FUNCTION_PARSERS: t.ClassVar[dict[str, t.Callable]] = {
         **{
             name: lambda self: self._parse_distinct_arg_function(exp.ArgMax)
@@ -1629,7 +1642,6 @@ class Parser:
     }
 
     QUERY_MODIFIER_PARSERS: t.ClassVar = {
-        TokenType.MATCH_RECOGNIZE: lambda self: ("match", self._parse_match_recognize()),
         TokenType.PREWHERE: lambda self: ("prewhere", self._parse_prewhere()),
         TokenType.WHERE: lambda self: ("where", self._parse_where()),
         TokenType.GROUP_BY: lambda self: ("group", self._parse_group()),
@@ -1886,7 +1898,13 @@ class Parser:
 
     SECURITY_PROPERTY_KEYWORDS: t.ClassVar = {"DEFINER", "INVOKER", "NONE"}
 
-    MODIFIABLES: t.ClassVar = (exp.Query, exp.Table, exp.TableFromRows, exp.Values)
+    MODIFIABLES: t.ClassVar = (
+        exp.Query,
+        exp.Table,
+        exp.TableFromRows,
+        exp.Values,
+        exp.MatchRecognize,
+    )
 
     STRICT_CAST: t.ClassVar = True
 
@@ -1917,6 +1935,9 @@ class Parser:
     # Whether string aliases are supported `SELECT COUNT(*) 'count'`
     STRING_ALIASES: t.ClassVar = False
 
+    # Set this when the source default differs from GroupConcat's implicit comma.
+    STRING_AGG_DEFAULT_SEPARATOR: t.ClassVar[str | None] = None
+
     # Whether query modifiers such as LIMIT are attached to the UNION node (vs its right operand)
     MODIFIERS_ATTACHED_TO_SET_OP: t.ClassVar = True
     SET_OP_MODIFIERS: t.ClassVar = {"order", "limit", "offset", "sort", "distribute", "cluster"}
@@ -1943,6 +1964,8 @@ class Parser:
 
     # Whether TABLE name can be used as shorthand for SELECT * FROM name.
     SUPPORTS_TABLE_QUERY: t.ClassVar = False
+
+    SUPPORTS_GROUP_BY_AUTO: t.ClassVar = False
 
     # Whether field names can be digit-prefixed, e.g. data.144A_FLAG or data.144 (BigQuery)
     SUPPORTS_DIGIT_PREFIXED_FIELD_NAMES: t.ClassVar = False
@@ -1982,6 +2005,10 @@ class Parser:
     # to say, JOIN operators happen before comma operators. This is not the case in some dialects, such
     # as BigQuery, where all joins have the same precedence.
     JOINS_HAVE_EQUAL_PRECEDENCE: t.ClassVar = False
+
+    # Whether a MATCH_RECOGNIZE that follows a join reads the joined relations, e.g. whether
+    # a CROSS JOIN b MATCH_RECOGNIZE (...) reads `a CROSS JOIN b` rather than `b`
+    MATCH_RECOGNIZE_APPLIES_TO_JOINS: t.ClassVar = False
 
     # Whether TIMESTAMP <literal> can produce a zone-aware timestamp
     ZONE_AWARE_TIMESTAMP_CONSTRUCTOR: t.ClassVar = False
@@ -4160,6 +4187,9 @@ class Parser:
                 alias = this.args["alias"].pop()
                 this = exp.Table(this=this, alias=alias)
 
+            if table and this and "joins" not in this.arg_types:
+                this = self._parse_table_joins(this)
+
             this = self._parse_query_modifiers(self._parse_set_operations(this))
 
         return this
@@ -4567,8 +4597,7 @@ class Parser:
 
     def _parse_query_modifiers(self, this):
         if isinstance(this, self.MODIFIABLES):
-            for join in self._parse_joins():
-                this.append("joins", join)
+            this = self._parse_table_joins(this)
             for lateral in iter(self._parse_lateral, None):
                 this.append("laterals", lateral)
 
@@ -4706,9 +4735,16 @@ class Parser:
             )
         )
 
-    def _parse_match_recognize(self) -> exp.MatchRecognize | None:
+    def _parse_match_recognize_subset(self) -> exp.EQ:
+        this = self._parse_id_var()
+        self._match(TokenType.EQ)
+        return self.expression(
+            exp.EQ(this=this, expression=exp.Tuple(expressions=self._parse_wrapped_id_vars()))
+        )
+
+    def _parse_match_recognize(self, this: exp.Expr) -> exp.Expr:
         if not self._match(TokenType.MATCH_RECOGNIZE):
-            return None
+            return this
 
         self._match_l_paren()
 
@@ -4778,6 +4814,12 @@ class Parser:
         else:
             pattern = None
 
+        subset = (
+            self._parse_csv(self._parse_match_recognize_subset)
+            if self._match_text_seq("SUBSET")
+            else None
+        )
+
         define = (
             self._parse_csv(self._parse_name_as_expression)
             if self._match_text_seq("DEFINE")
@@ -4788,14 +4830,17 @@ class Parser:
 
         return self.expression(
             exp.MatchRecognize(
+                this=this,
                 partition_by=partition,
                 order=order,
                 measures=measures,
                 rows=rows,
                 after=after,
                 pattern=pattern,
+                subset=subset,
                 define=define,
                 alias=self._parse_table_alias(),
+                sample=self._parse_table_sample(),
             )
         )
 
@@ -4882,6 +4927,18 @@ class Parser:
 
         return self._parse_wrapped_csv(_parse_column_as_identifier, optional=True)
 
+    def _parse_array_join_expression(
+        self, alias_tokens: t.Collection[TokenType] | None
+    ) -> exp.Expr | None:
+        this = self._parse_assignment()
+        if this is None:
+            self.raise_error("Expected expression in ARRAY JOIN")
+
+        alias = self._parse_table_alias(alias_tokens)
+        if alias:
+            return self.expression(exp.Alias(this=this, alias=alias.this), comments=alias.comments)
+        return this
+
     def _parse_join(
         self,
         skip_join_token: bool = False,
@@ -4916,13 +4973,16 @@ class Parser:
         if not skip_join_token and not join and not outer_apply and not cross_apply:
             return None
 
-        kwargs: dict[str, t.Any] = {
-            "this": self._parse_table(parse_bracket=parse_bracket, alias_tokens=alias_tokens)
-        }
-        if kind and kind.token_type == TokenType.ARRAY and self._match(TokenType.COMMA):
-            kwargs["expressions"] = self._parse_csv(
-                lambda: self._parse_table(parse_bracket=parse_bracket, alias_tokens=alias_tokens)
-            )
+        if kind and kind.token_type == TokenType.ARRAY:
+            expressions = self._parse_csv(lambda: self._parse_array_join_expression(alias_tokens))
+            kwargs: dict[str, t.Any] = {
+                "this": seq_get(expressions, 0),
+                "expressions": expressions[1:],
+            }
+        else:
+            kwargs = {
+                "this": self._parse_table(parse_bracket=parse_bracket, alias_tokens=alias_tokens)
+            }
 
         if method:
             kwargs["method"] = method.text.upper()
@@ -5279,26 +5339,18 @@ class Parser:
 
                 self._retreat(index)
 
-        if stream := self._parse_stream():
-            return stream
-
-        if lateral := self._parse_lateral():
-            return lateral
-
-        if unnest := self._parse_unnest():
-            return unnest
+        if relation := self._parse_stream() or self._parse_lateral() or self._parse_unnest():
+            return self._parse_match_recognize(relation)
 
         if values := self._parse_derived_table_values():
             values.set("pivots", self._parse_pivots())
-            return values
+            return self._parse_match_recognize(values)
 
         if subquery := self._parse_select(table=True, consume_pipe=consume_pipe):
             if not subquery.args.get("pivots"):
                 subquery.set("pivots", self._parse_pivots())
-            if joins:
-                for join in self._parse_joins():
-                    subquery.append("joins", join)
-            return subquery
+            source = self._parse_match_recognize(subquery)
+            return self._parse_table_joins(source) if joins else source
 
         bracket = parse_bracket and self._parse_bracket(None)
         bracket = self.expression(exp.Table(this=bracket)) if bracket else None
@@ -5378,10 +5430,6 @@ class Parser:
         if not self.dialect.ALIAS_POST_VERSION:
             this.set("version", self._parse_version())
 
-        if joins:
-            for join in self._parse_joins(alias_tokens=alias_tokens):
-                this.append("joins", join)
-
         if self._match_pair(TokenType.WITH, TokenType.ORDINALITY):
             this.set("ordinality", True)
             this.set("alias", self._parse_table_alias())
@@ -5396,7 +5444,8 @@ class Parser:
 
             this = table_from_rows
 
-        return this
+        this = self._parse_match_recognize(this)
+        return self._parse_table_joins(this, alias_tokens=alias_tokens) if joins else this
 
     def _parse_version(self) -> exp.Version | None:
         for phrase, this in self.VERSION_PHRASES.items():
@@ -5500,6 +5549,7 @@ class Parser:
         )
 
     def _parse_derived_table_values(self, allow_value_synonym: bool = False) -> exp.Values | None:
+        index = self._index
         is_derived = self._match_pair(TokenType.L_PAREN, TokenType.VALUES)
         if not is_derived and not (
             # ClickHouse's `FORMAT Values` is equivalent to `VALUES`
@@ -5513,8 +5563,9 @@ class Parser:
         expressions = self._parse_csv(self._parse_value)
         alias = self._parse_table_alias()
 
-        if is_derived:
-            self._match_r_paren()
+        if is_derived and not self._match(TokenType.R_PAREN):
+            self._retreat(index)
+            return None
 
         return self.expression(
             exp.Values(expressions=expressions, alias=alias or self._parse_table_alias())
@@ -5595,6 +5646,64 @@ class Parser:
         self, alias_tokens: t.Collection[TokenType] | None = None
     ) -> t.Iterator[exp.Join]:
         return iter(lambda: self._parse_join(alias_tokens=alias_tokens), None)
+
+    def _parse_table_joins(
+        self, this: exp.Expr, alias_tokens: t.Collection[TokenType] | None = None
+    ) -> exp.Expr:
+        for join in self._parse_joins(alias_tokens=alias_tokens):
+            this = self._append_table_join(this, join)
+
+            if self.MATCH_RECOGNIZE_APPLIES_TO_JOINS:
+                this = self._match_recognize_joins(this, join)
+
+        return this
+
+    def _append_table_join(self, relation: exp.Expr, join: exp.Join) -> exp.Expr:
+        if "joins" not in relation.arg_types:
+            moves_alias = isinstance(relation, exp.Values) or (
+                isinstance(relation, exp.Lateral) and isinstance(relation.this, exp.Subquery)
+            )
+            alias = relation.args.get("alias") if moves_alias else None
+            relation = exp.Table(this=relation, alias=alias and alias.pop())
+
+        relation.append("joins", join)
+        return relation
+
+    def _match_recognize_binds_to_join(self, join: exp.Join) -> bool:
+        return any(join.args.get(k) for k in exp.Join.QUALIFIERS)
+
+    def _match_recognize_joins(self, this: exp.Expr, join: exp.Join) -> exp.Expr:
+        match: exp.Expr | None = None
+        if isinstance(join.this, exp.MatchRecognize) and self._match_recognize_binds_to_join(join):
+            match = join.this
+            join.set("this", match.this)
+        elif self._curr.token_type != TokenType.MATCH_RECOGNIZE:
+            return this
+
+        joins = this.args["joins"]
+
+        start = len(joins)
+        while start and any(joins[start - 1].args.get(k) for k in exp.Join.QUALIFIERS):
+            start -= 1
+
+        parent = joins[start - 1] if start else this.args.get("from_")
+        relation = this
+        if parent:
+            relation = parent.this
+            this.set("joins", joins[:start] or None)
+            for joined in joins[start:]:
+                relation = self._append_table_join(relation, joined)
+
+        if match:
+            match.set("this", relation)
+        else:
+            match = self._parse_match_recognize(relation)
+
+        if parent:
+            parent.set("this", match)
+            return this
+
+        return match
 
     def _parse_unpivot_columns(self) -> exp.UnpivotColumns | None:
         if not self._match(TokenType.INTO):
@@ -5839,15 +5948,7 @@ class Parser:
             if self._match_set(self.QUERY_MODIFIER_TOKENS, advance=False):
                 break
 
-            elements["expressions"].extend(
-                self._parse_csv(
-                    lambda: (
-                        self._parse_grouping_sets()
-                        or self._parse_cube_or_rollup()
-                        or self._parse_disjunction()
-                    )
-                )
-            )
+            elements["expressions"].extend(self._parse_csv(self._parse_grouping_element))
 
             before_with_index = self._index
 
@@ -5868,6 +5969,14 @@ class Parser:
                 break
 
         return self.expression(exp.Group(**elements), comments=comments)  # type: ignore
+
+    def _parse_grouping_element(self) -> exp.Expr | None:
+        if self.SUPPORTS_GROUP_BY_AUTO and self._match_text_seq("AUTO"):
+            return self.expression(exp.Var(this="AUTO"))
+
+        return (
+            self._parse_grouping_sets() or self._parse_cube_or_rollup() or self._parse_disjunction()
+        )
 
     def _parse_cube_or_rollup(self, with_prefix: bool = False) -> exp.Cube | exp.Rollup | None:
         if self._match(TokenType.CUBE):
@@ -8564,16 +8673,22 @@ class Parser:
             )
         )
 
-    def _parse_extract(self) -> exp.Extract | exp.Anonymous:
+    def _parse_extract(self) -> exp.Expr:
         this = self._parse_function() or self._parse_var_or_string(upper=True)
 
-        if self._match(TokenType.FROM):
-            return self.expression(exp.Extract(this=this, expression=self._parse_bitwise()))
-
-        if not self._match(TokenType.COMMA):
+        if not self._match_set((TokenType.FROM, TokenType.COMMA)):
             self.raise_error("Expected FROM or comma after EXTRACT", self._prev)
 
-        return self.expression(exp.Extract(this=this, expression=self._parse_bitwise()))
+        expression = self._parse_bitwise()
+        if expression and isinstance(this, (exp.Var, exp.Literal)):
+            func = self.EXTRACT_FUNCTIONS.get(this.name.upper())
+            if func:
+                return self.expression(func([expression]), comments=this.pop_comments())
+
+        return self._build_extract(this, expression)
+
+    def _build_extract(self, part: exp.Expr | None, value: exp.Expr | None) -> exp.Extract:
+        return self.expression(exp.Extract(this=part, expression=value))
 
     def _parse_table_argument(self, table_token: Token | None = None) -> exp.Expr | None:
         if table_token is None and self._match(TokenType.TABLE):
@@ -8703,6 +8818,9 @@ class Parser:
             self._match(TokenType.ALL)
             args = self._parse_csv(self._parse_disjunction)  # type: ignore
 
+        if len(args) == 1 and self.STRING_AGG_DEFAULT_SEPARATOR is not None:
+            args.append(exp.Literal.string(self.STRING_AGG_DEFAULT_SEPARATOR))
+
         if self._match_text_seq("ON", "OVERFLOW"):
             # trino: LISTAGG(expression [, separator] [ON OVERFLOW overflow_behavior])
             if self._match_text_seq("ERROR"):
@@ -8732,6 +8850,7 @@ class Parser:
         # Checks if we can parse an order clause: WITHIN GROUP (ORDER BY <order_by_expression_list> [ASC | DESC]).
         # This is done "manually", instead of letting _parse_window parse it into an exp.WithinGroup node, so that
         # the STRING_AGG call is parsed like in MySQL / SQLite and can thus be transpiled more easily to them.
+        comments = self._prev_comments
         if not self._match_text_seq("WITHIN", "GROUP"):
             self._retreat(index)
             return self.validate_expression(exp.GroupConcat.from_arg_list(args), args)
@@ -8744,7 +8863,8 @@ class Parser:
                 this=self._parse_order(this=seq_get(args, 0)),
                 separator=seq_get(args, 1),
                 on_overflow=on_overflow,
-            )
+            ),
+            comments=comments,
         )
 
     def _parse_convert(self, strict: bool, safe: bool | None = None) -> exp.Expr | None:

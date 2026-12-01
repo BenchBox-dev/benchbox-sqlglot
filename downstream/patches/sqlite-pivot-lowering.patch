@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index e26b858c7..670149c68 100644
+index 6186694fa..dec22ff0b 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -12,7 +12,6 @@ from sqlglot.dialects.dialect import (
@@ -18,16 +18,16 @@ index e26b858c7..670149c68 100644
  from sqlglot.generator import unsupported_args
  from sqlglot.optimizer.helpers import projection_has_aggregate
  from sqlglot.parsers.sqlite import SQLITE_NOW
-@@ -313,7 +313,7 @@ class SQLiteGenerator(generator.Generator):
-         ),
-         exp.LogicalOr: rename_func("MAX"),
+@@ -357,7 +357,7 @@ class SQLiteGenerator(generator.Generator):
          exp.LogicalAnd: rename_func("MIN"),
+         exp.NullSafeEQ: _comparison_sql("IS"),
+         exp.NullSafeNEQ: _comparison_sql("IS NOT"),
 -        exp.Pivot: no_pivot_sql,
 +        exp.Pivot: reject_pivot_sql,
          exp.RegexpLike: lambda self, e: self.binary(e, "REGEXP"),
          **{kind: _moments_sql for kind in MOMENT_AGGREGATES},
          exp.Select: transforms.preprocess(
-@@ -952,7 +952,9 @@ class SQLiteGenerator(generator.Generator):
+@@ -1075,7 +1075,9 @@ class SQLiteGenerator(generator.Generator):
          return self.func(name, *coalesces)
  
      def preprocess(self, expression: exp.Expr) -> exp.Expr:

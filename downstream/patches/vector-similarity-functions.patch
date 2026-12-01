@@ -1,5 +1,5 @@
 diff --git a/sqlglot/expressions/math.py b/sqlglot/expressions/math.py
-index 0c60cfc..c025a0d 100644
+index 0c60cfcf9..c025a0de3 100644
 --- a/sqlglot/expressions/math.py
 +++ b/sqlglot/expressions/math.py
 @@ -99,12 +99,18 @@ class CosineDistance(Expression, Func):
@@ -23,10 +23,10 @@ index 0c60cfc..c025a0d 100644
  
  class JarowinklerSimilarity(Expression, Func):
 diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
-index 8058321..6ab1eec 100644
+index 3b27ad171..f91c86d43 100644
 --- a/sqlglot/generators/duckdb.py
 +++ b/sqlglot/generators/duckdb.py
-@@ -1751,7 +1751,6 @@ class DuckDBGenerator(generator.Generator):
+@@ -1754,7 +1754,6 @@ class DuckDBGenerator(generator.Generator):
          exp.EqualNull: lambda self, e: self.sql(
              exp.NullSafeEQ(this=e.this, expression=e.expression)
          ),
@@ -34,7 +34,7 @@ index 8058321..6ab1eec 100644
          exp.GenerateDateArray: _generate_datetime_array_sql,
          exp.GenerateSeries: generate_series_sql("GENERATE_SERIES", "RANGE"),
          exp.GenerateTimestampArray: _generate_datetime_array_sql,
-@@ -2415,6 +2414,16 @@ class DuckDBGenerator(generator.Generator):
+@@ -2418,6 +2417,16 @@ class DuckDBGenerator(generator.Generator):
      _TRYCAST_DATE_SLASH_FMT = "%m/%d/%Y"
      _TRYCAST_DATE_MON_FMT = "%d-%b-%Y"
  
@@ -52,7 +52,7 @@ index 8058321..6ab1eec 100644
          if expression.is_type(exp.DType.ARRAY):
              return f"{self.expressions(expression, flat=True)}[{self.expressions(expression, key='values', flat=True)}]"
 diff --git a/sqlglot/generators/singlestore.py b/sqlglot/generators/singlestore.py
-index 2159377..9508ea4 100644
+index 21593775f..9508ea405 100644
 --- a/sqlglot/generators/singlestore.py
 +++ b/sqlglot/generators/singlestore.py
 @@ -26,6 +26,10 @@ def _unicode_substitute(m: re.Match[str]) -> str:
@@ -93,10 +93,10 @@ index 2159377..9508ea4 100644
          return self.sql(
              exp.paren(expression.this.rlike(exp.Literal.string("^[\x00-\x7f]*$")), copy=False)
 diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
-index 915226a..34b68fd 100644
+index e7ce32ab0..782521f1e 100644
 --- a/sqlglot/parsers/duckdb.py
 +++ b/sqlglot/parsers/duckdb.py
-@@ -89,6 +89,15 @@ def _build_generate_series(end_exclusive: bool = False) -> t.Callable[[list], ex
+@@ -90,6 +90,15 @@ def _build_generate_series(end_exclusive: bool = False) -> t.Callable[[list], ex
      return _builder
  
  
@@ -112,7 +112,7 @@ index 915226a..34b68fd 100644
  def _build_make_timestamp(args: list) -> exp.Expr:
      if len(args) == 1:
          return exp.UnixToTime(this=seq_get(args, 0), scale=exp.UnixToTime.MICROS)
-@@ -180,6 +189,8 @@ class DuckDBParser(parser.Parser):
+@@ -186,6 +195,8 @@ class DuckDBParser(parser.Parser):
              lambda args: exp.ArrayDistinct(this=seq_get(args, 0), check_null=False),
          ),
          "ANY_VALUE": lambda args: exp.IgnoreNulls(this=exp.AnyValue.from_arg_list(args)),

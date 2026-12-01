@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
-index 3978745e7..7ad96dddf 100644
+index f2a92bfb2..6512bc5b7 100644
 --- a/sqlglot/generators/sqlite.py
 +++ b/sqlglot/generators/sqlite.py
 @@ -16,7 +16,6 @@ from sqlglot.dialects.dialect import (
@@ -10,22 +10,11 @@ index 3978745e7..7ad96dddf 100644
  from sqlglot.generator import unsupported_args
  from sqlglot.optimizer.helpers import projection_has_aggregate
  from sqlglot.parsers.sqlite import SQLITE_NOW
-@@ -304,69 +303,81 @@ class SQLiteGenerator(generator.Generator):
+@@ -354,69 +353,81 @@ class SQLiteGenerator(generator.Generator):
          self.unsupported("SQLite AUTOINCREMENT requires an INTEGER PRIMARY KEY")
          return ""
  
 -    _extraction_division_casts: dict[int, bool | None] | None = None
--
--    def preprocess(self, expression: exp.Expr) -> exp.Expr:
--        self._extraction_division_casts = None
--        return super().preprocess(expression)
--
--    def _resolve_extraction_divisions(self, expression: exp.Expr) -> dict[int, bool | None]:
--        root = expression.root()
--        if not any(
--            extract.args.get("return_type")
--            and extract.args["return_type"].is_type(exp.DType.DECIMAL)
--            for extract in root.find_all(exp.Extract)
 +    @staticmethod
 +    def _explicit_integer(node: exp.Expr) -> bool:
 +        """
@@ -45,7 +34,10 @@ index 3978745e7..7ad96dddf 100644
 +                node.this
 +            ) and SQLiteGenerator._explicit_integer(node.expression)
 +        return False
-+
+ 
+-    def preprocess(self, expression: exp.Expr) -> exp.Expr:
+-        self._extraction_division_casts = None
+-        return super().preprocess(expression)
 +    @staticmethod
 +    def _real_valued(node: exp.Expr) -> bool:
 +        """Whether SQLite evaluates `node` to REAL by its own syntax."""
@@ -65,7 +57,13 @@ index 3978745e7..7ad96dddf 100644
 +            # A division is REAL unless it is an explicit integer division (see div_sql).
 +            return not SQLiteGenerator._truncating_division(node)
 +        return False
-+
+ 
+-    def _resolve_extraction_divisions(self, expression: exp.Expr) -> dict[int, bool | None]:
+-        root = expression.root()
+-        if not any(
+-            extract.args.get("return_type")
+-            and extract.args["return_type"].is_type(exp.DType.DECIMAL)
+-            for extract in root.find_all(exp.Extract)
 +    @staticmethod
 +    def _truncating_division(expression: exp.Div) -> bool:
 +        if not expression.args.get("typed"):
@@ -153,10 +151,10 @@ index 3978745e7..7ad96dddf 100644
  
      def _annotated(self, node: exp.Expr) -> exp.Expr:
 diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
-index 2fcd898eb..0026d2932 100644
+index 57d63be7c..27ce06ada 100644
 --- a/tests/dialects/test_sqlite.py
 +++ b/tests/dialects/test_sqlite.py
-@@ -954,6 +954,10 @@ class TestSQLite(Validator):
+@@ -1082,6 +1082,10 @@ class TestSQLite(Validator):
  
                  for query, expected in (
                      ("SELECT 2020 / 3 > 673", (0 if dialect == "postgres" else 1,)),
@@ -167,7 +165,7 @@ index 2fcd898eb..0026d2932 100644
                      ("SELECT -EXTRACT(YEAR FROM DATE '2020-06-01') / 3 < -673", (1,)),
                      ("SELECT EXTRACT(YEAR FROM CAST(NULL AS DATE)) / 3 IS NULL", (1,)),
                      (
-@@ -985,6 +989,95 @@ class TestSQLite(Validator):
+@@ -1113,6 +1117,95 @@ class TestSQLite(Validator):
          finally:
              connection.close()
  
