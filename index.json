@@ -57,6 +57,13 @@
       "status": "done",
       "title": "Reconcile the fork's simulated NULL placement with upstream #9361, which makes Doris write NULLS FIRST/LAST natively"
     },
+    "drift-probe-knock-on-failures-as-blocked-20261201": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Drift probe: report a patch that fails only because an earlier patch on the same file was skipped as blocked, not as its own issue"
+    },
     "drift-probe-stops-at-first-failing-patch-20261117": {
       "claim": null,
       "needs": [],

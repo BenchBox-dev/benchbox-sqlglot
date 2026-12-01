@@ -1,0 +1,23 @@
+{
+  "acceptance": [
+    "A test replays a stack where only the first entry conflicts with upstream and gets one issue; the later same-file entries appear as blocked in its body.",
+    "A test where a later entry also conflicts on its own (blocker staged) still gets its own issue.",
+    "Replaying the 2026-11-27 and 2026-11-30 inputs (upstream c891883e9 ancestry / 70ed13da with the then-current fork main) would open at most the issues that needed real changes."
+  ],
+  "context": "Filed from the five-whys analysis on 2026-12-01. Code: downstream/refresh.py probe(), downstream/controller.py Controller.drift() and drift_body().",
+  "description": "## Problem\nrefresh.probe keeps replaying after a carried patch fails, on a tree without that patch. Normalized patches are diffs against the tree left by every earlier entry, so later patches on the same file lose their context and fail too. Controller.drift() opens one assigned issue per failure; the `without` list only adds a hedge sentence. Result: 17 of 24 drift issues opened on 2026-11-27 (#163-#175) and 2026-11-30 (#180-#190) needed no change to their own patch and closed once one other patch was staged.\n\n## Root cause (five whys, 2026-12-01)\nThe drift tooling treats a stacked patch series as independent patches: the manifest records only semantic `depends`, and neither probe nor controller models that entries sharing a path are stacked.\n\n## Change\nWhen an entry fails and shares a path with an entry already in its `without` list, classify it as `blocked` (naming the blocking entry) instead of `conflict`. The controller opens or updates an issue only for root failures and lists blocked entries in the root issue body. Consider retrying a blocked entry after the blocker resolves within the same probe (for example against the blocker's staged file) so a real second conflict still surfaces.\n\n## Guardrails\nA genuine conflict in a later entry must still be reported once its blockers apply. Keep issue closing behaviour (close when the entry applies again).",
+  "links": [
+    "https://github.com/BenchBox-dev/benchbox-sqlglot/issues/163",
+    "https://github.com/BenchBox-dev/benchbox-sqlglot/issues/180"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-01T20:48:39Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "1add5b91b1f4d9d695b0c9a2547844e5",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
