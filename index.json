@@ -68,7 +68,7 @@
       "claim": null,
       "needs": [],
       "priority": "medium",
-      "status": "open",
+      "status": "dropped",
       "title": "Drift probe: run a targeted test subset on the replayed tree so semantic drift opens an issue even when every patch applies"
     },
     "drift-probe-stops-at-first-failing-patch-20261117": {

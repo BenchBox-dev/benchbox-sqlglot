@@ -6,6 +6,7 @@
   ],
   "context": "Filed from the five-whys analysis on 2026-12-01 (the converse failure: false negatives from a text-only probe).",
   "description": "## Problem\nThe drift probe checks only that patch text applies. Four upstream changes broke fork behaviour without breaking any patch text, and were found only by running the full suite on a replayed tree by hand: day-of-week numbering (#9365, fixed in #179), Doris native NULLS ordering (#9361, #178), upstream SQLite comparison TRANSFORMS bypassing the fork's eq_sql/gt_sql (#9419, #191), and upstream's Doris Select entry overriding the fork's (84c8014e, #194). A refresh onto a tag containing them would have failed CI with no earlier warning.\n\n## Change\nAfter a probe replay that applies, run each carried entry's `tests` modules (from patches.json) plus the fork's original test modules that exercise generators, on the replayed tree, within a time budget. Report failures as a `tests` drift kind with the failing test ids, one issue per entry or one combined issue (decide), using the same close-when-healthy behaviour. Measure the added controller runtime.\n\n## Guardrails\nUpstream's own failing tests on main must not open fork issues: compare against the same tests on plain upstream main, or restrict to fork-owned tests. Engine-dependent tests are skipped in the probe.",
+  "drop_reason": "Dropped on owner decision 2026-12-01 after an adversarial review of the refresh process: the fork stops probing upstream main and removes staged resolutions (item remove-upstream-main-probe-and-staging-20261201), so drift-probe changes have no purpose. Publishing base blobs would also make CI depend on three-way merges; strict apply everywhere is the accepted fix (refresh-strict-apply-everywhere-20261201).",
   "links": [
     "https://github.com/BenchBox-dev/benchbox-sqlglot/pull/179",
     "https://github.com/BenchBox-dev/benchbox-sqlglot/pull/178",
@@ -19,6 +20,14 @@
       "client": "omp-coding-agent",
       "op": "create",
       "op_id": "034281caf03426d3d76937cb2a4b9edb",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-01T23:55:47Z",
+      "client": "omp-coding-agent",
+      "op": "drop",
+      "op_id": "442bd8378f474473accd3be5914b8967",
       "session_id": "89a3c703264a431490f08b5cc9183389"
     }
   ]
