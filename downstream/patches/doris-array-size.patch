@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
-index 00db7cae3..03bb9e6b7 100644
+index edb19ab69..7adbb2e28 100644
 --- a/sqlglot/generators/doris.py
 +++ b/sqlglot/generators/doris.py
 @@ -39,6 +39,7 @@ class DorisGenerator(MySQLGenerator):

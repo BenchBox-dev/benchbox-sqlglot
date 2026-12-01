@@ -79,17 +79,6 @@ class DorisGenerator(MySQLGenerator):
             "GROUP_CONCAT", e.this, e.args.get("separator") or exp.Literal.string(",")
         ),
         exp.JSONExtractScalar: lambda self, e: self.func("JSON_EXTRACT", e.this, e.expression),
-        # MySQL's steps, plus inlining named windows (Doris rejects the WINDOW clause)
-        exp.Select: transforms.preprocess(
-            [
-                transforms.eliminate_window_clause,
-                transforms.eliminate_distinct_on,
-                transforms.eliminate_semi_and_anti_joins,
-                transforms.eliminate_qualify,
-                transforms.eliminate_full_outer_join,
-                transforms.unnest_generate_date_array_using_recursive_cte,
-            ]
-        ),
         exp.Lag: _lag_lead_sql,
         exp.Lead: _lag_lead_sql,
         exp.Map: rename_func("ARRAY_MAP"),
@@ -601,6 +590,12 @@ class DorisGenerator(MySQLGenerator):
         "xor",
         "year",
     }
+
+    def select_sql(self, expression: exp.Select) -> str:
+        # Doris rejects the WINDOW clause, so named windows are inlined (in place). This runs
+        # after whichever exp.Select preprocessing the generator inherits or defines.
+        transforms.eliminate_window_clause(expression)
+        return super().select_sql(expression)
 
     def filter_sql(self, expression: exp.Filter) -> str:
         agg = expression.this
