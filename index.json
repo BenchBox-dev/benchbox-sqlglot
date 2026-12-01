@@ -203,7 +203,7 @@
         "drift-probe-semantic-test-gate-20261201"
       ],
       "priority": "medium",
-      "status": "open",
+      "status": "dropped",
       "title": "Make carried and staged patches three-way mergeable in CI by publishing the base blobs they reference"
     },
     "refresh-candidate-crashes-on-existing-workdir-20261112": {

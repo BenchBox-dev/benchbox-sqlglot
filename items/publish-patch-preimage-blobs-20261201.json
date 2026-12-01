@@ -6,6 +6,7 @@
   ],
   "context": "Filed from the five-whys analysis on 2026-12-01 as a contributing factor.",
   "description": "## Problem\nNormalized patches come from `git diff --binary` of refresh-candidate commits, and staged files from local replays. Their index lines name base blobs that exist only in local candidate clones, which are never pushed. In the controller's clone `git apply --3way` reports \"repository lacks the necessary blob\" and falls back to strict apply, so a small upstream context shift fails in CI while it merges locally. CI and local refreshes therefore disagree (2026-11-27: sqlite-temporal-lowering failed in CI and merged locally).\n\n## Change\nDecide how CI gets the base blobs: push refresh candidate commits to a namespaced ref (for example refs/benchbox/candidates/<tag>) that the controller fetches, or regenerate patches against commits in published history. Document the choice in downstream/MAINTAINING.md (it currently warns maintainers to check staged files in a fresh clone).\n\n## Guardrails\nA three-way merge that succeeds can still be semantically wrong (on 2026-11-27 the local merge produced two SQLiteGenerator.extract_sql methods and 49 failing tests). Land this only together with, or after, the replay test gate in drift-probe-semantic-test-gate-20261201, so CI does not trade visible conflicts for silent breakage.",
+  "drop_reason": "Dropped on owner decision 2026-12-01 after an adversarial review of the refresh process: the fork stops probing upstream main and removes staged resolutions (item remove-upstream-main-probe-and-staging-20261201), so drift-probe changes have no purpose. Publishing base blobs would also make CI depend on three-way merges; strict apply everywhere is the accepted fix (refresh-strict-apply-everywhere-20261201).",
   "links": [
     "https://github.com/BenchBox-dev/benchbox-sqlglot/issues/163",
     "https://github.com/BenchBox-dev/benchbox-sqlglot/issues/180"
@@ -17,6 +18,14 @@
       "client": "omp-coding-agent",
       "op": "create",
       "op_id": "fa9e78c27bd0777f7e5defd986fb8c62",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-01T23:55:50Z",
+      "client": "omp-coding-agent",
+      "op": "drop",
+      "op_id": "c3eb0d05ad32449a879d76ff0719936e",
       "session_id": "89a3c703264a431490f08b5cc9183389"
     }
   ]
