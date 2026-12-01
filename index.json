@@ -61,7 +61,7 @@
       "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "dropped",
       "title": "Drift probe: report a patch that fails only because an earlier patch on the same file was skipped as blocked, not as its own issue"
     },
     "drift-probe-semantic-test-gate-20261201": {
