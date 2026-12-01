@@ -234,6 +234,15 @@
       "status": "done",
       "title": "Stage the nine SQLite patches that conflict with upstream v30.34.0 and merge the refresh"
     },
+    "remove-upstream-main-probe-and-staging-20261201": {
+      "claim": null,
+      "needs": [
+        "fork-theseus-review-wiring-20261201"
+      ],
+      "priority": "high",
+      "status": "open",
+      "title": "Refresh only on upstream tags: remove the upstream-main probe and staged resolutions"
+    },
     "sqlglot-controller-mergeability-retry-misses-new-hold-20261107": {
       "claim": null,
       "needs": [],
