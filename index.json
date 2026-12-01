@@ -181,6 +181,15 @@
       "status": "done",
       "title": "Offer the sqlite-set-operation-operands carried patch upstream"
     },
+    "publish-patch-preimage-blobs-20261201": {
+      "claim": null,
+      "needs": [
+        "drift-probe-semantic-test-gate-20261201"
+      ],
+      "priority": "medium",
+      "status": "open",
+      "title": "Make carried and staged patches three-way mergeable in CI by publishing the base blobs they reference"
+    },
     "refresh-candidate-crashes-on-existing-workdir-20261112": {
       "claim": null,
       "needs": [],
