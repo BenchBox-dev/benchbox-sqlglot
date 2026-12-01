@@ -1,0 +1,19 @@
+{
+  "acceptance": [
+    "The report gives, for each of the 5 tag transitions and both arms, conflicting patches, upstream lines changed by the fork, and failing tests, all from fresh-clone replays.",
+    "Output identity of the prototype is shown by the full test suite and the SQLite row tests.",
+    "The owner's adoption decision is recorded on this item."
+  ],
+  "context": "Owner decisions 2026-12-01 (choice dialogs, after the adversarial review of the fork's refresh process): (1) stop watching upstream main; refresh only on tags. (2) Resolve conflicts on the refresh branch at tag time; remove staged resolutions. (3) Hands-off means a conflict-free tag reaches BenchBox with no one acting; a conflicting tag gets a hand refresh within 5 working days of its issue, with conflict count and minutes recorded. (4) Theseus review with the shared benchbox-review App; SHIP required before merge; conflict-free controller refreshes bypass review by ruleset; agent does the settings it can, owner installs the App if the API refuses and pastes the secrets agents cannot read; local review until the hosted gate is live. (5) Measured SQLite consolidation spike. (6) Wrong-rows SQLite case: fail loudly in BenchBox, pin the typed case in the fork. These supersede the 2026-11-14 (daily probe) and 2026-11-17 (staging; certification definition) decisions.",
+  "description": "## Problem\n11 of 23 carried patches edit upstream's sqlite.py, adding 473 and removing 51 lines in a 715-line file (v30.36.0). They produced 56 of 68 drift issues and every conflict at v30.34 to v30.36. Upstream is rewriting SQLite support (v30.34: +287/-50; v30.36: +164/-44).\n\n## Change\n1. Design the smallest edit to upstream's SQLite generator that hands control to fork-owned modules.\n2. Prototype on a branch: move the 11 SQLite patches' logic behind the hook. The prototype must be output-identical: the full test suite and the SQLite-against-DuckDB row tests pass unchanged.\n3. Replay both arms (today's patches; the prototype) across the transitions v30.31.0 -> v30.32.0 -> ... -> v30.36.0 from fresh clones; for each tag count conflicting patches, fork-changed lines in upstream files, and test failures after replay.\n4. Report a table of both arms, the risks (semantic conflicts that a hook cannot prevent; rewrite risk of 11 patches), and a recommendation.\n\n## Decision gates\n- Ships nothing: the branch is not merged and no PR leaves draft.\n- The owner decides adoption from the report through a choice dialog; adoption becomes a new item.\n\n## Guardrails\n- Work in a dedicated worktree (`../sqlglot.wt-<slug>`) created from a fresh `origin/main`; never edit the primary checkout.\n- Commit as Joe Harris <joeharris76@gmail.com>; stage paths explicitly (never `git add -A`); Conventional Commit subjects ending ` CLAUDE`.\n- Before opening a PR run, once: `uvx -q ruff@0.15.6 check` and `format --check`; mypy as CI runs it (`uv run --no-project --python 3.11 --with 'mypy>=2.4.0' --with pytest --with duckdb --with pyyaml --with types-pytz --with types-PyYAML -q mypy sqlglot tests`); the targeted tests; and any patch replay from a fresh clone, never from a working checkout.\n- Merge only after a SHIP verdict: the hosted `review-gate` once it is live, until then a `theseus local-review` exit 0 recorded in the PR body (owner decision 2026-12-01). Merge with `gh pr merge N -R BenchBox-dev/benchbox-sqlglot --merge --match-head-commit <sha> --delete-branch`.\n- No change to generated SQL for any dialect unless this item says so; no posts to tobymao/sqlglot.\n- Report only what was observed; name anything not run.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-01T23:55:31Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "4eeb641bc0df473685d687529ad04188",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
