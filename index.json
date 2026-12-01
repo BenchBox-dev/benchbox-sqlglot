@@ -78,6 +78,15 @@
       "status": "done",
       "title": "Drift check reports only the first failing carried patch and closes issues for patches that still fail"
     },
+    "fork-theseus-review-activation-20261201": {
+      "claim": null,
+      "needs": [
+        "fork-theseus-review-wiring-20261201"
+      ],
+      "priority": "high",
+      "status": "open",
+      "title": "Activate the hosted review gate on the fork: environment, secrets, App install and ruleset"
+    },
     "fork-theseus-review-wiring-20261201": {
       "claim": null,
       "needs": [],
