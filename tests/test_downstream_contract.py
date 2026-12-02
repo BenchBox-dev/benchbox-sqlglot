@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from downstream.refresh import RETIRE_SUFFIX, STAGED_DIR, blank_only_hunks
+from downstream.refresh import blank_only_hunks
 
 CREDENTIAL_JOBS = {("benchbox-upstream.yml", "publish"), ("benchbox-upstream.yml", "readiness")}
 REVIEW_CALLERS = {"review-verdict.yml": "review.yml", "review-gate.yml": "gate.yml"}
@@ -94,29 +94,6 @@ class TestDownstreamContract(unittest.TestCase):
                     content = (root / patch["patch"]).read_bytes()
                     self.assertEqual(blank_only_hunks(content), [])
 
-    def test_staged_resolutions_belong_to_carried_patches(self):
-        root = Path(__file__).resolve().parents[1]
-        manifest = json.loads((root / "downstream" / "patches.json").read_text())
-        carried = {p["id"] for p in manifest["patches"] if p["status"] == "carried"}
-        for staged in sorted((root / STAGED_DIR).glob("*")):
-            with self.subTest(staged=staged.name):
-                if staged.name.endswith(RETIRE_SUFFIX):
-                    self.assertIn(staged.name.removesuffix(RETIRE_SUFFIX), carried)
-                    marker = json.loads(staged.read_text())
-                    self.assertEqual(set(marker), {"commit", "upstream", "tests", "reason"})
-                    self.assertRegex(marker["commit"], r"^[a-f0-9]{40}$")
-                    self.assertTrue(marker["upstream"])
-                    for link in marker["upstream"]:
-                        self.assertRegex(
-                            link, r"^https://github\.com/tobymao/sqlglot/(pull|issues)/\d+$"
-                        )
-                    self.assertTrue(marker["tests"])
-                    self.assertTrue(marker["reason"].strip())
-                    continue
-                self.assertEqual(staged.suffix, ".patch")
-                self.assertIn(staged.stem, carried)
-                self.assertEqual(blank_only_hunks(staged.read_bytes()), [])
-
     def test_every_changed_path_has_an_owner(self):
         root = Path(__file__).resolve().parents[1]
         manifest = json.loads((root / "downstream" / "patches.json").read_text())
@@ -155,7 +132,7 @@ class TestDownstreamContract(unittest.TestCase):
             for path in changed
             if path not in owned
             and path not in infrastructure
-            and not path.startswith(("downstream/patches/", STAGED_DIR + "/"))
+            and not path.startswith("downstream/patches/")
         ]
         self.assertEqual(
             unowned,
@@ -213,7 +190,7 @@ class TestDownstreamContract(unittest.TestCase):
                 elif (path.name, name) not in CREDENTIAL_JOBS:
                     self.assertNotIn("secrets.", text.replace("secrets.GITHUB_TOKEN", ""))
                 if (path.name, name) == ("benchbox-upstream.yml", "readiness"):
-                    # The probe is isolated: no plan artifact, no write permission.
+                    # The readiness check is isolated: no plan artifact, no write permission.
                     self.assertFalse(
                         [u for u in uses if u.startswith("actions/download-artifact@")]
                     )

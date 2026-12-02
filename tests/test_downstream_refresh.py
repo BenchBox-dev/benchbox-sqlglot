@@ -7,7 +7,7 @@ from unittest import mock
 
 from downstream import refresh
 from downstream.build import git
-from downstream.refresh import auto, blank_only_hunks, candidate, integrate, probe
+from downstream.refresh import auto, blank_only_hunks, candidate, integrate
 
 BASE_RUNTIME = "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
 DOWNSTREAM_RUNTIME = "VALUE = 'downstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
@@ -319,112 +319,6 @@ class TestDownstreamRefresh(unittest.TestCase):
             self.assertEqual(git(root, "branch", "--list", "refresh/*"), "")
             self.assertEqual(git(root, "worktree", "list", "--porcelain").count("worktree "), 1)
 
-    def stage(self, root, directory, tag, text):
-        scratch = directory / "stage"
-        self.command(root, "worktree", "add", "-q", "--detach", str(scratch), tag)
-        (scratch / "runtime.py").write_text(text)
-        content = subprocess.check_output(["git", "-C", str(scratch), "diff", "--binary"])
-        self.command(root, "worktree", "remove", "--force", str(scratch))
-        (root / "downstream/staged").mkdir(exist_ok=True)
-        (root / "downstream/staged/runtime.patch").write_bytes(content)
-        self.commit(root, ["downstream/staged/runtime.patch"], "Stage runtime resolution")
-
-    def test_auto_uses_a_staged_resolution_and_consumes_it(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            upstream = "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-            adapted = "VALUE = 'downstream'\nMIDDLE = 1\nOTHER = 'upstream'\nEXTRA = 1\n"
-            root = self.automatic_fixture(directory, upstream)
-            self.stage(root, directory, "v1.1.0", adapted)
-            report = auto(root, "v1.1.0", directory / "work")
-            self.assertEqual(report["status"], "refreshed")
-            integration = Path(report["worktree"])
-            self.assertEqual((integration / "runtime.py").read_text(), adapted)
-            self.assertFalse((integration / "downstream/staged/runtime.patch").exists())
-            self.command(integration, "apply", "--check", "-R", "downstream/runtime.patch")
-            self.assertEqual(git(integration, "status", "--porcelain"), "")
-
-    def test_a_staged_resolution_that_also_fails_stops_the_refresh(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            root = self.automatic_fixture(
-                directory, "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-            )
-            self.stage(
-                root, directory, "v1.0.0", "VALUE = 'staged'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-            )
-            report = auto(root, "v1.1.0", directory / "work")
-            self.assertEqual((report["status"], report["entry"]), ("conflict", "runtime"))
-            self.assertIn("downstream/staged/runtime.patch failed too", report["detail"])
-            self.assertEqual(git(root, "branch", "--list", "refresh/*"), "")
-
-    def test_probe_counts_a_staged_resolution_as_applying(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            upstream = "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-            root = self.automatic_fixture(directory, upstream)
-            self.stage(root, directory, "v1.1.0", DOWNSTREAM_RUNTIME)
-            report = probe(root, git(root, "rev-parse", "v1.1.0^{commit}"), directory / "work")
-            self.assertEqual(
-                (report["status"], report["failures"], report["staged"]),
-                ("applies", [], ["runtime"]),
-            )
-            unchanged = probe(root, git(root, "rev-parse", "v1.0.0"), directory / "work")
-            self.assertEqual((unchanged["status"], unchanged["staged"]), ("applies", []))
-
-    def mark_retired(self, root, tag):
-        marker = {
-            "commit": git(root, "rev-parse", tag + "^{commit}"),
-            "upstream": ["https://github.com/tobymao/sqlglot/pull/1"],
-            "tests": ["tests.test_runtime"],
-            "reason": "Upstream replaces the runtime patch",
-        }
-        (root / "downstream/staged").mkdir(exist_ok=True)
-        (root / "downstream/staged/runtime.retire.json").write_text(json.dumps(marker))
-        self.commit(root, ["downstream/staged/runtime.retire.json"], "Mark runtime retired")
-
-    def test_auto_retires_a_patch_whose_upstream_replacement_is_in_the_tag(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            upstream = "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-            root = self.automatic_fixture(directory, upstream)
-            self.mark_retired(root, "v1.1.0")
-            report = auto(root, "v1.1.0", directory / "work")
-            self.assertEqual(
-                (report["status"], report["entries"], report["retired"]),
-                ("refreshed", 0, ["runtime"]),
-            )
-            integration = Path(report["worktree"])
-            self.assertEqual((integration / "runtime.py").read_text(), upstream)
-            entry = json.loads((integration / "downstream/patches.json").read_text())["patches"][0]
-            self.assertEqual(
-                entry,
-                {
-                    "id": "runtime",
-                    "status": "upstreamed",
-                    "upstream": ["https://github.com/tobymao/sqlglot/pull/1"],
-                    "tests": ["tests.test_runtime"],
-                    "reason": "Upstream replaces the runtime patch",
-                },
-            )
-            self.assertFalse((integration / "downstream/runtime.patch").exists())
-            self.assertFalse((integration / "downstream/staged/runtime.retire.json").exists())
-            self.assertEqual(git(integration, "status", "--porcelain"), "")
-
-    def test_probe_retires_a_patch_only_once_upstream_contains_the_replacement(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            upstream = "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-            root = self.automatic_fixture(directory, upstream)
-            self.mark_retired(root, "v1.1.0")
-            report = probe(root, git(root, "rev-parse", "v1.1.0^{commit}"), directory / "work")
-            self.assertEqual(
-                (report["status"], report["failures"], report["retired"]),
-                ("applies", [], ["runtime"]),
-            )
-            older = probe(root, git(root, "rev-parse", "v1.0.0"), directory / "work")
-            self.assertEqual((older["status"], older["retired"]), ("applies", []))
-
     def test_auto_refuses_a_tag_that_is_not_newer(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -526,89 +420,6 @@ class TestDownstreamRefresh(unittest.TestCase):
                 self.command(work, "apply", str(root / patch["patch"]))
             for path in paths:
                 self.assertEqual((work / path).read_bytes(), (root / path).read_bytes(), path)
-
-    def test_probe_reports_a_conflicting_patch_and_leaves_nothing_behind(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            root = self.automatic_fixture(
-                directory, "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-            )
-            upstream = git(root, "rev-parse", "v1.1.0^{commit}")
-            report = probe(root, upstream, directory / "work")
-            self.assertEqual(report["status"], "drifted")
-            self.assertEqual(
-                [(f["entry"], f["kind"], f["paths"], f["without"]) for f in report["failures"]],
-                [("runtime", "conflict", ["runtime.py"], [])],
-            )
-            self.assertEqual(report["upstream"], upstream)
-            clean = probe(root, git(root, "rev-parse", "v1.0.0"), directory / "work")
-            self.assertEqual(clean["status"], "applies")
-            self.assertEqual(git(root, "worktree", "list", "--porcelain").count("worktree "), 1)
-            self.assertEqual(git(root, "status", "--porcelain"), "")
-            self.assertEqual(list((directory / "work").iterdir()), [])
-
-    def test_probe_reports_a_patch_that_upstream_already_contains_as_empty(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            root = self.automatic_fixture(directory, DOWNSTREAM_RUNTIME)
-            report = probe(root, git(root, "rev-parse", "v1.1.0^{commit}"), directory / "work")
-            self.assertEqual(
-                [(f["entry"], f["kind"]) for f in report["failures"]], [("runtime", "empty")]
-            )
-
-    def test_probe_keeps_replaying_after_a_failed_patch_and_names_what_it_left_out(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            root = self.automatic_fixture(
-                directory,
-                "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n",
-                upstream_files={"extra.py": "EXTRA = 'rewritten upstream'\n"},
-            )
-            self.command(root, "switch", "-qc", "base-extra", "v1.0.0")
-            (root / "extra.py").write_text("EXTRA = 'upstream'\n")
-            self.commit(root, ["extra.py"], "Add extra upstream file")
-            self.command(root, "switch", "-q", "main")
-            self.command(root, "merge", "-q", "--no-edit", "base-extra")
-            (root / "extra.py").write_text("EXTRA = 'downstream'\n")
-            (root / "tail.py").write_text("TAIL = 'downstream'\n")
-            patches = {}
-            for name, paths in (("extra", ["extra.py"]), ("tail", ["tail.py"])):
-                self.command(root, "add", "-N", *paths)
-                patches[name] = subprocess.check_output(
-                    ["git", "-C", str(root), "diff", "--binary", "--", *paths]
-                )
-                (root / f"downstream/{name}.patch").write_bytes(patches[name])
-            data = json.loads((root / "downstream/patches.json").read_text())
-            for name, paths in (("extra", ["extra.py"]), ("tail", ["tail.py"])):
-                data["patches"].append(
-                    {
-                        "id": name,
-                        "status": "carried",
-                        "paths": paths,
-                        "patch": f"downstream/{name}.patch",
-                        "upstream_state": "not_offered",
-                        "upstream_reason": "Fixture patch",
-                    }
-                )
-            (root / "downstream/patches.json").write_text(json.dumps(data))
-            self.commit(
-                root,
-                [
-                    "extra.py",
-                    "tail.py",
-                    "downstream/extra.patch",
-                    "downstream/tail.patch",
-                    "downstream/patches.json",
-                ],
-                "Carry two more patches",
-            )
-            report = probe(root, git(root, "rev-parse", "v1.1.0^{commit}"), directory / "work")
-            self.assertEqual(
-                [(f["entry"], f["kind"], f["without"]) for f in report["failures"]],
-                [("runtime", "conflict", []), ("extra", "conflict", ["runtime"])],
-            )
-            self.assertEqual(git(root, "worktree", "list", "--porcelain").count("worktree "), 1)
-            self.assertEqual(list((directory / "work").iterdir()), [])
 
     def test_blank_only_hunks_flags_padding_and_keeps_real_changes(self):
         padded = (

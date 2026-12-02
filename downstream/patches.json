@@ -103,7 +103,7 @@
         "https://github.com/tobymao/sqlglot/issues/9385",
         "https://github.com/tobymao/sqlglot/pull/9386"
       ],
-      "upstream_reason": "Offered as tobymao/sqlglot#9385; upstream fixed it with its own change, #9386, after v30.35.0. Upstream writes YEAR, MONTH, DAY, QUARTER and DOY of a typed DATE with STRFTIME, cast to INTEGER only when the EXTRACT is typed as an integer and otherwise to REAL. Input without type annotation, which is how BenchBox calls sqlglot, and PostgreSQL input both get REAL; this patch writes INTEGER. The staged sqlite-temporal-lowering resolution keeps this patch's INTEGER output and adopts upstream's QUARTER and DOY, so the patch stays carried.",
+      "upstream_reason": "Offered as tobymao/sqlglot#9385; upstream fixed it with its own change, #9386, after v30.35.0. Upstream writes YEAR, MONTH, DAY, QUARTER and DOY of a typed DATE with STRFTIME, cast to INTEGER only when the EXTRACT is typed as an integer and otherwise to REAL. Input without type annotation, which is how BenchBox calls sqlglot, and PostgreSQL input both get REAL; this patch writes INTEGER. The patch keeps its INTEGER output and adopts upstream's QUARTER and DOY, so the patch stays carried.",
       "depends": [
         "postgres-extract-return-types"
       ],
@@ -133,7 +133,7 @@
         "https://github.com/tobymao/sqlglot/issues/9384",
         "https://github.com/tobymao/sqlglot/issues/9391"
       ],
-      "upstream_reason": "Upstream fixed the three cases this entry guarded, tobymao/sqlglot#9302 to #9304, in #9316 to #9318 (v30.34.0). The owner chose on 2026-11-24 to adopt upstream's interval arithmetic in full, so the staged resolution keeps only two things. First, a CURRENT_DATE base is a DATE: upstream declined this in #9384 because callers should run qualify and annotate_types first, after which upstream types CURRENT_DATE correctly. The fork keeps the rule because BenchBox translates without annotating types. Second, a DATE plus a day-or-larger interval stays a DATE. With types annotated, upstream follows PostgreSQL and DuckDB and writes DATETIME, so a DATE column compared with it drops boundary rows on SQLite; that wrong result is offered as #9391, which suggests promoting the DATE side of the comparison instead.",
+      "upstream_reason": "Upstream fixed the three cases this entry guarded, tobymao/sqlglot#9302 to #9304, in #9316 to #9318 (v30.34.0). The owner chose on 2026-11-24 to adopt upstream's interval arithmetic in full, so the patch keeps only two things. First, a CURRENT_DATE base is a DATE: upstream declined this in #9384 because callers should run qualify and annotate_types first, after which upstream types CURRENT_DATE correctly. The fork keeps the rule because BenchBox translates without annotating types. Second, a DATE plus a day-or-larger interval stays a DATE. With types annotated, upstream follows PostgreSQL and DuckDB and writes DATETIME, so a DATE column compared with it drops boundary rows on SQLite; that wrong result is offered as #9391, which suggests promoting the DATE side of the comparison instead.",
       "depends": [],
       "paths": [
         "sqlglot/generators/sqlite.py",
@@ -142,7 +142,7 @@
       "tests": [
         "tests.dialects.test_sqlite"
       ],
-      "reason": "x +/- INTERVAL uses upstream's SQLite date modifiers. On upstream v30.33.0 the carried patch keeps them Unsupported where upstream's output is wrong (a MONTH, QUARTER or YEAR offset unless the base is a NULL or a literal whose day of month is at most 28; a DAY, WEEK, MONTH or YEAR offset of an operand of unknown type; any offset of a TIMESTAMPTZ operand). From v30.34.0 the staged resolution drops that guard for upstream's fixes: month, quarter and year offsets clamp at month end with SQLite's 'floor' modifier, which needs SQLite 3.46 (older SQLite returns NULL, so for a dialect given an older version the carried patch keeps the offset Unsupported unless the base is a DATE literal whose day of month is at most 28, where no overflow is possible and the offset is written without 'floor'). In both, a DATE plus a day-or-larger interval stays a DATE even when the tree is type-annotated, so it compares correctly with date text (TPC-DS Q21 and Q40 boundaries), and the staged resolution treats a CURRENT_DATE base as a DATE. On v30.34.0, 2,288 interval cases run on SQLite 3.54 against DuckDB: every case that worked before gives the same result, 1,064 more now work, and none is wrong.",
+      "reason": "x +/- INTERVAL uses upstream's SQLite date modifiers. On upstream v30.33.0 the carried patch keeps them Unsupported where upstream's output is wrong (a MONTH, QUARTER or YEAR offset unless the base is a NULL or a literal whose day of month is at most 28; a DAY, WEEK, MONTH or YEAR offset of an operand of unknown type; any offset of a TIMESTAMPTZ operand). From v30.34.0 the patch drops that guard for upstream's fixes: month, quarter and year offsets clamp at month end with SQLite's 'floor' modifier, which needs SQLite 3.46 (older SQLite returns NULL, so for a dialect given an older version the carried patch keeps the offset Unsupported unless the base is a DATE literal whose day of month is at most 28, where no overflow is possible and the offset is written without 'floor'). In both, a DATE plus a day-or-larger interval stays a DATE even when the tree is type-annotated, so it compares correctly with date text (TPC-DS Q21 and Q40 boundaries), and the patch treats a CURRENT_DATE base as a DATE. On v30.34.0, 2,288 interval cases run on SQLite 3.54 against DuckDB: every case that worked before gives the same result, 1,064 more now work, and none is wrong.",
       "patch": "downstream/patches/sqlite-date-interval-arithmetic.patch"
     },
     {
@@ -1130,7 +1130,7 @@
         "https://github.com/tobymao/sqlglot/issues/9270",
         "https://github.com/tobymao/sqlglot/pull/9286"
       ],
-      "upstream_reason": "Upstream #9286 now drops GROUP BY () for SQLite global aggregates and keeps HAVING without GROUP BY, which needs SQLite 3.39. The fork keeps its rewrite of a global HAVING into a subquery, which every SQLite version accepts; the staged resolution keeps upstream's group_sql and adjusts its HAVING tests to the rewrite.",
+      "upstream_reason": "Upstream #9286 now drops GROUP BY () for SQLite global aggregates and keeps HAVING without GROUP BY, which needs SQLite 3.39. The fork keeps its rewrite of a global HAVING into a subquery, which every SQLite version accepts; the patch keeps upstream's group_sql and adjusts its HAVING tests to the rewrite.",
       "depends": [
         "empty-group-by-generator",
         "sqlite-date-literals"
