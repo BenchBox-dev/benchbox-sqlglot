@@ -69,6 +69,8 @@ class FakeApi:
         self.suites = {}
         self.artifacts = {}
         self.publisher_runs = []
+        self.pulls = []
+        self.statuses = {}
         self.bundle = bundle
         for index, path in enumerate(delivery.REQUIRED):
             run = {
@@ -163,6 +165,15 @@ class FakeApi:
             return self.rules
         if path == "branches/main":
             return self.branch
+        match = re.fullmatch(r"commits/(\w+)/pulls", path)
+        if match:
+            return [p for p in self.pulls if p["merge_commit_sha"] == match.group(1)]
+        match = re.fullmatch(r"pulls/(\d+)", path)
+        if match:
+            return next(p for p in self.pulls if p["number"] == int(match.group(1)))
+        match = re.fullmatch(r"commits/(\w+)/statuses", path)
+        if match:
+            return self.statuses.get(match.group(1), [])
         raise AssertionError(path)
 
     def pages(self, path, key, params=None):
@@ -511,3 +522,138 @@ class TestVerifiedDelivery(unittest.TestCase):
         archive = zipfile.ZipFile(io.BytesIO(data))
         with self.assertRaises(DeliveryError):
             delivery.bounded_read(archive, archive.infolist()[0], 10)
+
+
+CONTROLLER = "benchbox-upstream[bot]"
+PR_HEAD = "d" * 40
+
+
+class TestReviewGateDelivery(unittest.TestCase):
+    commit = TestVerifiedDelivery.commit
+
+    def setUp(self):
+        TestVerifiedDelivery.setUp(self)
+        self.api.rules[0]["parameters"]["required_status_checks"].append(
+            {"context": delivery.REVIEW_GATE, "integration_id": delivery.REVIEW_APP}
+        )
+        self.api.pulls = [self.pull()]
+        self.api.statuses[PR_HEAD] = [self.status()]
+
+    def pull(self, author="someone", merger="someone", **changes):
+        return {
+            "number": 7,
+            "merge_commit_sha": self.release,
+            "merged": True,
+            "merged_at": "2026-11-05T09:00:00Z",
+            "base": {"ref": "main"},
+            "head": {"sha": PR_HEAD},
+            "user": {"login": author},
+            "merged_by": {"login": merger},
+            **changes,
+        }
+
+    @staticmethod
+    def status(state="success", login=delivery.REVIEW_BOT, kind="Bot", sid=1):
+        return {
+            "id": sid,
+            "context": delivery.REVIEW_GATE,
+            "state": state,
+            "creator": {"login": login, "type": kind},
+        }
+
+    def deliver(self, source=None, expected=None, login=CONTROLLER):
+        return delivery.deliver(
+            self.api,
+            self.root,
+            source or self.release,
+            self.tooling,
+            self.run,
+            self.out,
+            expected,
+            login,
+        )
+
+    def test_a_review_bot_success_on_the_pull_request_head_satisfies_the_gate(self):
+        record = self.deliver(login="")
+        self.assertEqual(
+            record["reviewGate"],
+            {
+                "context": "review-gate",
+                "pullRequest": 7,
+                "headSha": PR_HEAD,
+                "path": "status",
+                "creator": delivery.REVIEW_BOT,
+                "statusId": 1,
+            },
+        )
+
+    def test_the_newest_review_bot_status_decides(self):
+        self.api.statuses[PR_HEAD] = [
+            self.status("failure", sid=3),
+            self.status(login="someone", sid=2),
+            self.status(sid=1),
+        ]
+        with self.assertRaisesRegex(DeliveryError, "no success"):
+            self.deliver()
+
+    def test_a_success_from_another_creator_is_refused(self):
+        for login, kind in (("someone", "Bot"), (delivery.REVIEW_BOT, "User")):
+            with self.subTest(login=login, kind=kind):
+                self.api.statuses[PR_HEAD] = [self.status(login=login, kind=kind)]
+                with self.assertRaisesRegex(DeliveryError, "no success"):
+                    self.deliver()
+
+    def test_a_controller_opened_and_merged_pull_request_satisfies_the_gate(self):
+        self.api.statuses[PR_HEAD] = []
+        self.api.pulls = [self.pull(CONTROLLER, CONTROLLER)]
+        record = self.deliver()
+        self.assertEqual(record["reviewGate"]["path"], "controller-bypass")
+        self.assertEqual(record["reviewGate"]["controller"], CONTROLLER)
+
+    def test_the_bypass_path_needs_the_controller_to_open_and_merge(self):
+        self.api.statuses[PR_HEAD] = [self.status("failure")]
+        for author, merger in ((CONTROLLER, "someone"), ("someone", CONTROLLER), ("a", "b")):
+            with self.subTest(author=author, merger=merger):
+                self.api.pulls = [self.pull(author, merger)]
+                with self.assertRaisesRegex(DeliveryError, "opened and merged"):
+                    self.deliver()
+
+    def test_the_bypass_path_is_refused_when_the_controller_login_is_unset(self):
+        self.api.statuses[PR_HEAD] = []
+        self.api.pulls = [self.pull(CONTROLLER, CONTROLLER)]
+        with self.assertRaisesRegex(DeliveryError, "BENCHBOX_UPSTREAM_APP_SLUG"):
+            self.deliver(login="")
+
+    def test_the_gate_bound_to_another_app_is_refused(self):
+        gate = self.api.rules[0]["parameters"]["required_status_checks"][-1]
+        for binding in (99, None):
+            with self.subTest(binding=binding):
+                gate["integration_id"] = binding
+                with self.assertRaisesRegex(DeliveryError, "review-gate"):
+                    self.deliver()
+        gate["integration_id"] = delivery.REVIEW_APP
+        self.api.rules.append(
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "required_status_checks": [
+                        {"context": delivery.REVIEW_GATE, "integration_id": 99}
+                    ]
+                },
+            }
+        )
+        with self.assertRaisesRegex(DeliveryError, "review-gate"):
+            self.deliver()
+
+    def test_a_source_that_is_not_one_merged_pull_requests_merge_commit_is_refused(self):
+        for pulls in (
+            [],
+            [self.pull(merged_at=None)],
+            [self.pull(base={"ref": "other"})],
+            [self.pull(), self.pull(number=8)],
+            [self.pull(merge_commit_sha="e" * 40)],
+        ):
+            with self.subTest(pulls=pulls):
+                self.api.pulls = pulls
+                with self.assertRaisesRegex(DeliveryError, "merge commit"):
+                    self.deliver()

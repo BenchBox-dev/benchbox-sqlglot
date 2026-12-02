@@ -31,7 +31,7 @@ from downstream.controller import (
     refresh_at,
     run_mode,
 )
-from downstream.delivery import ACTIONS_APP
+from downstream.delivery import ACTIONS_APP, REVIEW_APP, REVIEW_BOT, REVIEW_GATE
 
 REPOSITORY = "BenchBox-dev/benchbox-sqlglot"
 SLUG = "benchbox-upstream"
@@ -121,6 +121,7 @@ class FakeApi(Client):
                 "body": body["body"],
                 "mergeable": True,
                 "mergeable_state": "clean",
+                "user": {"type": "Bot", "login": f"{SLUG}[bot]"},
                 "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
                 "head": {
                     "ref": body["head"],
@@ -1231,6 +1232,98 @@ GRANTED = {
     "statuses": "read",
     "actions": "read",
 }
+
+
+class TestReviewGate(unittest.TestCase):
+    def gated(self, author=f"{SLUG}[bot]", required=True):
+        env = Env(self)
+        env.publish()
+        head = env.remote_sha(BRANCH)
+        env.pass_checks(head)
+        if required:
+            env.api.rules[0]["parameters"]["required_status_checks"].append(
+                {"context": REVIEW_GATE, "integration_id": REVIEW_APP}
+            )
+        env.api.pulls[1]["user"] = {"type": "Bot", "login": author}
+        patcher = mock.patch.object(controller_module.time, "sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return env, head
+
+    @staticmethod
+    def review(state="success", login=REVIEW_BOT, kind="Bot"):
+        return [{"context": REVIEW_GATE, "state": state, "creator": {"login": login, "type": kind}}]
+
+    def test_review_gate_is_waived_only_for_the_controllers_own_pull_request(self):
+        env, head = self.gated()
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        plan = env.plan()
+        self.assertEqual((plan["outcome"], ops(plan)), ("merge", ["merge_pr"]))
+        self.assertEqual(env.apply(plan)["performed"][0]["status"], "merged")
+        for author in ("someone", "benchbox-upstream-other[bot]"):
+            with self.subTest(author=author):
+                env, head = self.gated(author)
+                self.assertEqual(env.plan()["outcome"], "waiting")
+                self.assertNotIn("merge_pr", ops(env.plan()))
+
+    def test_other_required_checks_stay_required_for_the_waived_pull_request(self):
+        env, head = self.gated()
+        env.pass_checks(head, conclusion="failure")
+        self.assertEqual(env.plan()["outcome"], "checks-failed")
+        env.pass_checks(head, status="in_progress", conclusion=None)
+        self.assertEqual(env.plan()["outcome"], "waiting")
+
+    def test_review_gate_status_must_come_from_the_review_bot_for_other_authors(self):
+        env, head = self.gated("someone")
+        for statuses, outcome in (
+            (self.review(), "merge"),
+            (self.review(login="someone"), "waiting"),
+            (self.review(kind="User"), "waiting"),
+            (self.review("pending"), "waiting"),
+            (self.review("failure"), "checks-failed"),
+            ([], "waiting"),
+        ):
+            with self.subTest(statuses=statuses):
+                env.api.statuses[head] = statuses
+                self.assertEqual(env.plan()["outcome"], outcome)
+
+    def test_blocked_is_ready_only_for_the_waived_pull_request_that_is_mergeable(self):
+        env, head = self.gated()
+        pull = env.api.pulls[1]
+        cases = (
+            ("blocked", True, "merge"),
+            ("blocked", False, "waiting"),
+            ("blocked", None, "waiting"),
+            ("behind", True, "waiting"),
+            ("dirty", True, "waiting"),
+            ("unstable", True, "waiting"),
+            ("clean", True, "merge"),
+        )
+        for state, mergeable, outcome in cases:
+            with self.subTest(state=state, mergeable=mergeable):
+                pull["mergeable_state"], pull["mergeable"] = state, mergeable
+                self.assertEqual(env.plan()["outcome"], outcome)
+
+    def test_blocked_still_waits_without_a_live_review_gate_or_for_other_authors(self):
+        env, head = self.gated(required=False)
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        self.assertEqual(env.plan()["outcome"], "waiting")
+        env, head = self.gated("someone")
+        env.api.statuses[head] = self.review()
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        self.assertEqual(env.plan()["outcome"], "waiting")
+
+    def test_merge_publication_applies_the_same_waiver(self):
+        env, head = self.gated()
+        plan = env.plan(event=refresh_event(head=head))
+        self.assertEqual(ops(plan), ["merge_pr"])
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        self.assertEqual(env.apply(plan)["performed"][0]["status"], "merged")
+        env, head = self.gated()
+        plan = env.plan(event=refresh_event(head=head))
+        env.api.pulls[1]["user"] = {"type": "User", "login": "someone"}
+        self.assertEqual(env.apply(plan)["performed"][0]["status"], "wait")
+        self.assertNotIn("PUT", [w[0] for w in env.api.writes])
 
 
 class FakeAppApi:
