@@ -451,7 +451,8 @@ def merge_gate(
     """Decide whether the pull request may merge.
 
     The review gate is waived only for the controller's own pull request (the
-    ruleset's bypass actor); every other required check stays required.
+    ruleset's bypass actor) and only while the live requirement is bound to the
+    review App alone; every other required check stays required.
     """
     for attempt in range(len(MERGEABLE_POLLS) + 1):
         if attempt:
@@ -470,9 +471,12 @@ def merge_gate(
         if live != base:
             return "blocked", ["main moved since the plan"]
         own = bool(controller_login) and (pull.get("user") or {}).get("login") == controller_login
+        waive = False
         try:
+            if own:
+                waive = live_required_contexts(api).get(REVIEW_GATE) == {REVIEW_APP}
             failed, waiting = required_state(
-                api, head, frozenset({REVIEW_GATE}) if own else frozenset()
+                api, head, frozenset({REVIEW_GATE}) if waive else frozenset()
             )
         except DeliveryError as error:
             return "wait", [str(error)]
@@ -485,15 +489,10 @@ def merge_gate(
             continue
         if pull.get("mergeable_state") not in UNSETTLED:
             break
-        if own and mergeable is True and pull.get("mergeable_state") == "blocked":
-            # GitHub may report a bypass actor's pull request as blocked while
-            # the waived status is missing; with review-gate a live required
-            # context and every other required check green, that is ready.
-            try:
-                if REVIEW_GATE in live_required_contexts(api):
-                    return "ready", []
-            except DeliveryError as error:
-                return "wait", [str(error)]
+        if waive and mergeable is True and pull.get("mergeable_state") == "blocked":
+            # GitHub may report a bypass actor's pull request as blocked while the
+            # waived status is missing; with every other required check green, that is ready.
+            return "ready", []
     state = pull.get("mergeable_state")
     if pull.get("mergeable") is not True or state != "clean":
         return "wait", [f"merge state is {state}"]

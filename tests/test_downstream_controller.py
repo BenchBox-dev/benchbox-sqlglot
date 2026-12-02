@@ -1313,6 +1313,19 @@ class TestReviewGate(unittest.TestCase):
         env.api.pulls[1]["mergeable_state"] = "blocked"
         self.assertEqual(env.plan()["outcome"], "waiting")
 
+    def test_the_waiver_needs_the_requirement_bound_to_the_review_app_alone(self):
+        # A same-named requirement from another publisher is not the review gate and stays
+        # required, even for the controller's own pull request.
+        for bindings in ((99,), (None,), (REVIEW_APP, 99)):
+            with self.subTest(bindings=bindings):
+                env, head = self.gated(required=False)
+                checks = env.api.rules[0]["parameters"]["required_status_checks"]
+                checks.extend({"context": REVIEW_GATE, "integration_id": b} for b in bindings)
+                env.api.pulls[1]["mergeable_state"] = "blocked"
+                plan = env.plan()
+                self.assertNotEqual(plan["outcome"], "merge")
+                self.assertNotIn("merge_pr", ops(plan))
+
     def test_merge_publication_applies_the_same_waiver(self):
         env, head = self.gated()
         plan = env.plan(event=refresh_event(head=head))

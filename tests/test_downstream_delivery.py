@@ -71,6 +71,7 @@ class FakeApi:
         self.publisher_runs = []
         self.pulls = []
         self.statuses = {}
+        self.merges = {}
         self.bundle = bundle
         for index, path in enumerate(delivery.REQUIRED):
             run = {
@@ -171,6 +172,10 @@ class FakeApi:
         match = re.fullmatch(r"pulls/(\d+)", path)
         if match:
             return next(p for p in self.pulls if p["number"] == int(match.group(1)))
+        match = re.fullmatch(r"commits/(\w+)", path)
+        if match:
+            parents = self.merges[match.group(1)]
+            return {"sha": match.group(1), "parents": [{"sha": sha} for sha in parents]}
         match = re.fullmatch(r"commits/(\w+)/statuses", path)
         if match:
             return self.statuses.get(match.group(1), [])
@@ -538,6 +543,7 @@ class TestReviewGateDelivery(unittest.TestCase):
         )
         self.api.pulls = [self.pull()]
         self.api.statuses[PR_HEAD] = [self.status()]
+        self.api.merges[self.release] = ["e" * 40, PR_HEAD]
 
     def pull(self, author="someone", merger="someone", **changes):
         return {
@@ -656,4 +662,14 @@ class TestReviewGateDelivery(unittest.TestCase):
             with self.subTest(pulls=pulls):
                 self.api.pulls = pulls
                 with self.assertRaisesRegex(DeliveryError, "merge commit"):
+                    self.deliver()
+
+    def test_the_status_must_be_on_the_head_the_merge_commit_merged(self):
+        # A pull request's reported head can differ from the commit the merge brought in;
+        # only the merge commit's second parent is the reviewed head.
+        self.api.statuses["f" * 40] = [self.status()]
+        for parents in (["e" * 40, "f" * 40], [PR_HEAD], ["e" * 40, PR_HEAD, "f" * 40]):
+            with self.subTest(parents=parents):
+                self.api.merges[self.release] = parents
+                with self.assertRaisesRegex(DeliveryError, "merged head"):
                     self.deliver()

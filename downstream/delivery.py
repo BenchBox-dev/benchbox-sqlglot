@@ -235,7 +235,15 @@ def review_gate_evidence(api: Api, source: str, controller_login: str) -> dict:
             f"merged into main; found {len(merged)}"
         )
     pull = api.get(f"pulls/{merged[0]['number']}")
+    # The reviewed head is the commit the merge brought in (its second parent), which cannot
+    # change; a pull request's reported head is only accepted when it is that commit.
+    parents = [parent["sha"] for parent in api.get(f"commits/{source}").get("parents", [])]
     head = pull["head"]["sha"]
+    if len(parents) != 2 or parents[1] != head:
+        raise DeliveryError(
+            f"{source} is not a merge of pull request #{pull['number']}'s head {head}; "
+            f"the merged head is unproven (parents {parents})"
+        )
     statuses = api.get(f"commits/{head}/statuses", {"per_page": 100})
     if len(statuses) >= 100:
         raise DeliveryError(f"{head} has too many statuses to read {REVIEW_GATE} reliably")
