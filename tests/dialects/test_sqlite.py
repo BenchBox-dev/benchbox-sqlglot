@@ -8,6 +8,7 @@ from tests.engines import requires_engine
 from sqlglot.generator import logger as generator_logger
 from sqlglot.helper import logger as helper_logger
 from sqlglot.optimizer.annotate_types import annotate_types
+from sqlglot.optimizer.qualify import qualify
 from sqlglot.parser import logger as parser_logger
 from tests.dialects.test_dialect import Validator
 
@@ -675,6 +676,55 @@ class TestSQLite(Validator):
                     query.sql("sqlite", unsupported_level=ErrorLevel.RAISE),
                     f"SELECT {func}(t.ts, '1 DAY') FROM t",
                 )
+
+    def test_interval_arithmetic_unknown_type_warning_text(self):
+        # BenchBox refuses a SQLite translation that reports this exact sentence, because the
+        # DATE() it writes drops the time of an untyped TIMESTAMP column. Rewording it would
+        # silently disable that guard.
+        with self.assertLogs(generator_logger, level="WARNING") as logs:
+            self.assertEqual(
+                parse_one("SELECT ts + INTERVAL '1' DAY FROM t", read="postgres").sql("sqlite"),
+                "SELECT DATE(ts, '1 DAY') FROM t",
+            )
+        self.assertIn("SQLite DATE() may discard the time in interval arithmetic.", logs.output[0])
+
+    @requires_engine("sqlite")
+    @requires_engine("duckdb")
+    def test_typed_timestamp_plus_interval_keeps_the_time(self):
+        # A TIMESTAMP known from a CAST, or from qualify plus annotate_types with a schema, is
+        # written with DATETIME() and returns DuckDB's rows. annotate_types alone does not type
+        # an unqualified column, so that path still writes DATE() and warns (test above).
+        setup = (
+            "CREATE TABLE t (ts TIMESTAMP)",
+            "INSERT INTO t VALUES ('2024-01-01 06:00:00'), ('2024-01-01 18:00:00')",
+        )
+        query = "SELECT COUNT(*) FROM t WHERE {ts} + INTERVAL '1' DAY >= TIMESTAMP '2024-01-02 12:00:00'"
+        schema = {"t": {"ts": "TIMESTAMP"}}
+        for label, sql in (
+            ("cast", query.format(ts="CAST(ts AS TIMESTAMP)")),
+            ("schema", query.format(ts="ts")),
+        ):
+            with self.subTest(typed_by=label):
+                expression = parse_one(sql, read="postgres")
+                if label == "schema":
+                    expression = annotate_types(
+                        qualify(expression, schema=schema, dialect="postgres"),
+                        schema=schema,
+                        dialect="postgres",
+                    )
+                translated = expression.sql("sqlite", unsupported_level=ErrorLevel.RAISE)
+                self.assertIn("DATETIME(", translated)
+                results = {}
+                for engine, text in (
+                    ("sqlite", translated),
+                    ("duckdb", parse_one(sql, read="postgres").sql("duckdb")),
+                ):
+                    with engines.connect(engine) as connection:
+                        for statement in setup:
+                            connection.execute(statement)
+                        results[engine] = connection.execute(text)
+                self.assertEqual(results["duckdb"], [(1,)])
+                self.assertEqual(results["sqlite"], results["duckdb"])
 
     def test_interval_arithmetic_text_column(self):
         for sql in (

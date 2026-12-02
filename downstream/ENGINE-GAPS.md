@@ -368,3 +368,17 @@ ClickHouse.
   later, and for the unversioned dialect, is unchanged. A DAY or larger offset of an operand of unknown type stays
   Unsupported, because it may hold timestamp text that `DATE()` would truncate; type date columns with
   `sqlglot.benchbox.rewrites.mark_date_columns` to lower their offsets.
+- **SQLite `DATE()` for an interval added to a column of unknown type.** Without type information, `ts +
+  INTERVAL '1' DAY` is written `DATE(ts, '1 DAY')`, because a DATE plus a day-or-larger interval must stay a
+  DATE to compare with date text (TPC-DS Q21 and Q40). When `ts` actually holds timestamps, `DATE()` drops
+  the time, and SQLite returns 0 rows where DuckDB returns 1 for `ts + INTERVAL '1' DAY >= TIMESTAMP
+  '2024-01-02 12:00:00'` over 2024-01-01 06:00 and 18:00. The generator reports the unsupported message
+  `SQLite DATE() may discard the time in interval arithmetic.`; at the default unsupported level that is only
+  a warning, so the query runs. A CAST to TIMESTAMP, or `qualify` plus `annotate_types` with a schema, writes
+  `DATETIME()` and returns DuckDB's rows (`test_typed_timestamp_plus_interval_keeps_the_time` in
+  `tests/dialects/test_sqlite.py`); `annotate_types` alone does not type an unqualified column. The owner
+  chose on 2026-12-01 to fail loudly rather than guess the type: BenchBox's SQLite translation is to refuse
+  a query that reports this message (BenchBox tracker item
+  `sqlite-translation-refuses-time-dropping-date-arithmetic-20261201`). The message text is pinned by
+  `test_interval_arithmetic_unknown_type_warning_text`, because that guard matches it. No BenchBox query run
+  on SQLite was found to add an interval to a TIMESTAMP column on 2026-12-01.
