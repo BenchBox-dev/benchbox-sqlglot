@@ -23,17 +23,12 @@
       "title": "A refresh that stops on conflict leaves the controller run green"
     },
     "controller-delivery-accept-review-gate-20261201": {
-      "claim": {
-        "expires_at": "2026-12-03T02:55:02Z",
-        "generation": "d3d47affca8d45e8983df6ba979fbf89",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
-      },
+      "claim": null,
       "needs": [
         "fork-theseus-review-wiring-20261201"
       ],
       "priority": "high",
-      "status": "active",
+      "status": "done",
       "title": "Teach the controller and delivery about the review-gate status so refreshes and deliveries still work under the review ruleset"
     },
     "controller-issues-have-no-owner-or-notification-20261117": {
