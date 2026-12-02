@@ -374,17 +374,30 @@ their signatures fails at import; keep the loop in step with `unnest_subqueries`
 The fork's SQLite output policy (typed-DATE extraction, interval arithmetic, temporal lowering,
 exact integer division, DATE integer semantics, grouping sets and moments, date literals, empty
 GROUP BY and global HAVING, pivot lowering) is a subclass of upstream's `SQLiteGenerator` in
-`sqlglot/benchbox/sqlite_generator.py`, an `original` file in the entry `sqlite-generator-module`
-together with its tests. The only fork text in upstream's `sqlglot/generators/sqlite.py` is one
+`sqlglot/generators/sqlite_benchbox.py`, an `original` file in the entry `sqlite-generator-module`
+together with its tests. It lives in `sqlglot/generators/` because `sqlglotc` compiles every
+file there, and a native (compiled) upstream class cannot be subclassed by an interpreted one:
+in `sqlglot/benchbox/` the compiled build fails at import with `interpreted classes cannot
+inherit from compiled`. Write it as mypyc requires of a subclass of a native class (a name a
+lambda in the class body needs sits at module level, not as a class attribute). The only fork text in upstream's `sqlglot/generators/sqlite.py` is one
 line after its last line, the carried patch `sqlite-generator-hook`:
 
 ```python
-from sqlglot.benchbox import sqlite_generator  # noqa: E402,F401
+from sqlglot.generators import sqlite_benchbox  # noqa: E402,F401
 ```
 
-Importing that module rebinds `SQLiteGenerator` in upstream's module to the fork's class (the
-module's last statement), so `sqlglot.dialects.sqlite` and every other importer get it, whichever
-of the two modules is imported first. No upstream hunk lands near the line, so the refresh never
+How it takes effect. Upstream's module defines `SQLiteGenerator` and, on its last line, imports
+`sqlglot.generators.sqlite_benchbox`. That module imports upstream's module (complete by then, or
+about to finish when it was imported first), defines `class SQLiteGenerator(UpstreamSQLiteGenerator)`
+and ends with `setattr(upstream, "SQLiteGenerator", SQLiteGenerator)`: a module-global assignment
+into `sqlglot.generators.sqlite`, compiled or not. `sqlglot.dialects.sqlite` runs
+`from sqlglot.generators.sqlite import SQLiteGenerator` only after that module finished importing,
+so `SQLite.Generator` is the fork's subclass, and so is the class `sqlglot/benchbox/division.py`
+imports. `tests/test_sqlite_generator.py` asserts this, and that `transpile(..., write="sqlite")`
+uses the overrides; it runs in the compiled build too (`make unitc`), where a rebinding that did
+not take effect would fail it. `sqlite_benchbox` is a generator module, not a dialect: nothing
+registers it, and the same test checks it is absent from `Dialect.classes` and `Dialects`.
+Either module may be imported first. No upstream hunk lands near the line, so the refresh never
 conflicts there. `git diff <upstream tag> -- sqlglot/generators/sqlite.py` shows only that line
 (and the blank lines `ruff format` puts before it). Change SQLite output in the module, never in
 upstream's file. The module copies one upstream body, `_date_modifiers`, and marks it

@@ -6,6 +6,11 @@ here rebinds `SQLiteGenerator` in that module to the class defined below, so eve
 SQLite dialect included) gets the extended generator. Importing either module first works: the
 upstream module is complete before this one reads its names, and this one rebinds on its way out.
 
+The module lives in `sqlglot/generators/` so the compiled build (sqlglotc, which compiles every file
+there) compiles it with upstream's class: a native class cannot be subclassed by an interpreted one.
+Write it as mypyc requires of a subclass of a native class; for example, a name that a lambda in the
+class body needs sits at module level, because a class attribute is an instance slot there.
+
 Everything the fork changes in SQLite output lives here, so a refresh never has to merge it into
 upstream's file. The price is that git no longer reports an upstream change to a method or table
 entry this module overrides, wraps or copies; `python -m downstream.refresh drift` lists those
@@ -18,7 +23,6 @@ from __future__ import annotations
 
 import datetime
 import re
-import sys
 import typing as t
 
 from sqlglot import exp, generator
@@ -26,6 +30,7 @@ from sqlglot.benchbox.extract_parts import epoch_difference
 from sqlglot.benchbox.grouping_sets import expand_grouping_sets
 from sqlglot.benchbox.moments import SUPPORTED as MOMENT_AGGREGATES, expand_moments, is_expandable
 from sqlglot.benchbox.pivot import expand_order_by_all, lower_pivots, reject_pivot_sql
+from sqlglot.generators import sqlite as upstream
 from sqlglot.generators.sqlite import (
     DATE_PART_FORMATS,
     DATETIME_TYPES,
@@ -151,6 +156,11 @@ def _date_delta_base(expression: exp.Expr) -> exp.Expr | None:
     return operands[0] if operands else None
 
 
+# Module level on purpose: as a class attribute it becomes an instance slot in the compiled build
+# and the lambda in TRANSFORMS fails there with "'getset_descriptor' object is not callable".
+_UPSTREAM_SELECT = UpstreamSQLiteGenerator.TRANSFORMS[exp.Select]
+
+
 class SQLiteGenerator(UpstreamSQLiteGenerator):
     # SQLite's indexed-column grammar (CREATE INDEX) has no NULLS FIRST/LAST
     # clause, so index key definitions drop the null ordering ORDER BY keeps.
@@ -159,7 +169,6 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
     # counts weekdays from Sunday = 0 in STRFTIME('%w'), and has no DAY_OF_WEEK function
     DAYOFWEEK_ZERO_BASED = True
 
-    _upstream_select = UpstreamSQLiteGenerator.TRANSFORMS[exp.Select]
     TRANSFORMS = {
         **{
             kind: sql
@@ -178,9 +187,7 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
         },
         exp.Pivot: reject_pivot_sql,
         **{kind: _moments_sql for kind in MOMENT_AGGREGATES},
-        exp.Select: lambda self, e: SQLiteGenerator._upstream_select(
-            self, _global_having_to_subquery(e)
-        ),
+        exp.Select: lambda self, e: _UPSTREAM_SELECT(self, _global_having_to_subquery(e)),
     }
 
     @staticmethod
@@ -591,4 +598,4 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
 
 # Rebind upstream's name (see the module docstring); `setattr` keeps type checkers from reading it
 # as an assignment to a class.
-setattr(sys.modules[UpstreamSQLiteGenerator.__module__], "SQLiteGenerator", SQLiteGenerator)
+setattr(upstream, "SQLiteGenerator", SQLiteGenerator)

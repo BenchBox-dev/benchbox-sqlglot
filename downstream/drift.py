@@ -1,7 +1,7 @@
 """Drift report: upstream changes inside code that a fork module overrides, wraps or copies.
 
-A fork module under `sqlglot/benchbox/` can extend an upstream class by subclassing it (today
-`sqlite_generator.py`). Git never reports an upstream change to a method such a module replaces,
+A fork module under `sqlglot/benchbox/` or `sqlglot/generators/` can extend an upstream class by subclassing it (today
+`sqlite_benchbox.py`). Git never reports an upstream change to a method such a module replaces,
 because the module lives in a file upstream does not have. This module reads the extension itself
 (its AST names every member, `TRANSFORMS` entry and upstream name it uses), reads the upstream
 file at two revisions, and lists each hunk of the upstream diff that lands in one of those names.
@@ -26,7 +26,9 @@ EMPTY = (
 )
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 MAX_HUNK_LINES = 60
-BENCHBOX = "sqlglot/benchbox"
+# Where a fork module that replaces an upstream class can live: `sqlglot/generators` is compiled by
+# sqlglotc, which a subclass of a compiled generator must be too, and `sqlglot/benchbox` is not.
+EXTENSION_DIRECTORIES = ("sqlglot/benchbox", "sqlglot/generators")
 
 
 @dataclass
@@ -156,9 +158,10 @@ def expression_kinds(node: ast.AST) -> set[str]:
 
 def extensions(root: Path) -> list[Extension]:
     found: list[Extension] = []
-    for path in sorted((root / BENCHBOX).glob("*.py")):
-        relative = path.relative_to(root).as_posix()
-        found.extend(parse_extension(relative, path.read_text()))
+    for directory in EXTENSION_DIRECTORIES:
+        for path in sorted((root / directory).glob("*.py")):
+            relative = path.relative_to(root).as_posix()
+            found.extend(parse_extension(relative, path.read_text()))
     return found
 
 

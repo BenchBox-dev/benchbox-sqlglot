@@ -5,8 +5,9 @@ Identity gate for the fork's SQLite generator.
 unsupported messages it raised, for every statement of a differential corpus (the sqlglot
 identity and optimizer fixtures plus the SQL of the fork's SQLite tests) read as eight dialects,
 limited to the cases where the fork's output differs from upstream's own SQLite generator or warns.
-The first recording came from the generator as it was patched into upstream's `sqlite.py`, before
-the logic moved into `sqlglot/benchbox/sqlite_generator.py`, so this test proves the move changed
+Cases whose result differs between the compiled and the pure-Python build before the change
+(inputs that make the generator raise) are left out, so the test holds in both. The first recording came from the generator as it was patched into upstream's `sqlite.py`, before
+the logic moved into `sqlglot/generators/sqlite_benchbox.py`, so this test proves the move changed
 no output. It then keeps guarding the module: a refresh that changes what the fork writes fails
 here and the change is read, not absorbed.
 

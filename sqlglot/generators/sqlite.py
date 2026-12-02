@@ -715,4 +715,4 @@ class SQLiteGenerator(generator.Generator):
         return super().windowspec_sql(expression)
 
 
-from sqlglot.benchbox import sqlite_generator  # noqa: E402,F401
+from sqlglot.generators import sqlite_benchbox  # noqa: E402,F401

@@ -127,7 +127,7 @@ class TestDrift(unittest.TestCase):
 
     def test_the_forks_sqlite_module_is_the_one_extension(self):
         [extension] = drift.extensions(ROOT)
-        self.assertEqual(extension.module, "sqlglot/benchbox/sqlite_generator.py")
+        self.assertEqual(extension.module, "sqlglot/generators/sqlite_benchbox.py")
         self.assertEqual(extension.upstream_path, "sqlglot/generators/sqlite.py")
         self.assertEqual(
             extension.imports, {"DATE_PART_FORMATS", "DATETIME_TYPES", "_date_delta_operands"}

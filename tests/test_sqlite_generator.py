@@ -12,7 +12,7 @@ from tests.engines import requires_engine
 
 
 class TestSQLiteGenerator(Validator):
-    """The fork's SQLite generator behavior (`sqlglot/benchbox/sqlite_generator.py`).
+    """The fork's SQLite generator behavior (`sqlglot/generators/sqlite_benchbox.py`).
 
     The fork's SQLite tests live here, apart from `tests/dialects/test_sqlite.py`, so a refresh
     merges upstream's tests without them. The few upstream expectations whose text the fork
@@ -20,6 +20,29 @@ class TestSQLiteGenerator(Validator):
     """
 
     dialect = "sqlite"
+
+    def test_the_hook_makes_every_importer_use_the_fork_generator(self):
+        import sqlglot
+        from sqlglot.dialects.dialect import Dialect, Dialects
+        from sqlglot.dialects.sqlite import SQLite
+        from sqlglot.generators import sqlite, sqlite_benchbox
+
+        fork = sqlite_benchbox.SQLiteGenerator
+        self.assertIs(sqlite.SQLiteGenerator, fork)
+        self.assertIs(SQLite.Generator, fork)
+        self.assertIsNot(fork.__mro__[1], fork)
+        self.assertEqual(fork.__mro__[1].__module__, "sqlglot.generators.sqlite")
+        self.assertIs(Dialect.get_or_raise("sqlite").generator_class, fork)
+        # The fork's overrides, not upstream's, write this: exact division and a padded date.
+        self.assertEqual(
+            sqlglot.transpile(
+                "SELECT a / b, CAST('1999-5-1' AS DATE) FROM t", read="postgres", write="sqlite"
+            ),
+            ["SELECT CAST(a AS REAL) / b, DATE('1999-05-01') FROM t"],
+        )
+        # A generator module is not a dialect.
+        self.assertNotIn("sqlite_benchbox", Dialect.classes)
+        self.assertNotIn("SQLITE_BENCHBOX", Dialects.__members__)
 
     def test_month_offset_overflow_guard_before_sqlite_3_46(self):
         old = "sqlite, version=3.45"

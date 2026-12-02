@@ -409,7 +409,7 @@
         "extract-parts"
       ],
       "paths": [
-        "sqlglot/benchbox/sqlite_generator.py",
+        "sqlglot/generators/sqlite_benchbox.py",
         "tests/test_sqlite_generator.py",
         "tests/test_sqlite_identity.py",
         "tests/fixtures/sqlite_identity.jsonl"
@@ -423,7 +423,7 @@
         "tests.test_benchbox_generators",
         "tests.test_benchbox_extract_parts"
       ],
-      "reason": "The fork's SQLite generator, a subclass of upstream's SQLiteGenerator in sqlglot/benchbox/sqlite_generator.py. It holds what nine carried patches used to write into upstream's sqlglot/generators/sqlite.py (typed-DATE extraction, interval arithmetic, temporal lowering, exact integer division, DATE integer semantics, grouping sets and moments, date literals, empty GROUP BY and global HAVING, pivot lowering) and the SQLite parts of sqlite-index-null-ordering and extract-day-epoch-generators, so a refresh never merges them into upstream's file. The one line that makes upstream's module use it is the carried patch sqlite-generator-hook. Git cannot report an upstream change to a method this module overrides, wraps or copies, so every refresh lists those changes under `## Drift report` (downstream/drift.py), and tests/test_sqlite_identity.py compares the generated SQL and unsupported messages of a recorded corpus with the output from before the move. The fork's SQLite tests live in tests/test_sqlite_generator.py; only upstream expectations whose text the fork changes stay in the carried patch sqlite-test-expectations. `upstream_offers` keeps what each retired patch recorded: its behavior, reason and upstream state.",
+      "reason": "The fork's SQLite generator, a subclass of upstream's SQLiteGenerator in sqlglot/generators/sqlite_benchbox.py. It sits in sqlglot/generators so the compiled build compiles it with upstream's class, which an interpreted subclass cannot inherit from. It holds what nine carried patches used to write into upstream's sqlglot/generators/sqlite.py (typed-DATE extraction, interval arithmetic, temporal lowering, exact integer division, DATE integer semantics, grouping sets and moments, date literals, empty GROUP BY and global HAVING, pivot lowering) and the SQLite parts of sqlite-index-null-ordering and extract-day-epoch-generators, so a refresh never merges them into upstream's file. The one line that makes upstream's module use it is the carried patch sqlite-generator-hook. Git cannot report an upstream change to a method this module overrides, wraps or copies, so every refresh lists those changes under `## Drift report` (downstream/drift.py), and tests/test_sqlite_identity.py compares the generated SQL and unsupported messages of a recorded corpus with the output from before the move. The fork's SQLite tests live in tests/test_sqlite_generator.py; only upstream expectations whose text the fork changes stay in the carried patch sqlite-test-expectations. `upstream_offers` keeps what each retired patch recorded: its behavior, reason and upstream state.",
       "upstream_offers": [
         {
           "behavior": "sqlite-date-extraction",
@@ -515,7 +515,7 @@
         "tests.test_sqlite_generator",
         "tests.test_sqlite_identity"
       ],
-      "reason": "The last line of sqlglot/generators/sqlite.py imports sqlglot.benchbox.sqlite_generator, which rebinds the module's SQLiteGenerator name to the fork's subclass, so the SQLite dialect and every other importer get it. It is the only fork text in that file, and it sits after upstream's last line, where no upstream hunk lands.",
+      "reason": "The last line of sqlglot/generators/sqlite.py imports sqlglot.generators.sqlite_benchbox, which rebinds the module's SQLiteGenerator name to the fork's subclass, so the SQLite dialect and every other importer get it. It is the only fork text in that file, and it sits after upstream's last line, where no upstream hunk lands.",
       "patch": "downstream/patches/sqlite-generator-hook.patch"
     },
     {
@@ -1145,7 +1145,7 @@
         "tests.dialects.test_sqlite",
         "tests.test_benchbox_null_ordering_engines"
       ],
-      "reason": "SQLite's indexed-column grammar has no NULLS FIRST/LAST clause, so duckdb, netezza and postgres sources transpiled to SQLite emitted CREATE INDEX statements SQLite rejects (unsupported use of NULLS LAST), which broke the translated write-primitives DDL on SQLite. The base generator gains INDEX_NULL_ORDERING_SUPPORTED (default True, preserving every other target) and drops the clause inside index definitions where a target opts out; The SQLite opt-out is INDEX_NULL_ORDERING_SUPPORTED = False in sqlglot/benchbox/sqlite_generator.py. ORDER BY keeps the placement. Unit plus real-SQLite execution coverage.",
+      "reason": "SQLite's indexed-column grammar has no NULLS FIRST/LAST clause, so duckdb, netezza and postgres sources transpiled to SQLite emitted CREATE INDEX statements SQLite rejects (unsupported use of NULLS LAST), which broke the translated write-primitives DDL on SQLite. The base generator gains INDEX_NULL_ORDERING_SUPPORTED (default True, preserving every other target) and drops the clause inside index definitions where a target opts out; The SQLite opt-out is INDEX_NULL_ORDERING_SUPPORTED = False in sqlglot/generators/sqlite_benchbox.py. ORDER BY keeps the placement. Unit plus real-SQLite execution coverage.",
       "patch": "downstream/patches/sqlite-index-null-ordering.patch"
     },
     {
@@ -1187,7 +1187,7 @@
       "tests": [
         "tests.test_benchbox_extract_parts"
       ],
-      "reason": "EXTRACT(DOW FROM x) is (EXTRACT(DAYOFWEEK FROM x) - 1) on BigQuery, (DAYOFWEEK(x) - 1) on Spark, Databricks and SingleStore and CAST(STRFTIME('%w', x) AS INTEGER) on SQLite; EXTRACT(EPOCH FROM (a - b)) is a difference of UNIX_SECONDS(TIMESTAMP(.)) on BigQuery, of UNIX_TIMESTAMP(.) on Spark and Databricks, of CAST(STRFTIME('%s', .) AS INTEGER) on SQLite, (DATEDIFF(second, b, a)) on Snowflake and TIMESTAMPDIFF(SECOND, b, a) on SingleStore, where the MySQL form UNIX_TIMESTAMP((a - b)) subtracted two datetimes as numbers. These engines had left the field in the output (BigQuery, Spark, Databricks, SQLite) or computed a wrong number (SingleStore, Snowflake's DATE_PART of a difference). Output matches the regexes BenchBox's NYC Taxi benchmark applied, except on SingleStore where the epoch difference is now correct. Upstream #9365 reads DuckDB's EXTRACT(DOW FROM x) as exp.DayOfWeek with zero_based set, which the SQLite generator would write as DAY_OF_WEEK(x) (a function SQLite lacks) without the DAYOFWEEK_ZERO_BASED flag and the _native_dayofweek_sql hook this patch adds; both are unused on bases before #9365. Snowflake then writes DAYOFWEEK(x) and DuckDB DAYOFWEEK(x) for the same Sunday = 0 count, which the tests accept. The SQLite lowering is in sqlglot/benchbox/sqlite_generator.py; this patch keeps the four other generators.",
+      "reason": "EXTRACT(DOW FROM x) is (EXTRACT(DAYOFWEEK FROM x) - 1) on BigQuery, (DAYOFWEEK(x) - 1) on Spark, Databricks and SingleStore and CAST(STRFTIME('%w', x) AS INTEGER) on SQLite; EXTRACT(EPOCH FROM (a - b)) is a difference of UNIX_SECONDS(TIMESTAMP(.)) on BigQuery, of UNIX_TIMESTAMP(.) on Spark and Databricks, of CAST(STRFTIME('%s', .) AS INTEGER) on SQLite, (DATEDIFF(second, b, a)) on Snowflake and TIMESTAMPDIFF(SECOND, b, a) on SingleStore, where the MySQL form UNIX_TIMESTAMP((a - b)) subtracted two datetimes as numbers. These engines had left the field in the output (BigQuery, Spark, Databricks, SQLite) or computed a wrong number (SingleStore, Snowflake's DATE_PART of a difference). Output matches the regexes BenchBox's NYC Taxi benchmark applied, except on SingleStore where the epoch difference is now correct. Upstream #9365 reads DuckDB's EXTRACT(DOW FROM x) as exp.DayOfWeek with zero_based set, which the SQLite generator would write as DAY_OF_WEEK(x) (a function SQLite lacks) without the DAYOFWEEK_ZERO_BASED flag and the _native_dayofweek_sql hook this patch adds; both are unused on bases before #9365. Snowflake then writes DAYOFWEEK(x) and DuckDB DAYOFWEEK(x) for the same Sunday = 0 count, which the tests accept. The SQLite lowering is in sqlglot/generators/sqlite_benchbox.py; this patch keeps the four other generators.",
       "patch": "downstream/patches/extract-day-epoch-generators.patch"
     },
     {
