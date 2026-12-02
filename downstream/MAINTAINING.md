@@ -622,18 +622,21 @@ refresh is recomputed, the branch is lease-pushed in place and the marker update
 request merges only when it is open, not draft, not held, targets `main` of this
 repository, based on the current `main`, every required check on `main` (rulesets and enforced classic protection,
 read as `downstream/delivery.py` reads them) succeeded on the exact head, each
-required publisher of a check satisfying its own obligation, and the merge state is clean. The merge uses the `merge`
-method (preserving upstream ancestry), bound to the exact head SHA, with no bypass.
+required publisher of a check satisfying its own obligation, and the merge state is clean
+(or `blocked` only by the waived review gate, as the next paragraph says). The merge uses the `merge`
+method (preserving upstream ancestry), bound to the exact head SHA. It uses no bypass,
+except the review-gate bypass the ruleset grants the controller App for its own refresh.
 Pending or not yet reported checks wait for the next pass.
 
 **Review gate.** Where a ruleset requires the `review-gate` commit status from the
-`benchbox-review` App, the controller waives it only for a pull request authored by
-its own bot login (`<slug>[bot]`; the controller App is the ruleset's bypass actor),
-and every other required check stays required. For such a pull request a
-`blocked` merge state is accepted as ready only when `review-gate` is a live required
-context, every other required check succeeded and GitHub reports it mergeable; any
-other non-clean state waits. A merge GitHub refuses is reported by the normal failure
-path. Pull requests by anyone else need the status from `benchbox-review[bot]`.
+`benchbox-review` App (integration 5201041) and from it alone, the controller waives it
+only for a pull request authored by its own bot login (`<slug>[bot]`; the controller App
+is the ruleset's bypass actor), and every other required check stays required. For such
+a pull request a `blocked` merge state is accepted as ready only when every other
+required check succeeded and GitHub reports it mergeable; any other non-clean state
+waits. A merge GitHub refuses is reported by the normal failure path. Pull requests by
+anyone else need the newest `review-gate` status from `benchbox-review[bot]`, read from
+the per-commit status list, to be a success.
 
 **Issues.** A conflict, failure or refusal opens or updates one fork issue per
 tag, keyed by (tag, base `main` SHA, outcome) in a marker and authored by the App.

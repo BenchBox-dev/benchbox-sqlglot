@@ -85,7 +85,15 @@ class FakeApi(Client):
             self.track()
             return self.pulls[int(match.group(1))]
         if match := re.fullmatch(r"commits/(\w+)/status", path):
-            return {"statuses": self.statuses.get(match.group(1), [])}
+            # The combined status names no creator; only the per-ref list below does.
+            return {
+                "statuses": [
+                    {k: v for k, v in s.items() if k != "creator"}
+                    for s in self.statuses.get(match.group(1), [])
+                ]
+            }
+        if match := re.fullmatch(r"commits/(\w+)/statuses", path):
+            return self.statuses.get(match.group(1), [])
         raise AssertionError(f"unexpected read {path}")
 
     def track(self):
@@ -1245,7 +1253,7 @@ class TestReviewGate(unittest.TestCase):
                 {"context": REVIEW_GATE, "integration_id": REVIEW_APP}
             )
         env.api.pulls[1]["user"] = {"type": "Bot", "login": author}
-        patcher = mock.patch.object(controller_module.time, "sleep")
+        patcher = mock.patch.object(controller_module, "MERGEABLE_POLLS", (0, 0, 0))
         patcher.start()
         self.addCleanup(patcher.stop)
         return env, head

@@ -357,14 +357,23 @@ def required_state(
         named = [run for run in runs if run["name"] == context]
         reported = [status for status in statuses if status["context"] == context]
         if context == REVIEW_GATE and required[context] == {REVIEW_APP}:
-            # The review App posts a commit status, never a check run.
-            reported = [s for s in reported if posted_by_review_bot(s)]
-            if not reported:
-                waiting.append(f"{context} (app {REVIEW_APP}): not reported yet")
-            elif any(state(s, False) == "failure" for s in reported):
-                failed.append(f"{context} (app {REVIEW_APP}): did not succeed")
-            elif any(state(s, False) == "pending" for s in reported):
-                waiting.append(f"{context} (app {REVIEW_APP}): still running")
+            # The review App posts a commit status, never a check run. Only the per-ref status
+            # list (newest first) names who posted each status; the combined status does not.
+            newest = next(
+                (
+                    status
+                    for status in api.get(f"commits/{head}/statuses", {"per_page": 100})
+                    if status["context"] == context and posted_by_review_bot(status)
+                ),
+                None,
+            )
+            label = f"{context} (app {REVIEW_APP})"
+            if newest is None:
+                waiting.append(f"{label}: not reported yet")
+            elif state(newest, False) == "failure":
+                failed.append(f"{label}: did not succeed")
+            elif state(newest, False) == "pending":
+                waiting.append(f"{label}: still running")
             continue
         if not named and not reported:
             waiting.append(f"{context}: not reported yet")
