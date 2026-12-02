@@ -90,7 +90,8 @@
     "fork-theseus-review-activation-20261201": {
       "claim": null,
       "needs": [
-        "fork-theseus-review-wiring-20261201"
+        "fork-theseus-review-wiring-20261201",
+        "controller-delivery-accept-review-gate-20261201"
       ],
       "priority": "high",
       "status": "open",
