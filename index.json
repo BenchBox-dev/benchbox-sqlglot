@@ -296,12 +296,17 @@
       "title": "Move the fork's SQLite generator logic behind a one-line hook, with a drift report on every refresh"
     },
     "sqlite-patch-consolidation-spike-20261201": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-03T14:03:29Z",
+        "generation": "39a7e07f6b6742c8b7ec9375e3019d37",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
+      },
       "needs": [
         "refresh-version-rewrite-pins-only-20261201"
       ],
       "priority": "medium",
-      "status": "open",
+      "status": "active",
       "title": "Spike: measure whether one SQLite hook plus fork-owned modules would cut refresh conflicts"
     },
     "sqlite-untyped-timestamp-interval-drops-time-20261128": {
