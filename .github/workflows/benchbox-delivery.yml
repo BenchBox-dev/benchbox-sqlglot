@@ -38,6 +38,8 @@ jobs:
       contents: read
       actions: read
       checks: read
+      statuses: read
+      pull-requests: read
     outputs:
       verified: ${{ steps.deliver.outputs.verified }}
       version: ${{ steps.deliver.outputs.version }}
@@ -54,6 +56,7 @@ jobs:
       - id: deliver
         env:
           GH_TOKEN: ${{ github.token }}
+          BENCHBOX_UPSTREAM_APP_SLUG: ${{ vars.BENCHBOX_UPSTREAM_APP_SLUG }}
           EVENT: ${{ github.event_name }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha || inputs.source_sha }}
           TRIGGER: ${{ github.event.workflow_run.path }}:${{ github.event.workflow_run.id }}:${{ github.event.workflow_run.run_attempt }}

@@ -135,8 +135,8 @@ upstream notices. New semantic changes require separately approved scope.
 ## Verified wheel delivery
 
 `.github/workflows/benchbox-delivery.yml` (`downstream/delivery.py`) is the only
-producer of a verified delivery. Jobs have only `contents: read`, `actions: read`
-and `checks: read` permissions; Actions' artifact service uploads verified bundles.
+producer of a verified delivery. Jobs have only `contents: read`, `actions: read`,
+`checks: read`, `statuses: read` and `pull-requests: read` permissions; Actions' artifact service uploads verified bundles.
 It has no sleeping step, publishes no release, tag or package, and uses no state
 branch, registry or database. It runs when any of the
 three required push/`main` workflows (`BenchBox distribution`, `BenchBox real engines`,
@@ -185,6 +185,15 @@ history is refused rather than assumed empty. All publisher runs share one
 concurrency group that queues rather than replaces pending runs, so conflicting
 deliveries cannot race and no completed release trigger is dropped. The `deliver`
 job succeeds only after this passes; candidate code does not set its receipt name.
+
+**Review gate.** When `review-gate` is a live required context it must be bound to the
+`benchbox-review` App (integration 5201041). It is satisfied when the source is the
+merge commit of exactly one pull request merged into `main` and either the newest
+`review-gate` status on that pull request's head from `benchbox-review[bot]` is
+`success`, or the pull request was opened and merged by the controller's bot
+(`<BENCHBOX_UPSTREAM_APP_SLUG>[bot]`, passed from the repository variable; delivery
+refuses that path when it is unset). A success from any other creator or app is
+ignored. `delivery.json` records the path taken under `reviewGate`.
 
 **Delivery.** Artifact `benchbox-sqlglot-delivery-a<run attempt>` of the publisher run
 (retained 90 days) holds `delivery.json`, the wheel, sdist and `SHA256SUMS`.
@@ -613,9 +622,23 @@ refresh is recomputed, the branch is lease-pushed in place and the marker update
 request merges only when it is open, not draft, not held, targets `main` of this
 repository, based on the current `main`, every required check on `main` (rulesets and enforced classic protection,
 read as `downstream/delivery.py` reads them) succeeded on the exact head, each
-required publisher of a check satisfying its own obligation, and the merge state is clean. The merge uses the `merge`
-method (preserving upstream ancestry), bound to the exact head SHA, with no bypass.
+required publisher of a check satisfying its own obligation, and the merge state is clean
+(or `blocked` only by the waived review gate, as the next paragraph says). The merge uses the `merge`
+method (preserving upstream ancestry), bound to the exact head SHA. It uses no bypass,
+except the review-gate bypass the ruleset grants the controller App for its own refresh.
 Pending or not yet reported checks wait for the next pass.
+
+**Review gate.** Where a ruleset requires the `review-gate` commit status from the
+`benchbox-review` App (integration 5201041) and from it alone, the controller waives it
+only for a pull request authored by its own bot login (`<slug>[bot]`; the controller App
+is the ruleset's bypass actor), and every other required check stays required. For such
+a pull request a `blocked` merge state is accepted as ready only when every other
+required check succeeded, GitHub reports it mergeable, and main's live rules hold
+nothing else that could block (no required reviews, thread resolution, deployments,
+merge queue or other rule); any other non-clean state waits. A merge GitHub refuses
+is reported by the normal failure path. Pull requests by
+anyone else need the newest `review-gate` status from `benchbox-review[bot]`, read from
+the per-commit status list, to be a success.
 
 **Issues.** A conflict, failure or refusal opens or updates one fork issue per
 tag, keyed by (tag, base `main` SHA, outcome) in a marker and authored by the App.

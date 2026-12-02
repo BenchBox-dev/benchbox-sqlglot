@@ -43,6 +43,9 @@ MAX_PROVENANCE = 8 * 1024 * 1024
 MAX_WHEEL_ENTRIES = 20000
 MAX_PAGES = 30
 ACTIONS_APP = 15368
+REVIEW_GATE = "review-gate"
+REVIEW_APP = 5201041
+REVIEW_BOT = "benchbox-review[bot]"
 PUBLISHER_ORIGINS = {"workflow_run", "workflow_dispatch"}
 
 
@@ -211,13 +214,86 @@ def live_required_contexts(api: Api) -> dict[str, set]:
     return required
 
 
+def review_gate_evidence(api: Api, source: str, controller_login: str) -> dict:
+    """Prove the live review-gate requirement for the merge commit `source`.
+
+    Satisfied by a success status from the review App's bot on the merged pull
+    request's head, or by the controller's own pull request that the controller
+    merged (the ruleset's bypass path).
+    """
+    pulls = api.get(f"commits/{source}/pulls", {"per_page": 100})
+    merged = [
+        pull
+        for pull in pulls
+        if pull.get("merge_commit_sha") == source
+        and pull.get("merged_at")
+        and (pull.get("base") or {}).get("ref") == "main"
+    ]
+    if len(pulls) >= 100 or len(merged) != 1:
+        raise DeliveryError(
+            f"{REVIEW_GATE} needs {source} to be the merge commit of exactly one pull request "
+            f"merged into main; found {len(merged)}"
+        )
+    pull = api.get(f"pulls/{merged[0]['number']}")
+    # The reviewed head is the commit the merge brought in (its second parent), which cannot
+    # change; a pull request's reported head is only accepted when it is that commit.
+    parents = [parent["sha"] for parent in api.get(f"commits/{source}").get("parents", [])]
+    head = pull["head"]["sha"]
+    if len(parents) != 2 or parents[1] != head:
+        raise DeliveryError(
+            f"{source} is not a merge of pull request #{pull['number']}'s head {head}; "
+            f"the merged head is unproven (parents {parents})"
+        )
+    statuses = api.get(f"commits/{head}/statuses", {"per_page": 100})
+    if len(statuses) >= 100:
+        raise DeliveryError(f"{head} has too many statuses to read {REVIEW_GATE} reliably")
+    newest = next(
+        (
+            status
+            for status in statuses
+            if status["context"] == REVIEW_GATE
+            and (status.get("creator") or {}).get("login") == REVIEW_BOT
+            and (status.get("creator") or {}).get("type") == "Bot"
+        ),
+        None,
+    )
+    evidence = {"context": REVIEW_GATE, "pullRequest": pull["number"], "headSha": head}
+    if newest is not None and newest["state"] == "success":
+        return {**evidence, "path": "status", "creator": REVIEW_BOT, "statusId": newest["id"]}
+    if not controller_login:
+        raise DeliveryError(
+            f"{REVIEW_GATE} is not a success from {REVIEW_BOT} on {head} and the controller "
+            "login (BENCHBOX_UPSTREAM_APP_SLUG) is unset, so the bypass path cannot be checked"
+        )
+    if (
+        (pull.get("user") or {}).get("login") == controller_login
+        and (pull.get("merged_by") or {}).get("login") == controller_login
+        and pull.get("merged")
+    ):
+        return {**evidence, "path": "controller-bypass", "controller": controller_login}
+    raise DeliveryError(
+        f"{REVIEW_GATE} has no success from {REVIEW_BOT} on {head} and pull request "
+        f"#{pull['number']} was not opened and merged by {controller_login}"
+    )
+
+
 def required_checks(
     api: Api,
     root: Path,
     source: str,
     expected: tuple[str, int, int] | None = None,
-) -> list[dict]:
+    controller_login: str = "",
+) -> tuple[list[dict], dict | None]:
     live = live_required_contexts(api)
+    gate = None
+    if REVIEW_GATE in live:
+        if live[REVIEW_GATE] != {REVIEW_APP}:
+            raise DeliveryError(
+                f"{REVIEW_GATE} is required from {sorted(map(str, live[REVIEW_GATE]))}, "
+                f"not only from app {REVIEW_APP}"
+            )
+        gate = review_gate_evidence(api, source, controller_login)
+        del live[REVIEW_GATE]
     covered: dict[str, int] = {}
     evidence = []
     for path in REQUIRED:
@@ -291,7 +367,7 @@ def required_checks(
             f"Live required checks {uncovered} are not satisfied by successful Actions jobs "
             "of the canonical workflows; the required set or its publishers changed"
         )
-    return evidence
+    return evidence, gate
 
 
 def moment(value: str) -> datetime:
@@ -473,6 +549,7 @@ def deliver(
     run: dict[str, Any],
     out: Path,
     expected: tuple[str, int, int] | None = None,
+    controller_login: str = "",
 ) -> dict:
     version, origin = release_source(root, source, head)
     if origin != source:
@@ -481,7 +558,7 @@ def deliver(
             "deliver the version from its release source"
         )
     manifest = cast(dict, manifest_at(root, source))
-    checks = required_checks(api, root, source, expected)
+    checks, gate = required_checks(api, root, source, expected, controller_login)
     canonical = next(c for c in checks if c["workflow"] == CANONICAL)
     artifact = canonical_artifact(api, current_run(api, canonical), source)
     bundle = read_bundle(
@@ -519,6 +596,7 @@ def deliver(
             },
         },
         "requiredChecks": checks,
+        **({"reviewGate": gate} if gate else {}),
         "delivery": {
             "repository": REPOSITORY,
             "workflowPath": PUBLISHER,
@@ -573,9 +651,17 @@ def main() -> int:
         "attempt": int(env["GITHUB_RUN_ATTEMPT"]),
         "event": env["GITHUB_EVENT_NAME"],
     }
+    slug = env.get("BENCHBOX_UPSTREAM_APP_SLUG", "").strip()
     try:
         record = deliver(
-            GitHub(env["GH_TOKEN"]), root, args.source, env["GITHUB_SHA"], run, args.out, expected
+            GitHub(env["GH_TOKEN"]),
+            root,
+            args.source,
+            env["GITHUB_SHA"],
+            run,
+            args.out,
+            expected,
+            f"{slug}[bot]" if slug else "",
         )
     except NotReady as reason:
         if args.strict:

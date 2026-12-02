@@ -22,6 +22,9 @@ from downstream.build import ROOT, git
 from downstream.delivery import (
     MAX_PAGES,
     REPOSITORY,
+    REVIEW_APP,
+    REVIEW_BOT,
+    REVIEW_GATE,
     SHA,
     DeliveryError,
     GitHub,
@@ -325,8 +328,19 @@ def issue_body(tag: str, base: str, outcome: str, detail: str, run_url: str) -> 
     )
 
 
-def required_state(api: Client, head: str) -> tuple[list[str], list[str]]:
-    required = live_required_contexts(api)
+def posted_by_review_bot(status: dict) -> bool:
+    creator = status.get("creator") or {}
+    return creator.get("type") == "Bot" and creator.get("login") == REVIEW_BOT
+
+
+def required_state(
+    api: Client, head: str, waived: frozenset[str] = frozenset()
+) -> tuple[list[str], list[str]]:
+    required = {
+        context: apps
+        for context, apps in live_required_contexts(api).items()
+        if context not in waived
+    }
     runs = api.pages(f"commits/{head}/check-runs", "check_runs", {"filter": "latest"})
     statuses = api.get(f"commits/{head}/status").get("statuses", [])
     failed: list[str] = []
@@ -342,6 +356,25 @@ def required_state(api: Client, head: str) -> tuple[list[str], list[str]]:
     for context in sorted(required):
         named = [run for run in runs if run["name"] == context]
         reported = [status for status in statuses if status["context"] == context]
+        if context == REVIEW_GATE and required[context] == {REVIEW_APP}:
+            # The review App posts a commit status, never a check run. Only the per-ref status
+            # list (newest first) names who posted each status; the combined status does not.
+            newest = next(
+                (
+                    status
+                    for status in api.get(f"commits/{head}/statuses", {"per_page": 100})
+                    if status["context"] == context and posted_by_review_bot(status)
+                ),
+                None,
+            )
+            label = f"{context} (app {REVIEW_APP})"
+            if newest is None:
+                waiting.append(f"{label}: not reported yet")
+            elif state(newest, False) == "failure":
+                failed.append(f"{label}: did not succeed")
+            elif state(newest, False) == "pending":
+                waiting.append(f"{label}: still running")
+            continue
         if not named and not reported:
             waiting.append(f"{context}: not reported yet")
             continue
@@ -421,7 +454,15 @@ def event_refusal(event: dict, repository: str) -> str | None:
     return None
 
 
-def merge_gate(api: Client, number: int, head: str, base: str) -> tuple[str, list[str]]:
+def merge_gate(
+    api: Client, number: int, head: str, base: str, controller_login: str = ""
+) -> tuple[str, list[str]]:
+    """Decide whether the pull request may merge.
+
+    The review gate is waived only for the controller's own pull request (the
+    ruleset's bypass actor) and only while the live requirement is bound to the
+    review App alone; every other required check stays required.
+    """
     for attempt in range(len(MERGEABLE_POLLS) + 1):
         if attempt:
             time.sleep(MERGEABLE_POLLS[attempt - 1])
@@ -438,19 +479,79 @@ def merge_gate(api: Client, number: int, head: str, base: str) -> tuple[str, lis
             return "blocked", ["the pull request no longer carries the proven controller marker"]
         if live != base:
             return "blocked", ["main moved since the plan"]
+        own = bool(controller_login) and (pull.get("user") or {}).get("login") == controller_login
+        waive = False
         try:
-            failed, waiting = required_state(api, head)
+            if own:
+                waive = live_required_contexts(api).get(REVIEW_GATE) == {REVIEW_APP}
+            failed, waiting = required_state(
+                api, head, frozenset({REVIEW_GATE}) if waive else frozenset()
+            )
         except DeliveryError as error:
             return "wait", [str(error)]
         if failed:
             return "failed", failed
         if waiting:
             return "wait", waiting
-        if pull.get("mergeable") is not None and pull.get("mergeable_state") not in UNSETTLED:
+        mergeable = pull.get("mergeable")
+        if mergeable is None:
+            continue
+        if pull.get("mergeable_state") not in UNSETTLED:
             break
-    if pull.get("mergeable") is not True or pull.get("mergeable_state") != "clean":
-        return "wait", [f"merge state is {pull.get('mergeable_state')}"]
+        if waive and mergeable is True and pull.get("mergeable_state") == "blocked":
+            # GitHub may report a bypass actor's pull request as blocked while the waived
+            # status is missing. "blocked" does not say which rule blocks, so it is accepted
+            # only when main's live rules contain nothing else that could: every required
+            # check above succeeded, and no review, deployment or other merge rule applies.
+            try:
+                others = other_merge_blockers(api)
+            except DeliveryError as error:
+                return "wait", [str(error)]
+            if not others:
+                return "ready", []
+            return "wait", ["merge state is blocked and main also requires " + ", ".join(others)]
+    state = pull.get("mergeable_state")
+    if pull.get("mergeable") is not True or state != "clean":
+        return "wait", [f"merge state is {state}"]
     return "ready", []
+
+
+NON_BLOCKING_RULES = frozenset({"deletion", "non_fast_forward", "required_status_checks"})
+# Pull request rule parameters and the values under which they cannot hold back a merge
+# whose required checks passed. Any other parameter or value counts as a possible blocker.
+# require_extra_approval_for_unattributed_changes is set on main and did not hold back the
+# controller's earlier conflict-free refreshes, which merged in a clean state.
+NON_BLOCKING_PULL_REQUEST = {
+    "required_approving_review_count": lambda value: value == 0,
+    "required_reviewers": lambda value: not value,
+    "require_code_owner_review": lambda value: not value,
+    "require_last_push_approval": lambda value: not value,
+    "required_review_thread_resolution": lambda value: not value,
+    "dismiss_stale_reviews_on_push": lambda value: True,
+    "dismissal_restriction": lambda value: True,
+    "require_extra_approval_for_unattributed_changes": lambda value: True,
+    "allowed_merge_methods": lambda value: "merge" in value,
+}
+
+
+def other_merge_blockers(api: Client) -> list[str]:
+    """Rules on main, other than required status checks, that could block a merge."""
+    blockers = []
+    for rule in api.get("rules/branches/main", {"per_page": 100}):
+        kind = rule["type"]
+        if kind in NON_BLOCKING_RULES:
+            continue
+        if kind == "pull_request" and all(
+            key in NON_BLOCKING_PULL_REQUEST and NON_BLOCKING_PULL_REQUEST[key](value)
+            for key, value in (rule.get("parameters") or {}).items()
+        ):
+            continue
+        blockers.append(kind)
+    # The branch summary does not list classic review requirements, so any enabled classic
+    # protection counts as a possible blocker.
+    if (api.get("branches/main").get("protection") or {}).get("enabled"):
+        blockers.append("classic branch protection")
+    return sorted(set(blockers))
 
 
 @dataclass
@@ -765,7 +866,9 @@ class Controller:
             )
         if claimed["base"] != base:
             return self.stale(out, issues, tag, base, branch, number, canonical)
-        state, reasons = merge_gate(self.api, number, head, base)
+        state, reasons = merge_gate(
+            self.api, number, head, base, f"{self.app_slug}[bot]" if self.app_slug else ""
+        )
         if state == "failed":
             return self.problem(out, issues, tag, base, "checks-failed", "; ".join(reasons))
         if state == "ready":
@@ -1250,14 +1353,14 @@ def update_pr(api: Client, op: dict) -> dict:
     return {"status": "updated"}
 
 
-def merge_pr(api: Client, op: dict) -> dict:
+def merge_pr(api: Client, op: dict, controller_login: str = "") -> dict:
     pull = api.get(f"pulls/{op['number']}")
     if pull.get("merged"):
         return {"status": "unchanged"}
     marker = parse_marker(pull.get("body"))
     if marker is None or claim(marker, op["head"]) is None or pull["head"]["sha"] != op["head"]:
         raise Refused(f"#{op['number']} is no longer the proven controller head")
-    state, reasons = merge_gate(api, op["number"], op["head"], op["base"])
+    state, reasons = merge_gate(api, op["number"], op["head"], op["base"], controller_login)
     if state != "ready":
         return {"status": state, "reasons": reasons}
     api.send(
@@ -1351,7 +1454,9 @@ def apply(controller: Controller, plan: dict, mode: str, bundle: Path) -> dict:
             elif op["op"] == "update_pr":
                 outcome = update_pr(api, op)
             elif op["op"] == "merge_pr":
-                outcome = merge_pr(api, op)
+                outcome = merge_pr(
+                    api, op, f"{controller.app_slug}[bot]" if controller.app_slug else ""
+                )
             elif op["op"] == "upsert_issue":
                 outcome = upsert_issue(controller, op)
             elif op["op"] == "close_issues":

@@ -31,7 +31,7 @@ from downstream.controller import (
     refresh_at,
     run_mode,
 )
-from downstream.delivery import ACTIONS_APP
+from downstream.delivery import ACTIONS_APP, REVIEW_APP, REVIEW_BOT, REVIEW_GATE
 
 REPOSITORY = "BenchBox-dev/benchbox-sqlglot"
 SLUG = "benchbox-upstream"
@@ -85,7 +85,15 @@ class FakeApi(Client):
             self.track()
             return self.pulls[int(match.group(1))]
         if match := re.fullmatch(r"commits/(\w+)/status", path):
-            return {"statuses": self.statuses.get(match.group(1), [])}
+            # The combined status names no creator; only the per-ref list below does.
+            return {
+                "statuses": [
+                    {k: v for k, v in s.items() if k != "creator"}
+                    for s in self.statuses.get(match.group(1), [])
+                ]
+            }
+        if match := re.fullmatch(r"commits/(\w+)/statuses", path):
+            return self.statuses.get(match.group(1), [])
         raise AssertionError(f"unexpected read {path}")
 
     def track(self):
@@ -121,6 +129,7 @@ class FakeApi(Client):
                 "body": body["body"],
                 "mergeable": True,
                 "mergeable_state": "clean",
+                "user": {"type": "Bot", "login": f"{SLUG}[bot]"},
                 "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
                 "head": {
                     "ref": body["head"],
@@ -1231,6 +1240,183 @@ GRANTED = {
     "statuses": "read",
     "actions": "read",
 }
+
+
+class TestReviewGate(unittest.TestCase):
+    def gated(self, author=f"{SLUG}[bot]", required=True):
+        env = Env(self)
+        env.publish()
+        head = env.remote_sha(BRANCH)
+        env.pass_checks(head)
+        if required:
+            env.api.rules[0]["parameters"]["required_status_checks"].append(
+                {"context": REVIEW_GATE, "integration_id": REVIEW_APP}
+            )
+        env.api.pulls[1]["user"] = {"type": "Bot", "login": author}
+        patcher = mock.patch.object(controller_module, "MERGEABLE_POLLS", (0, 0, 0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return env, head
+
+    @staticmethod
+    def review(state="success", login=REVIEW_BOT, kind="Bot"):
+        return [{"context": REVIEW_GATE, "state": state, "creator": {"login": login, "type": kind}}]
+
+    def test_review_gate_is_waived_only_for_the_controllers_own_pull_request(self):
+        env, head = self.gated()
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        plan = env.plan()
+        self.assertEqual((plan["outcome"], ops(plan)), ("merge", ["merge_pr"]))
+        self.assertEqual(env.apply(plan)["performed"][0]["status"], "merged")
+        for author in ("someone", "benchbox-upstream-other[bot]"):
+            with self.subTest(author=author):
+                env, head = self.gated(author)
+                self.assertEqual(env.plan()["outcome"], "waiting")
+                self.assertNotIn("merge_pr", ops(env.plan()))
+
+    def test_other_required_checks_stay_required_for_the_waived_pull_request(self):
+        env, head = self.gated()
+        env.pass_checks(head, conclusion="failure")
+        self.assertEqual(env.plan()["outcome"], "checks-failed")
+        env.pass_checks(head, status="in_progress", conclusion=None)
+        self.assertEqual(env.plan()["outcome"], "waiting")
+
+    def test_review_gate_status_must_come_from_the_review_bot_for_other_authors(self):
+        env, head = self.gated("someone")
+        for statuses, outcome in (
+            (self.review(), "merge"),
+            (self.review(login="someone"), "waiting"),
+            (self.review(kind="User"), "waiting"),
+            (self.review("pending"), "waiting"),
+            (self.review("failure"), "checks-failed"),
+            ([], "waiting"),
+        ):
+            with self.subTest(statuses=statuses):
+                env.api.statuses[head] = statuses
+                self.assertEqual(env.plan()["outcome"], outcome)
+
+    def test_blocked_is_ready_only_for_the_waived_pull_request_that_is_mergeable(self):
+        env, head = self.gated()
+        pull = env.api.pulls[1]
+        cases = (
+            ("blocked", True, "merge"),
+            ("blocked", False, "waiting"),
+            ("blocked", None, "waiting"),
+            ("behind", True, "waiting"),
+            ("dirty", True, "waiting"),
+            ("unstable", True, "waiting"),
+            ("clean", True, "merge"),
+        )
+        for state, mergeable, outcome in cases:
+            with self.subTest(state=state, mergeable=mergeable):
+                pull["mergeable_state"], pull["mergeable"] = state, mergeable
+                self.assertEqual(env.plan()["outcome"], outcome)
+
+    def test_blocked_still_waits_without_a_live_review_gate_or_for_other_authors(self):
+        env, head = self.gated(required=False)
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        self.assertEqual(env.plan()["outcome"], "waiting")
+        env, head = self.gated("someone")
+        env.api.statuses[head] = self.review()
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        self.assertEqual(env.plan()["outcome"], "waiting")
+
+    def test_the_waiver_needs_the_requirement_bound_to_the_review_app_alone(self):
+        # A same-named requirement from another publisher is not the review gate and stays
+        # required, even for the controller's own pull request.
+        for bindings in ((99,), (None,), (REVIEW_APP, 99)):
+            with self.subTest(bindings=bindings):
+                env, head = self.gated(required=False)
+                checks = env.api.rules[0]["parameters"]["required_status_checks"]
+                checks.extend({"context": REVIEW_GATE, "integration_id": b} for b in bindings)
+                env.api.pulls[1]["mergeable_state"] = "blocked"
+                plan = env.plan()
+                self.assertNotEqual(plan["outcome"], "merge")
+                self.assertNotIn("merge_pr", ops(plan))
+
+    def test_blocked_waits_when_another_rule_could_be_what_blocks(self):
+        # "blocked" does not name its rule, so a review or deployment rule on main means the
+        # waived review gate may not be the only blocker.
+        # The pull request rule as main-protection sets it on 2026-12-01.
+        no_reviews = {
+            "required_approving_review_count": 0,
+            "dismiss_stale_reviews_on_push": False,
+            "required_reviewers": [],
+            "require_code_owner_review": False,
+            "dismissal_restriction": {"enabled": False, "allowed_actors": []},
+            "require_last_push_approval": False,
+            "required_review_thread_resolution": False,
+            "require_extra_approval_for_unattributed_changes": True,
+            "allowed_merge_methods": ["merge", "squash", "rebase"],
+        }
+        for rule, outcome in (
+            ({"type": "pull_request", "parameters": no_reviews}, "merge"),
+            ({"type": "deletion"}, "merge"),
+            (
+                {"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
+                "waiting",
+            ),
+            (
+                {
+                    "type": "pull_request",
+                    "parameters": {**no_reviews, "required_review_thread_resolution": True},
+                },
+                "waiting",
+            ),
+            (
+                {
+                    "type": "pull_request",
+                    "parameters": {**no_reviews, "required_reviewers": [{"minimum_approvals": 1}]},
+                },
+                "waiting",
+            ),
+            (
+                {"type": "pull_request", "parameters": {**no_reviews, "a_future_parameter": 1}},
+                "waiting",
+            ),
+            (
+                {
+                    "type": "pull_request",
+                    "parameters": {**no_reviews, "allowed_merge_methods": ["squash"]},
+                },
+                "waiting",
+            ),
+            ({"type": "required_deployments", "parameters": {}}, "waiting"),
+            ({"type": "merge_queue", "parameters": {}}, "waiting"),
+        ):
+            with self.subTest(rule=rule):
+                env, head = self.gated()
+                env.api.rules.append(rule)
+                env.api.pulls[1]["mergeable_state"] = "blocked"
+                self.assertEqual(env.plan()["outcome"], outcome)
+
+    def test_blocked_waits_under_classic_branch_protection(self):
+        # The classic branch summary hides review requirements, so it always counts.
+        env, head = self.gated()
+        main = env.api.get("branches/main")
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        with mock.patch.object(
+            env.api,
+            "get",
+            side_effect=lambda path, params=None, get=env.api.get: (
+                {**main, "protection": {**main["protection"], "enabled": True}}
+                if path == "branches/main"
+                else get(path, params)
+            ),
+        ):
+            self.assertEqual(env.plan()["outcome"], "waiting")
+
+    def test_merge_publication_applies_the_same_waiver(self):
+        env, head = self.gated()
+        plan = env.plan(event=refresh_event(head=head))
+        self.assertEqual(ops(plan), ["merge_pr"])
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        self.assertEqual(env.apply(plan)["performed"][0]["status"], "merged")
+        env, head = self.gated()
+        plan = env.plan(event=refresh_event(head=head))
+        env.api.pulls[1]["user"] = {"type": "User", "login": "someone"}
+        self.assertEqual(env.apply(plan)["performed"][0]["status"], "wait")
+        self.assertNotIn("PUT", [w[0] for w in env.api.writes])
 
 
 class FakeAppApi:
