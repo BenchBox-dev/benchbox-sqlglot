@@ -65,6 +65,20 @@ class TestDownstreamContract(unittest.TestCase):
                 else:
                     self.assertNotIn("upstream_state", patch)
                     self.assertNotIn("upstream_reason", patch)
+                # An original entry that took over carried patches keeps what each one recorded
+                # with upstream, under the behavior's former id.
+                offers = patch.get("upstream_offers", [])
+                self.assertTrue(not offers or patch["status"] == "original")
+                for offer in offers:
+                    self.assertIn(offer["upstream_state"], {"offered", "not_offered", "declined"})
+                    self.assertTrue(offer["behavior"] and offer["reason"].strip())
+                    self.assertTrue(offer["upstream_reason"].strip())
+                    if offer["upstream_state"] == "offered":
+                        self.assertTrue(offer.get("upstream"))
+                    for link in offer.get("upstream", []):
+                        self.assertRegex(
+                            link, r"^https://github\.com/tobymao/sqlglot/(pull|issues)/\d+$"
+                        )
                 if patch["status"] == "original":
                     self.assertNotIn("patch", patch)
                     for path in patch["paths"]:

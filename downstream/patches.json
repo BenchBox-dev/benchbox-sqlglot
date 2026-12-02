@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.36.0.2",
+  "version": "30.36.0.3",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.36.0",
@@ -17,6 +17,7 @@
         "downstream/ci-constraints.txt",
         "downstream/controller.py",
         "downstream/delivery.py",
+        "downstream/drift.py",
         "downstream/MAINTAINING.md",
         "downstream/patches.json",
         "downstream/README.md",
@@ -28,6 +29,7 @@
         "tests/test_downstream_controller.py",
         "tests/test_downstream_delivery.py",
         "tests/test_downstream_distribution.py",
+        "tests/test_downstream_drift.py",
         "tests/test_downstream_refresh.py",
         ".github/workflows/benchbox-candidate.yml",
         ".github/workflows/benchbox-delivery.yml",
@@ -93,57 +95,6 @@
         "tests.test_optimizer.TestOptimizer.test_annotate_types"
       ],
       "reason": "Upstream #9288 types PostgreSQL EXTRACT as DECIMAL (DOUBLE before PostgreSQL 14) and DATE_PART as DOUBLE, marks DATE_PART with a date_part arg, and writes it back as DATE_PART; Redshift keeps input-dependent EXTRACT typing. The fork's SQLite extraction reads date_part instead of this patch's return_type arg."
-    },
-    {
-      "id": "sqlite-date-extraction",
-      "source": "34cd3e9fdb29a4376023f9c6cd32932de07acd3d",
-      "status": "carried",
-      "upstream_state": "offered",
-      "upstream": [
-        "https://github.com/tobymao/sqlglot/issues/9385",
-        "https://github.com/tobymao/sqlglot/pull/9386"
-      ],
-      "upstream_reason": "Offered as tobymao/sqlglot#9385; upstream fixed it with its own change, #9386, after v30.35.0. Upstream writes YEAR, MONTH, DAY, QUARTER and DOY of a typed DATE with STRFTIME, cast to INTEGER only when the EXTRACT is typed as an integer and otherwise to REAL. Input without type annotation, which is how BenchBox calls sqlglot, and PostgreSQL input both get REAL; this patch writes INTEGER. The patch keeps its INTEGER output and adopts upstream's QUARTER and DOY, so the patch stays carried.",
-      "depends": [
-        "postgres-extract-return-types"
-      ],
-      "paths": [
-        "sqlglot/generators/sqlite.py",
-        "tests/dialects/test_sqlite.py"
-      ],
-      "tests": [
-        "tests.dialects.test_sqlite",
-        "tests.test_optimizer"
-      ],
-      "reason": "Lower YEAR/MONTH/DAY extraction from typed DATE inputs, preserving source-aware division; reject unproved timestamp and DATE_PART lowering. Inputs of unknown type and time fields are lowered by sqlite-temporal-lowering.",
-      "patch": "downstream/patches/sqlite-date-extraction.patch"
-    },
-    {
-      "id": "sqlite-date-interval-arithmetic",
-      "source": "b60935672d3fc52c4982077131d4cb5140a69b72",
-      "status": "carried",
-      "upstream_state": "offered",
-      "upstream": [
-        "https://github.com/tobymao/sqlglot/issues/9302",
-        "https://github.com/tobymao/sqlglot/issues/9303",
-        "https://github.com/tobymao/sqlglot/issues/9304",
-        "https://github.com/tobymao/sqlglot/pull/9316",
-        "https://github.com/tobymao/sqlglot/pull/9317",
-        "https://github.com/tobymao/sqlglot/pull/9318",
-        "https://github.com/tobymao/sqlglot/issues/9384",
-        "https://github.com/tobymao/sqlglot/issues/9391"
-      ],
-      "upstream_reason": "Upstream fixed the three cases this entry guarded, tobymao/sqlglot#9302 to #9304, in #9316 to #9318 (v30.34.0). The owner chose on 2026-11-24 to adopt upstream's interval arithmetic in full, so the patch keeps only two things. First, a CURRENT_DATE base is a DATE: upstream declined this in #9384 because callers should run qualify and annotate_types first, after which upstream types CURRENT_DATE correctly. The fork keeps the rule because BenchBox translates without annotating types. Second, a DATE plus a day-or-larger interval stays a DATE. With types annotated, upstream follows PostgreSQL and DuckDB and writes DATETIME, so a DATE column compared with it drops boundary rows on SQLite; that wrong result is offered as #9391, which suggests promoting the DATE side of the comparison instead.",
-      "depends": [],
-      "paths": [
-        "sqlglot/generators/sqlite.py",
-        "tests/dialects/test_sqlite.py"
-      ],
-      "tests": [
-        "tests.dialects.test_sqlite"
-      ],
-      "reason": "x +/- INTERVAL uses upstream's SQLite date modifiers. On upstream v30.33.0 the carried patch keeps them Unsupported where upstream's output is wrong (a MONTH, QUARTER or YEAR offset unless the base is a NULL or a literal whose day of month is at most 28; a DAY, WEEK, MONTH or YEAR offset of an operand of unknown type; any offset of a TIMESTAMPTZ operand). From v30.34.0 the patch drops that guard for upstream's fixes: month, quarter and year offsets clamp at month end with SQLite's 'floor' modifier, which needs SQLite 3.46 (older SQLite returns NULL, so for a dialect given an older version the carried patch keeps the offset Unsupported unless the base is a DATE literal whose day of month is at most 28, where no overflow is possible and the offset is written without 'floor'). In both, a DATE plus a day-or-larger interval stays a DATE even when the tree is type-annotated, so it compares correctly with date text (TPC-DS Q21 and Q40 boundaries), and the patch treats a CURRENT_DATE base as a DATE. On v30.34.0, 2,288 interval cases run on SQLite 3.54 against DuckDB: every case that worked before gives the same result, 1,064 more now work, and none is wrong.",
-      "patch": "downstream/patches/sqlite-date-interval-arithmetic.patch"
     },
     {
       "id": "singlestore-percentile-null-ordering",
@@ -214,28 +165,6 @@
         "tests.test_benchbox_rewrites"
       ],
       "reason": "Engine-neutral expression rewrites in a new package. The first member folds literal-only sum/difference BETWEEN bounds and comparison operands to exact decimals, for every table and column, so engines that evaluate decimal literals as binary floats (SQLite, ClickHouse) keep rows equal to a bound; date_integer_arithmetic_to_interval rewrites `date_column +/- <integer>` into a day interval for caller-named date columns; mark_date_columns types caller-named columns as DATE so the SQLite generator can lower date arithmetic and DATE_TRUNC comparisons without a schema; safe_division, deduplicate_output_aliases, unqualified_tables and flag_comparisons_to_boolean carry the adapter fix-ups (opt-in zero-divisor NULLs for BigQuery, Snowflake, Databricks and ClickHouse; Databricks output alias suffixing; the table nodes a caller qualifies; TPC-DI flag columns as booleans with the column list passed in)."
-    },
-    {
-      "id": "sqlite-temporal-lowering",
-      "source": "5b2282616d5490b0a548771074385b0df3a849c9",
-      "status": "carried",
-      "upstream_state": "not_offered",
-      "upstream_reason": "SQLite EXTRACT of YEAR..SECOND from inputs of unknown type and DATE_TRUNC to STRFTIME, with no BenchBox-specific behavior. Not offered yet: it depends on sqlite-date-extraction. Month and year interval offsets moved to upstream #9240 and the guard in sqlite-date-interval-arithmetic.",
-      "depends": [
-        "postgres-extract-return-types",
-        "sqlite-date-extraction",
-        "sqlite-date-interval-arithmetic",
-        "real-engine-ci"
-      ],
-      "paths": [
-        "sqlglot/generators/sqlite.py",
-        "tests/dialects/test_sqlite.py"
-      ],
-      "tests": [
-        "tests.dialects.test_sqlite"
-      ],
-      "reason": "Lower EXTRACT of YEAR..SECOND from inputs of unknown type and DATE_TRUNC to STRFTIME; keep CAST to TIMESTAMP, time zones and other units Unsupported.",
-      "patch": "downstream/patches/sqlite-temporal-lowering.patch"
     },
     {
       "id": "duckdb-order-by-all-keyword",
@@ -414,43 +343,198 @@
       "reason": "Upstream #9240 writes a whole-day offset of a DATE as DATE(x, 'n DAY'), so the result is a DATE and compares correctly with date text. On upstream main 089891f2 the fork and upstream agree on every DATE plus or minus day-interval case of a 390-case comparison on SQLite against DuckDB, including the TPC-DS Q21 BETWEEN shape."
     },
     {
-      "id": "sqlite-exact-integer-division",
-      "source": "6ce8c3b113bebe6124ad168c4691a8ac08d2838c",
-      "status": "carried",
-      "upstream_state": "declined",
-      "upstream_reason": "Exact division is a BenchBox benchmark-correctness policy applied to every SQLite output (owner decision); upstream keeps source semantics.",
+      "id": "pivot-lowering",
+      "source": "97a288cd10483a1e61a93cf5a73918436b8d32da",
+      "status": "original",
       "depends": [
-        "sqlite-day-offset-date"
+        "real-engine-ci",
+        "benchbox-rewrites",
+        "platform-dialect-modules"
       ],
       "paths": [
-        "sqlglot/generators/sqlite.py",
-        "tests/dialects/test_sqlite.py"
+        "sqlglot/benchbox/pivot.py",
+        "tests/test_benchbox_pivot.py"
       ],
       "tests": [
-        "tests.dialects.test_sqlite"
+        "tests.test_benchbox_pivot"
       ],
-      "reason": "Write a source division that may truncate integers (PostgreSQL and Netezza `/`) as an exact SQLite quotient: the dividend becomes CAST(x AS REAL) unless an operand is already REAL or both operands are integer by syntax (integer literals, integer CASTs, arithmetic over them), which keep the source's truncating division (postgres 2020 / 3 stays 673). So TPC-DS Q21's inv_after / inv_before no longer truncates before BETWEEN 2.0/3.0 AND 3.0/2.0. Replaces the extraction-only division resolver; nested a / b / c chains are resolved too.",
-      "patch": "downstream/patches/sqlite-exact-integer-division.patch"
+      "reason": "lower_pivots writes a PIVOT (one aggregate over literal IN values) or UNPIVOT over a derived table with a known, star-free select list as conditional aggregation or a UNION ALL, expand_order_by_all writes ORDER BY ALL as one ordinal key per selected column with the query's direction and null placement, and reject_pivot_sql makes the generator raise UnsupportedError for any pivot that is left, so no query is written without its PIVOT (SQLite and DataFusion wrote none and returned the unpivoted rows). Execution tests compare SQLite and DataFusion rows with DuckDB's over PIVOT, UNPIVOT (aliases, INCLUDE NULLS, NULL inputs, groups with no listed value) and ORDER BY ALL from DuckDB and Netezza sources."
     },
     {
-      "id": "sqlite-date-integer-semantics",
-      "source": "d6fe8cfb012aa9c41c36b4b317cd2fd731aab039",
-      "status": "carried",
-      "upstream_state": "not_offered",
-      "upstream_reason": "SQLite DATE arithmetic and comparison semantics; reads mark_date_columns from the fork's benchbox package, so it needs a typed-only reduction before an upstream offer.",
+      "id": "sqlite-grouping-sets-modules",
+      "source": "4c4c5666e565712922eb25926a73097325a8b4ab",
+      "status": "original",
       "depends": [
-        "benchbox-rewrites",
-        "sqlite-exact-integer-division"
+        "real-engine-ci",
+        "benchbox-rewrites"
       ],
       "paths": [
-        "sqlglot/generators/sqlite.py",
+        "sqlglot/benchbox/grouping_sets.py",
+        "sqlglot/benchbox/moments.py",
+        "tests/test_benchbox_grouping_sets.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_grouping_sets"
+      ],
+      "reason": "expand_grouping_sets turns a select that groups by ROLLUP, CUBE or GROUPING SETS into a UNION ALL of plain GROUP BY selects (grouped expressions outside the set read NULL, GROUPING() becomes its integer, the empty set drops its GROUP BY so it keeps the one grand-total row; window functions, ORDER BY, LIMIT, OFFSET and DISTINCT run over the union in an outer select; a shape it cannot prove equivalent is left unchanged), and expand_moments writes STDDEV, STDDEV_SAMP, STDDEV_POP, VARIANCE and VAR_POP with COUNT, SUM and SQRT. Execution tests compare SQLite with DuckDB rows over the TPC-DS Q36, Q27 and Q67 shapes, NULL group values, empty input, HAVING, CUBE, GROUPING SETS and variances of groups of zero, one and many rows."
+    },
+    {
+      "id": "extract-parts",
+      "source": "db301fb423972fbc9ee2ad9f1057a9a656d83e75",
+      "status": "original",
+      "depends": [
+        "real-engine-ci",
+        "benchbox-rewrites"
+      ],
+      "paths": [
+        "sqlglot/benchbox/extract_parts.py",
+        "tests/test_benchbox_extract_parts.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_extract_parts"
+      ],
+      "reason": "is_day_of_week and epoch_difference find EXTRACT(DOW FROM x) and EXTRACT(EPOCH FROM (a - b)) so each generator can write them in its own functions; the tests pin every dialect's text (Snowflake and DuckDB accept the EXTRACT and the DAYOFWEEK spelling, which DuckDB executes to the same rows over a week) and execute the output on SQLite and PySpark against DuckDB (the NYC Taxi source) and hand-computed values."
+    },
+    {
+      "id": "sqlite-generator-module",
+      "source": "09d1b1714deb486b993d7f50ec9ca1bcb4c5338f",
+      "status": "original",
+      "depends": [
+        "real-engine-ci",
+        "postgres-extract-return-types",
+        "sqlite-date-day-arithmetic",
+        "sqlite-day-offset-date",
+        "pivot-lowering",
+        "sqlite-grouping-sets-modules",
+        "extract-parts"
+      ],
+      "paths": [
+        "sqlglot/benchbox/sqlite_generator.py",
+        "tests/test_sqlite_generator.py",
+        "tests/test_sqlite_identity.py",
+        "tests/fixtures/sqlite_identity.jsonl"
+      ],
+      "tests": [
+        "tests.test_sqlite_generator",
+        "tests.test_sqlite_identity",
+        "tests.dialects.test_sqlite",
+        "tests.test_benchbox_grouping_sets",
+        "tests.test_benchbox_pivot",
+        "tests.test_benchbox_generators",
+        "tests.test_benchbox_extract_parts"
+      ],
+      "reason": "The fork's SQLite generator, a subclass of upstream's SQLiteGenerator in sqlglot/benchbox/sqlite_generator.py. It holds what nine carried patches used to write into upstream's sqlglot/generators/sqlite.py (typed-DATE extraction, interval arithmetic, temporal lowering, exact integer division, DATE integer semantics, grouping sets and moments, date literals, empty GROUP BY and global HAVING, pivot lowering) and the SQLite parts of sqlite-index-null-ordering and extract-day-epoch-generators, so a refresh never merges them into upstream's file. The one line that makes upstream's module use it is the carried patch sqlite-generator-hook. Git cannot report an upstream change to a method this module overrides, wraps or copies, so every refresh lists those changes under `## Drift report` (downstream/drift.py), and tests/test_sqlite_identity.py compares the generated SQL and unsupported messages of a recorded corpus with the output from before the move. The fork's SQLite tests live in tests/test_sqlite_generator.py; only upstream expectations whose text the fork changes stay in the carried patch sqlite-test-expectations. `upstream_offers` keeps what each retired patch recorded: its behavior, reason and upstream state.",
+      "upstream_offers": [
+        {
+          "behavior": "sqlite-date-extraction",
+          "upstream_state": "offered",
+          "upstream": [
+            "https://github.com/tobymao/sqlglot/issues/9385",
+            "https://github.com/tobymao/sqlglot/pull/9386"
+          ],
+          "upstream_reason": "Offered as tobymao/sqlglot#9385; upstream fixed it with its own change, #9386, after v30.35.0. Upstream writes YEAR, MONTH, DAY, QUARTER and DOY of a typed DATE with STRFTIME, cast to INTEGER only when the EXTRACT is typed as an integer and otherwise to REAL. Input without type annotation, which is how BenchBox calls sqlglot, and PostgreSQL input both get REAL; this patch writes INTEGER. The patch keeps its INTEGER output and adopts upstream's QUARTER and DOY, so the patch stays carried.",
+          "reason": "Lower YEAR/MONTH/DAY extraction from typed DATE inputs, preserving source-aware division; reject unproved timestamp and DATE_PART lowering. Inputs of unknown type and time fields are lowered by sqlite-temporal-lowering."
+        },
+        {
+          "behavior": "sqlite-date-interval-arithmetic",
+          "upstream_state": "offered",
+          "upstream": [
+            "https://github.com/tobymao/sqlglot/issues/9302",
+            "https://github.com/tobymao/sqlglot/issues/9303",
+            "https://github.com/tobymao/sqlglot/issues/9304",
+            "https://github.com/tobymao/sqlglot/pull/9316",
+            "https://github.com/tobymao/sqlglot/pull/9317",
+            "https://github.com/tobymao/sqlglot/pull/9318",
+            "https://github.com/tobymao/sqlglot/issues/9384",
+            "https://github.com/tobymao/sqlglot/issues/9391"
+          ],
+          "upstream_reason": "Upstream fixed the three cases this entry guarded, tobymao/sqlglot#9302 to #9304, in #9316 to #9318 (v30.34.0). The owner chose on 2026-11-24 to adopt upstream's interval arithmetic in full, so the patch keeps only two things. First, a CURRENT_DATE base is a DATE: upstream declined this in #9384 because callers should run qualify and annotate_types first, after which upstream types CURRENT_DATE correctly. The fork keeps the rule because BenchBox translates without annotating types. Second, a DATE plus a day-or-larger interval stays a DATE. With types annotated, upstream follows PostgreSQL and DuckDB and writes DATETIME, so a DATE column compared with it drops boundary rows on SQLite; that wrong result is offered as #9391, which suggests promoting the DATE side of the comparison instead.",
+          "reason": "x +/- INTERVAL uses upstream's SQLite date modifiers. On upstream v30.33.0 the carried patch keeps them Unsupported where upstream's output is wrong (a MONTH, QUARTER or YEAR offset unless the base is a NULL or a literal whose day of month is at most 28; a DAY, WEEK, MONTH or YEAR offset of an operand of unknown type; any offset of a TIMESTAMPTZ operand). From v30.34.0 the patch drops that guard for upstream's fixes: month, quarter and year offsets clamp at month end with SQLite's 'floor' modifier, which needs SQLite 3.46 (older SQLite returns NULL, so for a dialect given an older version the carried patch keeps the offset Unsupported unless the base is a DATE literal whose day of month is at most 28, where no overflow is possible and the offset is written without 'floor'). In both, a DATE plus a day-or-larger interval stays a DATE even when the tree is type-annotated, so it compares correctly with date text (TPC-DS Q21 and Q40 boundaries), and the patch treats a CURRENT_DATE base as a DATE. On v30.34.0, 2,288 interval cases run on SQLite 3.54 against DuckDB: every case that worked before gives the same result, 1,064 more now work, and none is wrong."
+        },
+        {
+          "behavior": "sqlite-temporal-lowering",
+          "upstream_state": "not_offered",
+          "upstream_reason": "SQLite EXTRACT of YEAR..SECOND from inputs of unknown type and DATE_TRUNC to STRFTIME, with no BenchBox-specific behavior. Not offered yet: it depends on sqlite-date-extraction. Month and year interval offsets moved to upstream #9240 and the guard in sqlite-date-interval-arithmetic.",
+          "reason": "Lower EXTRACT of YEAR..SECOND from inputs of unknown type and DATE_TRUNC to STRFTIME; keep CAST to TIMESTAMP, time zones and other units Unsupported."
+        },
+        {
+          "behavior": "sqlite-exact-integer-division",
+          "upstream_state": "declined",
+          "upstream_reason": "Exact division is a BenchBox benchmark-correctness policy applied to every SQLite output (owner decision); upstream keeps source semantics.",
+          "reason": "Write a source division that may truncate integers (PostgreSQL and Netezza `/`) as an exact SQLite quotient: the dividend becomes CAST(x AS REAL) unless an operand is already REAL or both operands are integer by syntax (integer literals, integer CASTs, arithmetic over them), which keep the source's truncating division (postgres 2020 / 3 stays 673). So TPC-DS Q21's inv_after / inv_before no longer truncates before BETWEEN 2.0/3.0 AND 3.0/2.0. Replaces the extraction-only division resolver; nested a / b / c chains are resolved too."
+        },
+        {
+          "behavior": "sqlite-date-integer-semantics",
+          "upstream_state": "not_offered",
+          "upstream_reason": "SQLite DATE arithmetic and comparison semantics; reads mark_date_columns from the fork's benchbox package, so it needs a typed-only reduction before an upstream offer.",
+          "reason": "Write a DATE plus or minus a whole number as a whole-day offset (DATE(x, 'n DAY')), DATE minus DATE as a day count, and a DATE_TRUNC result compared with a DATE (=, <>, <, <=, >, >=, BETWEEN) with the DATE as its midnight timestamp text, so SQLite no longer adds the number to the text ('2000-01-01' + 5 was 2005, TPC-DS Q72's d_date > d1.d_date + 5) or compares '2020-03-01 00:00:00' with '2020-03-01'. Operands count as DATE when the tree types them: a CAST, a DATE literal, a schema, or sqlglot.benchbox.rewrites.mark_date_columns; columns of unknown type keep their source text."
+        },
+        {
+          "behavior": "sqlite-grouping-sets",
+          "upstream_state": "declined",
+          "upstream_reason": "Wires the fork's sqlglot.benchbox.grouping_sets modules into the SQLite generator; upstream would first need those modules.",
+          "reason": "The SQLite generator expands ROLLUP, CUBE, GROUPING SETS and GROUPING() into a UNION ALL of GROUP BY selects before writing SQL, and writes STDDEV, STDDEV_SAMP, STDDEV_POP, VARIANCE and VAR_POP (plain aggregates only; DISTINCT, FILTER and OVER warn as unsupported) with COUNT, SUM and SQRT, which needs SQLite's math functions. TPC-DS Q5, Q14, Q17, Q18, Q22, Q27, Q36, Q39, Q67, Q70, Q77, Q80 and Q86 return DuckDB's rows on SQLite."
+        },
+        {
+          "behavior": "sqlite-date-literals",
+          "upstream_state": "not_offered",
+          "upstream_reason": "SQLite date text normalization that reads mark_date_columns from the fork's benchbox package, so it needs a typed-only reduction before an upstream offer.",
+          "reason": "Write a string literal that is cast to DATE or TIMESTAMP (CAST('1999-5-01' AS DATE), DATE '1999-5-1', TimeStrToTime, DateStrToDate), or compared with, IN-listed against or BETWEEN-bounded by a known DATE (a CAST, a DATE literal, a schema or sqlglot.benchbox.rewrites.mark_date_columns), in zero-padded YYYY-MM-DD[ HH:MM:SS] form. SQLite reads only padded date text, so DATE('1999-5-01') was NULL (TPC-DS Q16, Q94 and Q95, base and OBT, filtered on NULL bounds) and '1999-5-1' sorted after '1999-12-01'. A string that is not a valid calendar date is left unchanged. Tests assert the text, the unchanged invalid strings and row counts equal to DuckDB on sqlite3."
+        },
+        {
+          "behavior": "sqlite-empty-group-by",
+          "upstream_state": "declined",
+          "upstream": [
+            "https://github.com/tobymao/sqlglot/issues/9270",
+            "https://github.com/tobymao/sqlglot/pull/9286"
+          ],
+          "upstream_reason": "Upstream #9286 now drops GROUP BY () for SQLite global aggregates and keeps HAVING without GROUP BY, which needs SQLite 3.39. The fork keeps its rewrite of a global HAVING into a subquery, which every SQLite version accepts; the patch keeps upstream's group_sql and adjusts its HAVING tests to the rewrite.",
+          "reason": "SQLite has no GROUP BY (), and before 3.39 it rejects HAVING without a GROUP BY: TPC-Havoc 6_v2 and 14_v2 (a global aggregate written GROUP BY () HAVING ...) failed with a syntax error near the closing parenthesis. The SQLite generator turns SUPPORTS_EMPTY_GROUP_BY off, so a global aggregate drops the clause and any other GROUP BY () warns as unsupported, and a global aggregate with HAVING (and no ORDER BY, LIMIT, DISTINCT, window or star projection) is written as SELECT ... FROM (SELECT <projections>, <having> AS _having FROM ...) AS _global WHERE _having, which every SQLite version accepts and which keeps the empty-input row of a global aggregate for the HAVING to filter. Execution tests run the 6_v2 and 14_v2 shapes on sqlite3, assert no HAVING is written without a GROUP BY, and assert sqlite3 rejects the original."
+        },
+        {
+          "behavior": "sqlite-pivot-lowering",
+          "upstream_state": "declined",
+          "upstream_reason": "Wires the fork's sqlglot.benchbox.pivot module into the SQLite generator; upstream would first need that module.",
+          "reason": "The SQLite generator lowers PIVOT and UNPIVOT and expands ORDER BY ALL before writing SQL, and raises UnsupportedError for a pivot it cannot lower instead of writing the query without it (Read Primitives pivot_basic and unpivot_basic returned the unpivoted rows and orderby_all_desc lost its ordering)."
+        }
+      ]
+    },
+    {
+      "id": "sqlite-generator-hook",
+      "source": "09d1b1714deb486b993d7f50ec9ca1bcb4c5338f",
+      "status": "carried",
+      "upstream_state": "declined",
+      "upstream_reason": "A fork-only line that makes upstream's SQLite generator module use the fork's subclass; upstream has no counterpart and none is intended. Each behavior the subclass holds keeps its own upstream state under `upstream_offers` of sqlite-generator-module.",
+      "depends": [
+        "sqlite-generator-module"
+      ],
+      "paths": [
+        "sqlglot/generators/sqlite.py"
+      ],
+      "tests": [
+        "tests.test_sqlite_generator",
+        "tests.test_sqlite_identity"
+      ],
+      "reason": "The last line of sqlglot/generators/sqlite.py imports sqlglot.benchbox.sqlite_generator, which rebinds the module's SQLiteGenerator name to the fork's subclass, so the SQLite dialect and every other importer get it. It is the only fork text in that file, and it sits after upstream's last line, where no upstream hunk lands.",
+      "patch": "downstream/patches/sqlite-generator-hook.patch"
+    },
+    {
+      "id": "sqlite-test-expectations",
+      "source": "09d1b1714deb486b993d7f50ec9ca1bcb4c5338f",
+      "status": "carried",
+      "upstream_state": "declined",
+      "upstream_reason": "These upstream test expectations encode SQLite output the fork keeps by design (a DATE plus a day interval stays a DATE, extraction casts to INTEGER, a global HAVING is written as a subquery), so they cannot move upstream unless those behaviors do; the behaviors' upstream states are under `upstream_offers` of sqlite-generator-module.",
+      "depends": [
+        "sqlite-generator-hook"
+      ],
+      "paths": [
         "tests/dialects/test_sqlite.py"
       ],
       "tests": [
         "tests.dialects.test_sqlite"
       ],
-      "reason": "Write a DATE plus or minus a whole number as a whole-day offset (DATE(x, 'n DAY')), DATE minus DATE as a day count, and a DATE_TRUNC result compared with a DATE (=, <>, <, <=, >, >=, BETWEEN) with the DATE as its midnight timestamp text, so SQLite no longer adds the number to the text ('2000-01-01' + 5 was 2005, TPC-DS Q72's d_date > d1.d_date + 5) or compares '2020-03-01 00:00:00' with '2020-03-01'. Operands count as DATE when the tree types them: a CAST, a DATE literal, a schema, or sqlglot.benchbox.rewrites.mark_date_columns; columns of unknown type keep their source text.",
-      "patch": "downstream/patches/sqlite-date-integer-semantics.patch"
+      "reason": "The upstream expectations in tests/dialects/test_sqlite.py whose text the fork's SQLite output changes: the global-HAVING subquery form, a DATE plus a day interval written as DATE text, and extraction typed INTEGER instead of REAL. The fork's own SQLite tests moved to tests/test_sqlite_generator.py, so this patch stays small.",
+      "patch": "downstream/patches/sqlite-test-expectations.patch"
     },
     {
       "id": "snowflake-regexp-replace-groups",
@@ -586,24 +670,6 @@
       "patch": "downstream/patches/doris-starrocks-named-windows.patch"
     },
     {
-      "id": "pivot-lowering",
-      "source": "97a288cd10483a1e61a93cf5a73918436b8d32da",
-      "status": "original",
-      "depends": [
-        "real-engine-ci",
-        "benchbox-rewrites",
-        "platform-dialect-modules"
-      ],
-      "paths": [
-        "sqlglot/benchbox/pivot.py",
-        "tests/test_benchbox_pivot.py"
-      ],
-      "tests": [
-        "tests.test_benchbox_pivot"
-      ],
-      "reason": "lower_pivots writes a PIVOT (one aggregate over literal IN values) or UNPIVOT over a derived table with a known, star-free select list as conditional aggregation or a UNION ALL, expand_order_by_all writes ORDER BY ALL as one ordinal key per selected column with the query's direction and null placement, and reject_pivot_sql makes the generator raise UnsupportedError for any pivot that is left, so no query is written without its PIVOT (SQLite and DataFusion wrote none and returned the unpivoted rows). Execution tests compare SQLite and DataFusion rows with DuckDB's over PIVOT, UNPIVOT (aliases, INCLUDE NULLS, NULL inputs, groups with no listed value) and ORDER BY ALL from DuckDB and Netezza sources."
-    },
-    {
       "id": "engine-compat-rewrites",
       "source": "427bfc5df7ea81e089fb67abf4cfd94b5964edd5",
       "status": "original",
@@ -663,7 +729,7 @@
         "platform-dialect-modules",
         "netezza-sqlite-idioms",
         "engine-compat-rewrites",
-        "sqlite-exact-integer-division"
+        "sqlite-generator-module"
       ],
       "paths": [
         "sqlglot/benchbox/division.py",
@@ -815,45 +881,6 @@
       "reason": "Upstream #9285 rewrites every parenthesized query operand of a set operation as SELECT * FROM (...) when SET_OP_PARENTHESIZED_OPERANDS is off, which covers this patch's plain SELECT, ORDER BY and LIMIT operands."
     },
     {
-      "id": "sqlite-grouping-sets-modules",
-      "source": "4c4c5666e565712922eb25926a73097325a8b4ab",
-      "status": "original",
-      "depends": [
-        "real-engine-ci",
-        "benchbox-rewrites"
-      ],
-      "paths": [
-        "sqlglot/benchbox/grouping_sets.py",
-        "sqlglot/benchbox/moments.py",
-        "tests/test_benchbox_grouping_sets.py"
-      ],
-      "tests": [
-        "tests.test_benchbox_grouping_sets"
-      ],
-      "reason": "expand_grouping_sets turns a select that groups by ROLLUP, CUBE or GROUPING SETS into a UNION ALL of plain GROUP BY selects (grouped expressions outside the set read NULL, GROUPING() becomes its integer, the empty set drops its GROUP BY so it keeps the one grand-total row; window functions, ORDER BY, LIMIT, OFFSET and DISTINCT run over the union in an outer select; a shape it cannot prove equivalent is left unchanged), and expand_moments writes STDDEV, STDDEV_SAMP, STDDEV_POP, VARIANCE and VAR_POP with COUNT, SUM and SQRT. Execution tests compare SQLite with DuckDB rows over the TPC-DS Q36, Q27 and Q67 shapes, NULL group values, empty input, HAVING, CUBE, GROUPING SETS and variances of groups of zero, one and many rows."
-    },
-    {
-      "id": "sqlite-grouping-sets",
-      "source": "f476781c4885dddf0b419b80bd46ac2e5a641b68",
-      "status": "carried",
-      "upstream_state": "declined",
-      "upstream_reason": "Wires the fork's sqlglot.benchbox.grouping_sets modules into the SQLite generator; upstream would first need those modules.",
-      "depends": [
-        "sqlite-grouping-sets-modules",
-        "sqlite-set-operation-operands",
-        "sqlite-date-integer-semantics"
-      ],
-      "paths": [
-        "sqlglot/generators/sqlite.py"
-      ],
-      "tests": [
-        "tests.test_benchbox_grouping_sets",
-        "tests.dialects.test_sqlite"
-      ],
-      "reason": "The SQLite generator expands ROLLUP, CUBE, GROUPING SETS and GROUPING() into a UNION ALL of GROUP BY selects before writing SQL, and writes STDDEV, STDDEV_SAMP, STDDEV_POP, VARIANCE and VAR_POP (plain aggregates only; DISTINCT, FILTER and OVER warn as unsupported) with COUNT, SUM and SQRT, which needs SQLite's math functions. TPC-DS Q5, Q14, Q17, Q18, Q22, Q27, Q36, Q39, Q67, Q70, Q77, Q80 and Q86 return DuckDB's rows on SQLite.",
-      "patch": "downstream/patches/sqlite-grouping-sets.patch"
-    },
-    {
       "id": "benchbox-ddl-warehouse-layouts",
       "source": "3ecbb82e43a881c7a86cf27793cd5b221cc65ccc",
       "status": "original",
@@ -955,26 +982,6 @@
         "tests.test_round_inputs_engines"
       ],
       "reason": "round_inputs_to_decimal in rewrites.py (an original file, so no patch is needed) casts the input of every ROUND to DECIMAL so PostgreSQL rounds one-argument doubles half away from zero as DuckDB does and accepts a scale on columns of unknown type. Tests run the FlightData ROUND shapes on DuckDB and PostgreSQL, and assert the unrewritten PostgreSQL rows differ (downstream/ENGINE-GAPS.md)."
-    },
-    {
-      "id": "sqlite-date-literals",
-      "source": "2a27b606c5df416962f9e38a3499b99a98166d06",
-      "status": "carried",
-      "upstream_state": "not_offered",
-      "upstream_reason": "SQLite date text normalization that reads mark_date_columns from the fork's benchbox package, so it needs a typed-only reduction before an upstream offer.",
-      "depends": [
-        "sqlite-date-integer-semantics",
-        "sqlite-grouping-sets"
-      ],
-      "paths": [
-        "sqlglot/generators/sqlite.py",
-        "tests/dialects/test_sqlite.py"
-      ],
-      "tests": [
-        "tests.dialects.test_sqlite"
-      ],
-      "reason": "Write a string literal that is cast to DATE or TIMESTAMP (CAST('1999-5-01' AS DATE), DATE '1999-5-1', TimeStrToTime, DateStrToDate), or compared with, IN-listed against or BETWEEN-bounded by a known DATE (a CAST, a DATE literal, a schema or sqlglot.benchbox.rewrites.mark_date_columns), in zero-padded YYYY-MM-DD[ HH:MM:SS] form. SQLite reads only padded date text, so DATE('1999-5-01') was NULL (TPC-DS Q16, Q94 and Q95, base and OBT, filtered on NULL bounds) and '1999-5-1' sorted after '1999-12-01'. A string that is not a valid calendar date is left unchanged. Tests assert the text, the unchanged invalid strings and row counts equal to DuckDB on sqlite3.",
-      "patch": "downstream/patches/sqlite-date-literals.patch"
     },
     {
       "id": "date-literal-padding",
@@ -1122,49 +1129,23 @@
       "reason": "ClickBench Q29 and Q43 written for Databricks, as exact text and as rows on PySpark against DuckDB and a hand computation: a referrer dataset with four distinct hosts compares the grouped key values, and a timestamp dataset with five distinct minutes and four excluded rows compares the grouped minutes and counts, and the same dataset grouped by DATE_TRUNC('day', x) compares the grouped days and counts."
     },
     {
-      "id": "sqlite-empty-group-by",
-      "source": "329cb733961942c521bdd44adc3f7c58fec15837",
-      "status": "carried",
-      "upstream_state": "declined",
-      "upstream": [
-        "https://github.com/tobymao/sqlglot/issues/9270",
-        "https://github.com/tobymao/sqlglot/pull/9286"
-      ],
-      "upstream_reason": "Upstream #9286 now drops GROUP BY () for SQLite global aggregates and keeps HAVING without GROUP BY, which needs SQLite 3.39. The fork keeps its rewrite of a global HAVING into a subquery, which every SQLite version accepts; the patch keeps upstream's group_sql and adjusts its HAVING tests to the rewrite.",
-      "depends": [
-        "empty-group-by-generator",
-        "sqlite-date-literals"
-      ],
-      "paths": [
-        "sqlglot/generators/sqlite.py",
-        "tests/dialects/test_sqlite.py"
-      ],
-      "tests": [
-        "tests.test_benchbox_generators",
-        "tests.test_benchbox_compat_engines"
-      ],
-      "reason": "SQLite has no GROUP BY (), and before 3.39 it rejects HAVING without a GROUP BY: TPC-Havoc 6_v2 and 14_v2 (a global aggregate written GROUP BY () HAVING ...) failed with a syntax error near the closing parenthesis. The SQLite generator turns SUPPORTS_EMPTY_GROUP_BY off, so a global aggregate drops the clause and any other GROUP BY () warns as unsupported, and a global aggregate with HAVING (and no ORDER BY, LIMIT, DISTINCT, window or star projection) is written as SELECT ... FROM (SELECT <projections>, <having> AS _having FROM ...) AS _global WHERE _having, which every SQLite version accepts and which keeps the empty-input row of a global aggregate for the HAVING to filter. Execution tests run the 6_v2 and 14_v2 shapes on sqlite3, assert no HAVING is written without a GROUP BY, and assert sqlite3 rejects the original.",
-      "patch": "downstream/patches/sqlite-empty-group-by.patch"
-    },
-    {
       "id": "sqlite-index-null-ordering",
       "source": "dbf8811e8c48766a88c14665b0642ad060567dcd",
       "status": "carried",
       "upstream_state": "declined",
       "upstream_reason": "The fork keeps it: it suppresses SQLite CREATE INDEX null ordering keyed to the fork's null-ordering-source-semantics emission, which the fork declined, so it has no upstream counterpart.",
       "depends": [
-        "null-ordering-source-semantics"
+        "null-ordering-source-semantics",
+        "sqlite-generator-hook"
       ],
       "paths": [
-        "sqlglot/generator.py",
-        "sqlglot/generators/sqlite.py",
-        "tests/dialects/test_sqlite.py"
+        "sqlglot/generator.py"
       ],
       "tests": [
         "tests.dialects.test_sqlite",
         "tests.test_benchbox_null_ordering_engines"
       ],
-      "reason": "SQLite's indexed-column grammar has no NULLS FIRST/LAST clause, so duckdb, netezza and postgres sources transpiled to SQLite emitted CREATE INDEX statements SQLite rejects (unsupported use of NULLS LAST), which broke the translated write-primitives DDL on SQLite. The base generator gains INDEX_NULL_ORDERING_SUPPORTED (default True, preserving every other target) and drops the clause inside index definitions where a target opts out; SQLite opts out. ORDER BY keeps the placement. Unit plus real-SQLite execution coverage.",
+      "reason": "SQLite's indexed-column grammar has no NULLS FIRST/LAST clause, so duckdb, netezza and postgres sources transpiled to SQLite emitted CREATE INDEX statements SQLite rejects (unsupported use of NULLS LAST), which broke the translated write-primitives DDL on SQLite. The base generator gains INDEX_NULL_ORDERING_SUPPORTED (default True, preserving every other target) and drops the clause inside index definitions where a target opts out; The SQLite opt-out is INDEX_NULL_ORDERING_SUPPORTED = False in sqlglot/benchbox/sqlite_generator.py. ORDER BY keeps the placement. Unit plus real-SQLite execution coverage.",
       "patch": "downstream/patches/sqlite-index-null-ordering.patch"
     },
     {
@@ -1185,44 +1166,6 @@
       "reason": "The TPC-DS one-big-table Q36 and Q2 shapes, written in DuckDB over DOUBLE columns, on PostgreSQL against DuckDB: the engine rejects an output alias inside an ORDER BY expression and ROUND(double precision, integer), and inline_order_by_aliases and round_inputs_to_decimal give DuckDB's rows."
     },
     {
-      "id": "sqlite-pivot-lowering",
-      "source": "97a288cd10483a1e61a93cf5a73918436b8d32da",
-      "status": "carried",
-      "upstream_state": "declined",
-      "upstream_reason": "Wires the fork's sqlglot.benchbox.pivot module into the SQLite generator; upstream would first need that module.",
-      "depends": [
-        "pivot-lowering",
-        "sqlite-grouping-sets",
-        "sqlite-index-null-ordering"
-      ],
-      "paths": [
-        "sqlglot/generators/sqlite.py"
-      ],
-      "tests": [
-        "tests.test_benchbox_pivot",
-        "tests.dialects.test_sqlite"
-      ],
-      "reason": "The SQLite generator lowers PIVOT and UNPIVOT and expands ORDER BY ALL before writing SQL, and raises UnsupportedError for a pivot it cannot lower instead of writing the query without it (Read Primitives pivot_basic and unpivot_basic returned the unpivoted rows and orderby_all_desc lost its ordering).",
-      "patch": "downstream/patches/sqlite-pivot-lowering.patch"
-    },
-    {
-      "id": "extract-parts",
-      "source": "db301fb423972fbc9ee2ad9f1057a9a656d83e75",
-      "status": "original",
-      "depends": [
-        "real-engine-ci",
-        "benchbox-rewrites"
-      ],
-      "paths": [
-        "sqlglot/benchbox/extract_parts.py",
-        "tests/test_benchbox_extract_parts.py"
-      ],
-      "tests": [
-        "tests.test_benchbox_extract_parts"
-      ],
-      "reason": "is_day_of_week and epoch_difference find EXTRACT(DOW FROM x) and EXTRACT(EPOCH FROM (a - b)) so each generator can write them in its own functions; the tests pin every dialect's text (Snowflake and DuckDB accept the EXTRACT and the DAYOFWEEK spelling, which DuckDB executes to the same rows over a week) and execute the output on SQLite and PySpark against DuckDB (the NYC Taxi source) and hand-computed values."
-    },
-    {
       "id": "extract-day-epoch-generators",
       "source": "db301fb423972fbc9ee2ad9f1057a9a656d83e75",
       "status": "carried",
@@ -1233,19 +1176,18 @@
         "singlestore-json-integer-index",
         "snowflake-regexp-replace-groups",
         "empty-group-by-generator",
-        "sqlite-pivot-lowering"
+        "sqlite-generator-hook"
       ],
       "paths": [
         "sqlglot/generators/bigquery.py",
         "sqlglot/generators/singlestore.py",
         "sqlglot/generators/snowflake.py",
-        "sqlglot/generators/spark.py",
-        "sqlglot/generators/sqlite.py"
+        "sqlglot/generators/spark.py"
       ],
       "tests": [
         "tests.test_benchbox_extract_parts"
       ],
-      "reason": "EXTRACT(DOW FROM x) is (EXTRACT(DAYOFWEEK FROM x) - 1) on BigQuery, (DAYOFWEEK(x) - 1) on Spark, Databricks and SingleStore and CAST(STRFTIME('%w', x) AS INTEGER) on SQLite; EXTRACT(EPOCH FROM (a - b)) is a difference of UNIX_SECONDS(TIMESTAMP(.)) on BigQuery, of UNIX_TIMESTAMP(.) on Spark and Databricks, of CAST(STRFTIME('%s', .) AS INTEGER) on SQLite, (DATEDIFF(second, b, a)) on Snowflake and TIMESTAMPDIFF(SECOND, b, a) on SingleStore, where the MySQL form UNIX_TIMESTAMP((a - b)) subtracted two datetimes as numbers. These engines had left the field in the output (BigQuery, Spark, Databricks, SQLite) or computed a wrong number (SingleStore, Snowflake's DATE_PART of a difference). Output matches the regexes BenchBox's NYC Taxi benchmark applied, except on SingleStore where the epoch difference is now correct. Upstream #9365 reads DuckDB's EXTRACT(DOW FROM x) as exp.DayOfWeek with zero_based set, which the SQLite generator would write as DAY_OF_WEEK(x) (a function SQLite lacks) without the DAYOFWEEK_ZERO_BASED flag and the _native_dayofweek_sql hook this patch adds; both are unused on bases before #9365. Snowflake then writes DAYOFWEEK(x) and DuckDB DAYOFWEEK(x) for the same Sunday = 0 count, which the tests accept.",
+      "reason": "EXTRACT(DOW FROM x) is (EXTRACT(DAYOFWEEK FROM x) - 1) on BigQuery, (DAYOFWEEK(x) - 1) on Spark, Databricks and SingleStore and CAST(STRFTIME('%w', x) AS INTEGER) on SQLite; EXTRACT(EPOCH FROM (a - b)) is a difference of UNIX_SECONDS(TIMESTAMP(.)) on BigQuery, of UNIX_TIMESTAMP(.) on Spark and Databricks, of CAST(STRFTIME('%s', .) AS INTEGER) on SQLite, (DATEDIFF(second, b, a)) on Snowflake and TIMESTAMPDIFF(SECOND, b, a) on SingleStore, where the MySQL form UNIX_TIMESTAMP((a - b)) subtracted two datetimes as numbers. These engines had left the field in the output (BigQuery, Spark, Databricks, SQLite) or computed a wrong number (SingleStore, Snowflake's DATE_PART of a difference). Output matches the regexes BenchBox's NYC Taxi benchmark applied, except on SingleStore where the epoch difference is now correct. Upstream #9365 reads DuckDB's EXTRACT(DOW FROM x) as exp.DayOfWeek with zero_based set, which the SQLite generator would write as DAY_OF_WEEK(x) (a function SQLite lacks) without the DAYOFWEEK_ZERO_BASED flag and the _native_dayofweek_sql hook this patch adds; both are unused on bases before #9365. Snowflake then writes DAYOFWEEK(x) and DuckDB DAYOFWEEK(x) for the same Sunday = 0 count, which the tests accept. The SQLite lowering is in sqlglot/benchbox/sqlite_generator.py; this patch keeps the four other generators.",
       "patch": "downstream/patches/extract-day-epoch-generators.patch"
     },
     {

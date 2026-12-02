@@ -192,7 +192,7 @@ table of rows that sit exactly on the bounds (the rows must come back, not just 
 | Engine (version executed) | `CAST('1999-5-01' AS DATE)` | `CAST('2000-3-01' AS DATE) + 60 days` | Bound rows `[2, 3]` | Result |
 |---|---|---|---|---|
 | QuestDB (`questdb/questdb:10.0.1`; `version()` answers `PostgreSQL 12.3 ... QuestDB`) | `NULL` before the fix, `1999-05-01` after | `NULL` before, `2000-04-30` after | `[]` before, `[2, 3]` after; a bare `'1999-2-01'` beside a date was `Invalid date` | failed; the generator pads the literal |
-| SQLite 3.45.1 (CI), 3.53.1 (local) | `1999-05-01` | `2000-04-30` | `[2, 3]` | fixed earlier by `sqlite-date-literals` |
+| SQLite 3.45.1 (CI), 3.53.1 (local) | `1999-05-01` | `2000-04-30` | `[2, 3]` | fixed earlier by the SQLite date-literal canonicalization (formerly `sqlite-date-literals`, now `sqlglot/benchbox/sqlite_generator.py`) |
 | DuckDB v1.5.6 | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded text |
 | DataFusion 54.1.0 | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded dates; `CAST('1999-5-1 3:04:05' AS TIMESTAMP)` is an error, so the generator pads timestamp casts only |
 | chDB 26.9.2.1 (ClickHouse core) | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded text, timestamps included |
@@ -350,7 +350,7 @@ ClickHouse.
   0.5 above SQLite's own midnight value, and a timestamp input keeps no time of day. The benchmark queries
   (TPC-DI AQ7, AQ8, AQ10) use `JULIANDAY` only in differences of `DATE` columns, where the result is the same
   integer as SQLite's.
-- **SQLite exact division is generator behavior.** `sqlite-exact-integer-division` changes every SQLite output,
+- **SQLite exact division is generator behavior.** The SQLite generator module (`sqlglot/benchbox/sqlite_generator.py`, formerly the carried patch `sqlite-exact-integer-division`) changes every SQLite output,
   including SQLite to SQLite, so `a / b` over integers is a real quotient, not SQLite's truncation. The owner
   accepted this for benchmark correctness over an opt-in rewrite like `safe_division`; integer-literal-only
   quotients keep their truncating meaning.
@@ -358,7 +358,7 @@ ClickHouse.
   upstream v30.34.0, `x +/- INTERVAL` follows upstream's SQLite date modifiers (tobymao/sqlglot#9316 to #9318), and
   a MONTH, QUARTER or YEAR offset clamps at month end with SQLite's `'floor'` modifier. SQLite before 3.46 returns
   NULL for that modifier, without an error. When the dialect carries an older version (`sqlite, version=3.45`) the
-  carried patch `sqlite-date-interval-arithmetic` narrows the gap: a base that is a `DATE` literal (`DATE
+  SQLite generator module (formerly the carried patch `sqlite-date-interval-arithmetic`) narrows the gap: a base that is a `DATE` literal (`DATE
   '1994-01-01'`, `CAST('1994-01-01' AS DATE)`) whose day of month is 28 or less cannot overflow, so the offset is
   written without `'floor'` and is correct on every SQLite. Any other base (a column, `CURRENT_DATE`, a day above 28
   such as a month end or a leap day, an unparseable literal) raises `Unsupported` naming SQLite 3.46. BenchBox passes

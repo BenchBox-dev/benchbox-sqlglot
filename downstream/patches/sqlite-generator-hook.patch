@@ -1,0 +1,11 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index 7195c28ba..6128cadeb 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -713,3 +713,6 @@ class SQLiteGenerator(generator.Generator):
+             return "RANGE CURRENT ROW"
+ 
+         return super().windowspec_sql(expression)
++
++
++from sqlglot.benchbox import sqlite_generator  # noqa: E402,F401
