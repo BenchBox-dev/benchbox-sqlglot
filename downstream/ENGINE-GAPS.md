@@ -377,8 +377,9 @@ ClickHouse.
   a warning, so the query runs. A CAST to TIMESTAMP, or `qualify` plus `annotate_types` with a schema, writes
   `DATETIME()` and returns DuckDB's rows (`test_typed_timestamp_plus_interval_keeps_the_time` in
   `tests/dialects/test_sqlite.py`); `annotate_types` alone does not type an unqualified column. The owner
-  chose on 2026-12-01 to fail loudly rather than guess the type: BenchBox's SQLite translation is to refuse
-  a query that reports this message (BenchBox tracker item
-  `sqlite-translation-refuses-time-dropping-date-arithmetic-20261201`). The message text is pinned by
-  `test_interval_arithmetic_unknown_type_warning_text`, because that guard matches it. No BenchBox query run
-  on SQLite was found to add an interval to a TIMESTAMP column on 2026-12-01.
+  chose on 2026-12-01 to fail loudly rather than guess the type: since BenchBox-dev/BenchBox#4600, BenchBox's
+  SQLite translation refuses a query that reports this message, raising `SqliteTimeDroppingIntervalError`.
+  The message text is pinned by `test_interval_arithmetic_unknown_type_warning_text`, because that guard
+  matches it. BenchBox's Write Primitives `update_date_arithmetic` and `merge_date_arithmetic` add intervals to
+  the DATE column `o_orderdate`; BenchBox passes its DATE columns so they keep `DATE()` and are not refused.
+  Across BenchBox's SQLite benchmark corpus (1,742 queries from Netezza and DuckDB SQL), no query was refused.
