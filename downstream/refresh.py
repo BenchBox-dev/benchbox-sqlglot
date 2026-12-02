@@ -207,6 +207,9 @@ def replace_base_version(text: str, old: str, new: str, markdown: bool) -> str:
     def bump(fragment: str) -> str:
         return version.sub(new, fragment)
 
+    def bump_span(span: re.Match[str]) -> str:
+        return bump(span.group(0))
+
     if not markdown:
         return bump(text)
     lines = []
@@ -218,7 +221,7 @@ def replace_base_version(text: str, old: str, new: str, markdown: bool) -> str:
         elif fenced:
             lines.append(bump(line))
         else:
-            lines.append(re.sub(r"`[^`\n]*`", lambda span: bump(span.group(0)), line))
+            lines.append(re.sub(r"`[^`\n]*`", bump_span, line))
     return "".join(lines)
 
 
