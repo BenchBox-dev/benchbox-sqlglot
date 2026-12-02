@@ -704,7 +704,14 @@ accumulate. To pause everything, set
 
    Repeat `--retire PATCH_ID` for reviewed retirements (carried patches only).
    The helper materializes `original` files and applies the normalized carried
-   patches in manifest order, one commit per entry, and stops on conflicts. Resolve
+   patches in manifest order, one commit per entry, and stops on conflicts.
+   Patches apply strictly (`git apply` without `--3way`), as in CI: a patch whose
+   context changed stops rather than merging, because a three-way merge depends on
+   which base blobs the checkout holds and can merge cleanly but wrongly. While
+   resolving a conflict by hand, `--three-way` lets git three-way merge each patch;
+   review every merged hunk, because the result becomes the new normalized patch and
+   must replay strictly (the reconstruction test replays the whole series that way).
+   A patch that is already present on the tag is reported as one to retire. Resolve
    conflicts explicitly, preserve one `fix: retain PATCH_ID` (carried) or
    `feat: retain ID` (original) commit per retained entry, apply the remaining patches in order, and review all adaptations.
    Never substitute an older original patch for the normalized patch. Run the

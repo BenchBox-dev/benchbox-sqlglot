@@ -37,8 +37,11 @@ REPOSITORY = "BenchBox-dev/benchbox-sqlglot"
 SLUG = "benchbox-upstream"
 TAG = "v1.1.0"
 BRANCH = "refresh/upstream-1.1.0"
-CLEAN = "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'changed'\n"
-CONFLICTING = "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
+# The spacer keeps upstream's OTHER edit outside the fork patch's context, so a clean tag
+# still applies strictly.
+MIDDLE = "MIDDLE = 1\nSPACER_1 = 1\nSPACER_2 = 2\nSPACER_3 = 3\n"
+CLEAN = f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n"
+CONFLICTING = f"VALUE = 'rewritten upstream'\n{MIDDLE}OTHER = 'upstream'\n"
 
 
 def run(root, *args):
@@ -186,11 +189,11 @@ class Env:
         run(root, "init", "-q", "-b", "main")
         run(root, "config", "user.name", "Test Fixture")
         run(root, "config", "user.email", "fixture@example.invalid")
-        (root / "runtime.py").write_text("VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n")
+        (root / "runtime.py").write_text(f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'upstream'\n")
         self.commit(["runtime.py"], "Record upstream runtime")
         run(root, "tag", "v1.0.0")
         base = git(root, "rev-parse", "HEAD")
-        (root / "runtime.py").write_text("VALUE = 'downstream'\nMIDDLE = 1\nOTHER = 'upstream'\n")
+        (root / "runtime.py").write_text(f"VALUE = 'downstream'\n{MIDDLE}OTHER = 'upstream'\n")
         patch = subprocess.check_output(["git", "-C", str(root), "diff", "--binary"])
         downstream = root / "downstream"
         downstream.mkdir()
