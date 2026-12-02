@@ -41,9 +41,10 @@
         "Makefile",
         "README.md",
         "setup.py",
-        ".github/workflows/package-test.yml"
+        ".github/workflows/package-test.yml",
+        ".pre-commit-config.yaml"
       ],
-      "reason": "Fork-side edits to upstream-owned build and CI files (distribution packaging, fork README, test workflow scope). They stay on refresh through the merge of upstream ancestry; a conflict in one stops the refresh for manual resolution."
+      "reason": "Fork-side edits to upstream-owned build and CI files (distribution packaging, fork README, test workflow scope, keeping the pinned Theseus installer out of formatting). They stay on refresh through the merge of upstream ancestry; a conflict in one stops the refresh for manual resolution."
     },
     {
       "id": "disabled-upstream-workflows",

@@ -20,6 +20,7 @@ SUITE_EXCLUSIONS = {
     "test_downstream_delivery.py": "Checks the source repository's delivery publisher.",
     "test_downstream_distribution.py": "Checks release tooling in the source repository.",
     "test_downstream_refresh.py": "Checks source Git refresh operations.",
+    "test_review_wiring.py": "Checks the source repository's review workflow pins and policy.",
     "test_integration_loader.py": "Loads the optional private upstream integration repository.",
     "test_sqlglotc.py": "Exercises the source tree's sqlglotc build script with setuptools, absent from the runtime wheel.",
     "sqlglot": "Private integration discovery shim.",
