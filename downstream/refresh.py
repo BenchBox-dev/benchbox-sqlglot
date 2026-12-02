@@ -86,34 +86,49 @@ def check_originals(root: Path, sha: str, entries: list[dict]) -> None:
                 )
 
 
-def try_patch(destination: Path, entry: dict, patch_path: Path) -> RefreshConflict | None:
+def try_patch(
+    destination: Path, entry: dict, patch_path: Path, three_way: bool = False
+) -> RefreshConflict | None:
+    # Strict by default: a three-way merge depends on which base blobs the checkout holds, so a
+    # local replay could succeed where CI fails, and a "clean" merge can still be wrong.
     applied = subprocess.run(
-        ["git", "-C", str(destination), "apply", "--3way", "--index", str(patch_path)],
+        ["git", "-C", str(destination), "apply", *(["--3way"] if three_way else []), "--index"]
+        + [str(patch_path)],
         capture_output=True,
         text=True,
         check=False,
     )
+    already_present = RefreshConflict(
+        entry["id"],
+        [],
+        "The patch changes nothing on this upstream tag, so upstream may already contain it; "
+        "retire it with a reviewed reason instead of carrying an empty patch.",
+    )
     if applied.returncode:
+        reverse = ["git", "-C", str(destination), "apply", "--check", "--reverse", str(patch_path)]
+        if subprocess.run(reverse, capture_output=True, check=False).returncode == 0:
+            return already_present
         conflicted = git(destination, "diff", "--name-only", "--diff-filter=U").splitlines()
+        if not conflicted:
+            conflicted = sorted(
+                set(re.findall(r"^error: (.+): patch does not apply$", applied.stderr, re.M))
+            )
         return RefreshConflict(entry["id"], conflicted, applied.stderr.strip()[-1000:])
     if command(destination, "diff", "--cached", "--quiet", check=False).returncode == 0:
-        return RefreshConflict(
-            entry["id"],
-            [],
-            "The patch changes nothing on this upstream tag, so upstream may already contain it; "
-            "retire it with a reviewed reason instead of carrying an empty patch.",
-        )
+        return already_present
     return None
 
 
-def apply_entry(root: Path, destination: Path, entry: dict, head: str) -> None:
+def apply_entry(
+    root: Path, destination: Path, entry: dict, head: str, three_way: bool = False
+) -> None:
     if entry["status"] == "original":
         command(destination, "checkout", head, "--", *entry["paths"])
     else:
         patch_path = root / entry["patch"]
         if not patch_path.is_file():
             raise ValueError(f"Missing normalized patch: {patch_path}")
-        failure = try_patch(destination, entry, patch_path)
+        failure = try_patch(destination, entry, patch_path, three_way)
         if failure:
             raise failure
     command(destination, "commit", "--allow-empty", "-m", subject(entry))
@@ -136,7 +151,9 @@ def add_worktree(root: Path, destination: Path, branch: str, start: str) -> None
         )
 
 
-def candidate(root: Path, tag: str, destination: Path, branch: str, retired: set[str]) -> None:
+def candidate(
+    root: Path, tag: str, destination: Path, branch: str, retired: set[str], three_way: bool = False
+) -> None:
     clean(root)
     data = manifest(root)
     sha = validate_tag(root, data, tag)
@@ -145,7 +162,7 @@ def candidate(root: Path, tag: str, destination: Path, branch: str, retired: set
     check_originals(root, sha, entries)
     add_worktree(root, destination, branch, sha)
     for entry in entries:
-        apply_entry(root, destination, entry, head)
+        apply_entry(root, destination, entry, head, three_way)
     print(
         f"Candidate source ready at {destination}; resolve any conflicts explicitly and run source checks"
     )
@@ -422,6 +439,12 @@ def main() -> None:
         sub.add_argument("--retire", action="append", default=[])
         if action == "integrate":
             sub.add_argument("--candidate", required=True)
+        else:
+            sub.add_argument(
+                "--three-way",
+                action="store_true",
+                help="let a person resolving a conflict three-way merge the carried patches",
+            )
     args = parser.parse_args()
     if args.action == "latest":
         return latest(ROOT)
@@ -432,7 +455,14 @@ def main() -> None:
         sys.exit(0 if report["status"] == "refreshed" else FOLLOW_UP_EXIT)
     try:
         if args.action == "candidate":
-            candidate(ROOT, args.tag, args.path.resolve(), args.branch, set(args.retire))
+            candidate(
+                ROOT,
+                args.tag,
+                args.path.resolve(),
+                args.branch,
+                set(args.retire),
+                args.three_way,
+            )
         else:
             retirements = dict(value.split("=", 1) for value in args.retire)
             integrate(ROOT, args.tag, args.candidate, args.path.resolve(), args.branch, retirements)

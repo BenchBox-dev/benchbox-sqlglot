@@ -9,8 +9,11 @@ from downstream import refresh
 from downstream.build import git
 from downstream.refresh import auto, blank_only_hunks, candidate, integrate
 
-BASE_RUNTIME = "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
-DOWNSTREAM_RUNTIME = "VALUE = 'downstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
+# Upstream edits OTHER while the fork edits VALUE; the spacer keeps OTHER outside the
+# patch's three lines of context, so the patch still applies strictly.
+MIDDLE = "MIDDLE = 1\nSPACER_1 = 1\nSPACER_2 = 2\nSPACER_3 = 3\n"
+BASE_RUNTIME = f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'upstream'\n"
+DOWNSTREAM_RUNTIME = f"VALUE = 'downstream'\n{MIDDLE}OTHER = 'upstream'\n"
 LONG_RUNTIME = "".join(f"LINE_{i} = {i}\n" for i in range(14))
 
 
@@ -286,7 +289,7 @@ class TestDownstreamRefresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             root = self.automatic_fixture(
-                directory, "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'changed'\n"
+                directory, f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n"
             )
             report = auto(root, "v1.1.0", directory / "work")
             self.assertEqual(report["status"], "refreshed")
@@ -295,7 +298,7 @@ class TestDownstreamRefresh(unittest.TestCase):
             integration = Path(report["worktree"])
             self.assertEqual(
                 (integration / "runtime.py").read_text(),
-                "VALUE = 'downstream'\nMIDDLE = 1\nOTHER = 'changed'\n",
+                f"VALUE = 'downstream'\n{MIDDLE}OTHER = 'changed'\n",
             )
             self.assertEqual(
                 (integration / "downstream/README.md").read_text(),
@@ -309,7 +312,7 @@ class TestDownstreamRefresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             root = self.automatic_fixture(
-                directory, "VALUE = 'rewritten upstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
+                directory, f"VALUE = 'rewritten upstream'\n{MIDDLE}OTHER = 'upstream'\n"
             )
             report = auto(root, "v1.1.0", directory / "work")
             self.assertEqual(report["status"], "conflict")
@@ -323,7 +326,7 @@ class TestDownstreamRefresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             root = self.automatic_fixture(
-                directory, "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'changed'\n"
+                directory, f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n"
             )
             report = auto(root, "v1.0.0", directory / "work")
             self.assertEqual(report["status"], "failed")
@@ -333,7 +336,7 @@ class TestDownstreamRefresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             root = self.automatic_fixture(
-                directory, "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'changed'\n"
+                directory, f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n"
             )
             self.command(root, "branch", "refresh/upstream-1.1.0", "main")
             self.command(root, "branch", "refresh/candidate-1.1.0", "main")
@@ -355,7 +358,7 @@ class TestDownstreamRefresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             root = self.automatic_fixture(
-                directory, "VALUE = 'downstream'\nMIDDLE = 1\nOTHER = 'upstream'\n"
+                directory, f"VALUE = 'downstream'\n{MIDDLE}OTHER = 'upstream'\n"
             )
             report = auto(root, "v1.1.0", directory / "work")
             self.assertEqual((report["status"], report["entry"]), ("conflict", "runtime"))
@@ -367,7 +370,7 @@ class TestDownstreamRefresh(unittest.TestCase):
             directory = Path(temporary)
             root = self.automatic_fixture(
                 directory,
-                "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'changed'\n",
+                f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n",
                 {".github/workflows/new.yml": "name: new\n"},
             )
             report = auto(root, "v1.1.0", directory / "work")
@@ -381,7 +384,7 @@ class TestDownstreamRefresh(unittest.TestCase):
             directory = Path(temporary)
             root = self.automatic_fixture(
                 directory,
-                "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'changed'\n",
+                f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n",
                 {"downstream/README.md": "Upstream wrote this file too.\n"},
             )
             report = auto(root, "v1.1.0", directory / "work")
@@ -394,11 +397,36 @@ class TestDownstreamRefresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             root = self.automatic_fixture(
-                directory, "VALUE = 'rewritten'\nMIDDLE = 1\nOTHER = 'upstream'\n"
+                directory, f"VALUE = 'rewritten'\n{MIDDLE}OTHER = 'upstream'\n"
             )
             report = auto(root, "v1.1.0", directory / "work")
             self.assertEqual(report["status"], "conflict")
             self.assertIn("runtime.py", report["detail"])
+
+    def test_a_patch_that_applies_only_through_a_three_way_merge_fails_unless_opted_in(self):
+        # The checkout holds the patch's base blob, so --3way could merge it; CI might not.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.command(root, "init", "-q", "-b", "main")
+            self.command(root, "config", "user.name", "Test Fixture")
+            self.command(root, "config", "user.email", "fixture@example.invalid")
+            source = root / "runtime.py"
+            source.write_text("A = 1\nX = 0\nB = 2\nY = 0\nC = 3\n")
+            self.commit(root, ["runtime.py"], "Record upstream runtime")
+            source.write_text("A = 1\nX = 0\nB = 'fork'\nY = 0\nC = 3\n")
+            patch = root.parent / f"{root.name}.patch"
+            patch.write_bytes(subprocess.check_output(["git", "-C", str(root), "diff", "--binary"]))
+            self.command(root, "checkout", "-q", "--", "runtime.py")
+            source.write_text("A = 'upstream'\nX = 0\nB = 2\nY = 0\nC = 3\n")
+            self.commit(root, ["runtime.py"], "Upstream changes the patch's context")
+            entry = {"id": "runtime"}
+            conflict = refresh.try_patch(root, entry, patch)
+            self.assertIsNotNone(conflict)
+            self.assertEqual(source.read_text(), "A = 'upstream'\nX = 0\nB = 2\nY = 0\nC = 3\n")
+            self.assertIsNone(refresh.try_patch(root, entry, patch, three_way=True))
+            self.assertEqual(
+                source.read_text(), "A = 'upstream'\nX = 0\nB = 'fork'\nY = 0\nC = 3\n"
+            )
 
     def test_normalized_series_reconstructs_current_source(self):
         root = Path(__file__).resolve().parents[1]
@@ -459,7 +487,7 @@ class TestDownstreamRefresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             root = self.automatic_fixture(
-                directory, "VALUE = 'upstream'\nMIDDLE = 1\nOTHER = 'changed'\n"
+                directory, f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n"
             )
             branch = "refresh/candidate-1.1.0"
             existing = directory / "existing"
