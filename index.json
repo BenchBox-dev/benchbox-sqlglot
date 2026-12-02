@@ -22,6 +22,15 @@
       "status": "done",
       "title": "A refresh that stops on conflict leaves the controller run green"
     },
+    "controller-delivery-accept-review-gate-20261201": {
+      "claim": null,
+      "needs": [
+        "fork-theseus-review-wiring-20261201"
+      ],
+      "priority": "high",
+      "status": "open",
+      "title": "Teach the controller and delivery about the review-gate status so refreshes and deliveries still work under the review ruleset"
+    },
     "controller-issues-have-no-owner-or-notification-20261117": {
       "claim": null,
       "needs": [],
