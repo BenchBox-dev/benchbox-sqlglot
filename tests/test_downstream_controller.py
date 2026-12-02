@@ -1334,6 +1334,33 @@ class TestReviewGate(unittest.TestCase):
                 self.assertNotEqual(plan["outcome"], "merge")
                 self.assertNotIn("merge_pr", ops(plan))
 
+    def test_blocked_waits_when_another_rule_could_be_what_blocks(self):
+        # "blocked" does not name its rule, so a review or deployment rule on main means the
+        # waived review gate may not be the only blocker.
+        no_reviews = {"required_approving_review_count": 0, "require_code_owner_review": False}
+        for rule, outcome in (
+            ({"type": "pull_request", "parameters": no_reviews}, "merge"),
+            ({"type": "deletion"}, "merge"),
+            (
+                {"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
+                "waiting",
+            ),
+            (
+                {
+                    "type": "pull_request",
+                    "parameters": {**no_reviews, "required_review_thread_resolution": True},
+                },
+                "waiting",
+            ),
+            ({"type": "required_deployments", "parameters": {}}, "waiting"),
+            ({"type": "merge_queue", "parameters": {}}, "waiting"),
+        ):
+            with self.subTest(rule=rule):
+                env, head = self.gated()
+                env.api.rules.append(rule)
+                env.api.pulls[1]["mergeable_state"] = "blocked"
+                self.assertEqual(env.plan()["outcome"], outcome)
+
     def test_merge_publication_applies_the_same_waiver(self):
         env, head = self.gated()
         plan = env.plan(event=refresh_event(head=head))

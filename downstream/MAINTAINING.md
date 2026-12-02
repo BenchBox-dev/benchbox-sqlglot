@@ -633,8 +633,10 @@ Pending or not yet reported checks wait for the next pass.
 only for a pull request authored by its own bot login (`<slug>[bot]`; the controller App
 is the ruleset's bypass actor), and every other required check stays required. For such
 a pull request a `blocked` merge state is accepted as ready only when every other
-required check succeeded and GitHub reports it mergeable; any other non-clean state
-waits. A merge GitHub refuses is reported by the normal failure path. Pull requests by
+required check succeeded, GitHub reports it mergeable, and main's live rules hold
+nothing else that could block (no required reviews, thread resolution, deployments,
+merge queue or other rule); any other non-clean state waits. A merge GitHub refuses
+is reported by the normal failure path. Pull requests by
 anyone else need the newest `review-gate` status from `benchbox-review[bot]`, read from
 the per-commit status list, to be a success.
 

@@ -499,13 +499,49 @@ def merge_gate(
         if pull.get("mergeable_state") not in UNSETTLED:
             break
         if waive and mergeable is True and pull.get("mergeable_state") == "blocked":
-            # GitHub may report a bypass actor's pull request as blocked while the
-            # waived status is missing; with every other required check green, that is ready.
-            return "ready", []
+            # GitHub may report a bypass actor's pull request as blocked while the waived
+            # status is missing. "blocked" does not say which rule blocks, so it is accepted
+            # only when main's live rules contain nothing else that could: every required
+            # check above succeeded, and no review, deployment or other merge rule applies.
+            try:
+                others = other_merge_blockers(api)
+            except DeliveryError as error:
+                return "wait", [str(error)]
+            if not others:
+                return "ready", []
+            return "wait", ["merge state is blocked and main also requires " + ", ".join(others)]
     state = pull.get("mergeable_state")
     if pull.get("mergeable") is not True or state != "clean":
         return "wait", [f"merge state is {state}"]
     return "ready", []
+
+
+NON_BLOCKING_RULES = frozenset({"deletion", "non_fast_forward", "required_status_checks"})
+
+
+def other_merge_blockers(api: Client) -> list[str]:
+    """Rules on main, other than required status checks, that could block a merge."""
+    blockers = []
+    for rule in api.get("rules/branches/main", {"per_page": 100}):
+        kind = rule["type"]
+        if kind in NON_BLOCKING_RULES:
+            continue
+        if kind == "pull_request":
+            parameters = rule.get("parameters") or {}
+            if parameters.get("required_approving_review_count", 0) == 0 and not any(
+                parameters.get(key)
+                for key in (
+                    "require_code_owner_review",
+                    "require_last_push_approval",
+                    "required_review_thread_resolution",
+                )
+            ):
+                continue
+        blockers.append(kind)
+    protection = api.get("branches/main").get("protection") or {}
+    if protection.get("enabled") and set(protection) - {"enabled", "required_status_checks"}:
+        blockers.append("classic branch protection")
+    return sorted(set(blockers))
 
 
 @dataclass
