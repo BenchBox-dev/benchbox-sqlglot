@@ -44,7 +44,7 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
 
   It needs the TypeSafe key (environment or keychain item `TYPESAFE_API_KEY`),
   the local gateway client token and git 2.40 or newer.
-- Conflict-free refresh pull requests opened by the controller App
+- Conflict-free refresh pull requests with an empty drift report, opened by the controller App
   (`benchbox-sqlglot-upstream`) are not reviewed: the review ruleset lets that
   App bypass it, and the callers skip its pull requests. A hand refresh is
   reviewed like any other change; the guidance limits it to the fork's own
@@ -261,6 +261,10 @@ Every downstream change is a `downstream/patches.json` entry:
   before later entries are replayed, so carried patches may `depends` on it.
   `original` never covers a file that exists upstream. If an upstream tag adds
   one of an original entry's paths, `candidate` stops for manual reconciliation.
+  An original entry that took over carried patches keeps what each one recorded
+  with upstream in `upstream_offers`: one item per former entry with its
+  `behavior` (the former id), `upstream_state`, `upstream` links, `upstream_reason`
+  and `reason`. `sqlite-generator-module` does this for nine SQLite patches.
 - `upstreamed` and `excluded` are dispositions only and own no paths.
 
 A path is owned either by `carried` entries or by `original` entries, never both.
@@ -338,7 +342,7 @@ runs them on chDB, DuckDB, StarRocks and Doris.
 alias inlining, column qualification, one-row sources for FROM-less selects, literal-subquery naming, grouped
 scalar subqueries, ordered list aggregates). Behavior that belongs to one dialect's output is generator behavior and
 a carried patch: `empty-group-by-generator` (a `SUPPORTS_EMPTY_GROUP_BY` flag in the base generator, off for
-Snowflake and Spark; `sqlite-empty-group-by` turns it off for SQLite). The DataFusion generator is a new file, so it needs no patch. `tests/test_benchbox_compat_engines.py` proves each piece on the engines in ENGINE-GAPS.md.
+Snowflake and Spark; SQLite leaves it on, because upstream's SQLite `group_sql` drops the `GROUP BY ()` of a global aggregate and the SQLite generator module rewrites a global `HAVING` into a subquery). The DataFusion generator is a new file, so it needs no patch. `tests/test_benchbox_compat_engines.py` proves each piece on the engines in ENGINE-GAPS.md.
 BigQuery rejects a non-default `NULLS FIRST`/`LAST` in the window `ORDER BY` of `FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE`
 unless the frame is an explicit `ROWS` frame; the BigQuery generator drops the clause when the key is also a `PARTITION BY`
 key and otherwise sorts on `key IS NULL` first. Upstream does this itself from v30.35.0 (tobymao/sqlglot#9323); before
@@ -364,6 +368,92 @@ arrive as arguments, no table or query of a benchmark exists in the fork, and th
 files are the `original` entry `benchbox-subqueries`. `decorrelate_subqueries` reuses `decorrelate` and `unnest`
 from `sqlglot.optimizer.unnest_subqueries` and replaces only that module's driver loop, so a refresh that changes
 their signatures fails at import; keep the loop in step with `unnest_subqueries`.
+
+## The SQLite generator and its drift report
+
+The fork's SQLite output policy (typed-DATE extraction, interval arithmetic, temporal lowering,
+exact integer division, DATE integer semantics, grouping sets and moments, date literals, empty
+GROUP BY and global HAVING, pivot lowering) is a subclass of upstream's `SQLiteGenerator` in
+`sqlglot/generators/sqlite_benchbox.py`, an `original` file in the entry `sqlite-generator-module`
+together with its tests. It lives in `sqlglot/generators/` because `sqlglotc` compiles every
+file there, and a native (compiled) upstream class cannot be subclassed by an interpreted one:
+in `sqlglot/benchbox/` the compiled build fails at import with `interpreted classes cannot
+inherit from compiled`. Write it as mypyc requires of a subclass of a native class (a name a
+lambda in the class body needs sits at module level, not as a class attribute). The only fork text in upstream's `sqlglot/generators/sqlite.py` is one
+line after its last line, the carried patch `sqlite-generator-hook`:
+
+```python
+from sqlglot.generators import sqlite_benchbox  # noqa: E402,F401
+```
+
+How it takes effect. Upstream's module defines `SQLiteGenerator` and, on its last line, imports
+`sqlglot.generators.sqlite_benchbox`. That module imports upstream's module (complete by then, or
+about to finish when it was imported first), defines `class SQLiteGenerator(UpstreamSQLiteGenerator)`
+and ends with `setattr(upstream, "SQLiteGenerator", SQLiteGenerator)`: a module-global assignment
+into `sqlglot.generators.sqlite`, compiled or not. `sqlglot.dialects.sqlite` runs
+`from sqlglot.generators.sqlite import SQLiteGenerator` only after that module finished importing,
+so `SQLite.Generator` is the fork's subclass, and so is the class `sqlglot/benchbox/division.py`
+imports. `tests/test_sqlite_generator.py` asserts this, and that `transpile(..., write="sqlite")`
+uses the overrides; it runs in the compiled build too (`make unitc`), where a rebinding that did
+not take effect would fail it. `sqlite_benchbox` is a generator module, not a dialect: nothing
+registers it, and the same test checks it is absent from `Dialect.classes` and `Dialects`.
+Either module may be imported first. No upstream hunk lands near the line, so the refresh never
+conflicts there. `git diff <upstream tag> -- sqlglot/generators/sqlite.py` shows only that line
+(and the blank lines `ruff format` puts before it). Change SQLite output in the module, never in
+upstream's file. The module copies one upstream body, `_date_modifiers`, and marks it
+`Mirrors upstream`; keep copies that small and marked.
+
+Git cannot see an upstream change to a method the module overrides, wraps or copies: the module
+silently keeps its own version. Two gates stand in for the conflict.
+
+- **Identity gate.** `tests/test_sqlite_identity.py` generates SQLite for every statement of
+  `tests/fixtures/sqlite_identity.jsonl` (SQL from sqlglot's identity and optimizer fixtures and
+  the fork's SQLite tests, read as default, PostgreSQL, DuckDB, Netezza, SQLite, MySQL, Snowflake
+  and BigQuery, limited to cases where the fork's output differs from upstream's or warns) and
+  compares the SQL and the unsupported messages with the recording. The first recording came from
+  the generator as it was patched into upstream's `sqlite.py`, before the logic moved, so it proves
+  the move changed nothing. A difference fails CI. After an intended change, rerecord with
+  `python -m tests.test_sqlite_identity --record` and review the fixture diff line by line: every
+  changed line is a change in what BenchBox's SQLite output says. The SQLite-against-DuckDB row
+  tests (the `requires_engine` tests in `tests/test_sqlite_generator.py`, with the
+  other SQLite-against-DuckDB suites in `benchbox-engines.yml`) are the second gate.
+- **Drift report.** `downstream/drift.py` reads the module's own AST: the members it defines
+  (methods and class attributes), the `TRANSFORMS` entries it removes, replaces or wraps (every
+  `exp.X` in its `TRANSFORMS` and in `Upstream.TRANSFORMS[exp.X]`), the upstream members it calls
+  through `self` or `super()`, and the names it imports from upstream's module. It lists each hunk
+  of `git diff -U0 <old> <new>` of the upstream file that lands in one of those names (on either
+  side of the hunk, so a moved or newly added upstream method of the same name counts), and each
+  imported name the new tag no longer defines. A class is an extension only when it takes the
+  upstream class's own name; a mixin under another name is not. Print the report for any pair of
+  tags with `python -m downstream.refresh drift --from <old tag> --to <new tag>`.
+  Replaying v30.35.0 to v30.36.0 lists 11 hunks: nine in members and `TRANSFORMS` entries the module
+  replaces, wraps or calls, two in imported names. The prototype's count of 8 came from a
+  heuristic that did not record which hunks it counted; `tests/test_downstream_drift.py` pins
+  the 11 as listed.
+
+**Refresh.** The controller (`auto`) and the hand path both compute the report. A refresh whose
+report is empty goes on as before and its pull request body carries `## Drift report` with the
+sentence that nothing was found. A non-empty report makes the refresh not conflict-free: the
+controller opens no pull request, raises one issue with outcome `drift` listing the names, and
+the tag gets a hand refresh within 5 working days of that issue, like a conflicting tag
+(`GUIDANCE` in `downstream/controller.py`). If a pull request for the tag is already open, the
+controller recomputes the refresh, finds it is no longer the deterministic one and refuses it, so
+nothing merges through the review-gate bypass. The hand refresh pull request goes through the
+review gate and its body carries the report under `## Drift report`: `refresh integrate` prints
+it after it commits, and `refresh drift` prints it again.
+
+**Reviewer's job.** For each hunk in the report, read the upstream change against the module's
+version of the same name and decide one of three things, and record it under the heading:
+upstream now does what the override does, so delete or narrow the override (retire the behavior,
+and note it in `upstream_offers`); upstream changed something the override must follow, so
+update the module; or the change does not affect the fork's output, with the reason. Then run
+`tests.test_sqlite_identity`, `tests.test_sqlite_generator`, `tests.dialects.test_sqlite` and the
+engine tests. Rerecord the identity fixture only for an output change you intend, and say so in the
+pull request. A hunk that removes an imported name stops the module at import, so fix that first.
+What the report also follows: a hunk in the upstream `TRANSFORMS` entry of a kind the module overrides by a `<kind>_sql` method (upstream's entry would win over the method), and in the top-level helpers the replaced entries name (`_comparison_sql` for the comparison kinds). What the report cannot see: a change to the base `Generator` in `sqlglot/generator.py` that the
+module reaches through `generator.Generator.<name>` or `super()`, and the carried test patch
+`sqlite-test-expectations` and the non-SQLite generator patches, which still conflict in the
+ordinary way.
 
 ## Platform dialects
 
@@ -404,8 +494,8 @@ no schema-free rule can prove a dividend is not an integer. A division the sourc
 operand is already REAL (a decimal literal, a CAST to a real type, `AVG`, arithmetic or a division involving
 one) or both operands are integer by syntax (integer literals, CASTs to an integer type, arithmetic over
 them), which keep the source's truncating division: `2020 / 3` from PostgreSQL stays 673. That is the
-carried patch `sqlite-exact-integer-division` (TPC-DS Q21's `inv_after / inv_before`
-is two integer SUMs); `tests/dialects/test_sqlite.py` executes the Q21 shape on SQLite and DuckDB.
+SQLite generator module's `div_sql` (formerly the carried patch `sqlite-exact-integer-division`; TPC-DS Q21's `inv_after / inv_before`
+is two integer SUMs); `tests/test_sqlite_generator.py` executes the Q21 shape on SQLite and DuckDB.
 
 Every other target whose `/` truncates integers (the dialects with `TYPED_DIVISION`: PostgreSQL and its family, DataFusion,
 Redshift, T-SQL, Fabric, Presto, Trino, Athena, Teradata, Drill and Dremio) needs the same exact quotient for a
@@ -445,7 +535,7 @@ grouped nor aggregated, an empty set with no aggregate (it would return every ro
 `SQRT(MAX(0.0, ...))`; groups with fewer than two rows divide by zero, which SQLite answers with NULL, as
 `STDDEV_SAMP` does. DISTINCT, FILTER and OVER forms warn as unsupported, and `SQRT` needs SQLite built with
 `SQLITE_ENABLE_MATH_FUNCTIONS` (the shell enables it by default from 3.35; `SELECT SQRT(4)` tells a build). The generator hook is
-the carried patch `sqlite-grouping-sets`; the modules and `tests/test_benchbox_grouping_sets.py`, which
+the SQLite generator module's `preprocess` (formerly the carried patch `sqlite-grouping-sets`); the modules and `tests/test_benchbox_grouping_sets.py`, which
 executes the Q27, Q36 and Q67 shapes and the variances on SQLite against DuckDB, are the `original` entry
 `sqlite-grouping-sets-modules`.
 
@@ -459,7 +549,7 @@ derived table whose select list has no `*` so the grouping columns are known; `e
 per selected column with the same direction and null placement. Any other pivot (a table or CTE source, several
 aggregates, `GROUP BY`, `DISTINCT`, a subquery `IN` list, multi-column `UNPIVOT`) raises `UnsupportedError` from the
 generator at every `unsupported_level`, so BenchBox records a failed query instead of a wrong result. The SQLite hook
-is the carried patch `sqlite-pivot-lowering`; the module, the DataFusion generator hook and
+is the SQLite generator module's `preprocess` (formerly the carried patch `sqlite-pivot-lowering`); the module, the DataFusion generator hook and
 `tests/test_benchbox_pivot.py`, which executes each shape on SQLite and DataFusion against DuckDB, are the `original`
 entry `pivot-lowering`. PostgreSQL and the other generators that map `Pivot` to `no_pivot_sql` still drop it with a
 warning.
@@ -643,7 +733,7 @@ is reported by the normal failure path. Pull requests by
 anyone else need the newest `review-gate` status from `benchbox-review[bot]`, read from
 the per-commit status list, to be a success.
 
-**Issues.** A conflict, failure or refusal opens or updates one fork issue per
+**Issues.** A conflict, a drift (see the SQLite generator section), a failure or a refusal opens or updates one fork issue per
 tag, keyed by (tag, base `main` SHA, outcome) in a marker and authored by the App.
 A failure while preparing the plan once the tag and base are known (a GitHub or
 git read error) becomes outcome `prepare-failed`: `prepare` still uploads the plan
@@ -666,8 +756,9 @@ the issue is created; updates leave them as they are.
 **Tag-only refresh.** The controller refreshes only onto final upstream tags. A
 carried patch that conflicts with a tag is resolved by hand at tag time, on a
 branch with a different name from the controller's `refresh/upstream-X` (see
-Recovery below). A conflict-free tag reaches BenchBox
-with no one acting. A conflicting tag opens one issue (outcome `conflict`) and
+Recovery below). A conflict-free tag with an empty drift report reaches BenchBox
+with no one acting. A conflicting tag opens one issue (outcome `conflict`; a tag with a
+non-empty drift report, outcome `drift`) and
 gets a hand refresh within 5 working days of that issue, using the steps below. A
 later tag supersedes an unresolved one: refresh by hand onto the newest tag, close
 the older issue, and count the 5 working days from the newest tag's issue. The
@@ -676,7 +767,7 @@ with three lines: `Conflicts:` (the number of carried patches that did not apply
 cleanly), `Patches touched:` (their ids) and `Hands-on minutes:` (the time spent
 by hand, from the issue to the opened pull request).
 
-**Run status.** A pass that first raises a `conflict` or `failed` refresh issue,
+**Run status.** A pass that first raises a `conflict`, `drift` or `failed` refresh issue,
 or changes its key (a new tag or `main` commit, or a `retry` dispatch), still
 writes its plan and then fails `prepare`, so the run is red once and `publish`
 writes the issue. Passes that skip the unchanged input stay green. An event pass
@@ -740,7 +831,8 @@ accumulate. To pause everything, set
    checks. Record conflict count, test runtime and actual maintainer effort.
    Put the conflict count, the patches touched and the hands-on minutes in the
    pull request body under `## Hand refresh effort`, as the Tag-only refresh
-   paragraph above describes.
+   paragraph above describes, and the drift report `integrate` printed under
+   `## Drift report` with your decision for each hunk.
    Submit and merge the reviewed PR before preparing its release candidate.
 
 The local Git fixture exercises two refresh cycles and an upstream replacement

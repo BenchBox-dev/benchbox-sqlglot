@@ -19,7 +19,8 @@ A pull request titled `chore: refresh SQLGlot from upstream v<version>` moves th
 
 - the carried patch files and `downstream/patches.json` (patches retired, rewritten or newly conflicting);
 - conflict resolutions, where a carried patch had to be rewritten to apply to the new tag: the rewritten patch must keep the patch's stated behaviour and its tests;
-- the version files and the runbook.
+- the version files and the runbook;
+- for a refresh the drift report sent to a hand review: the `## Drift report` hunks, the decision recorded for each, and any change to `sqlglot/generators/sqlite_benchbox.py` or `tests/fixtures/sqlite_identity.jsonl`. These are the fork's part even though the hunks are upstream code: compare each hunk with the module's version of the same name.
 
 ## Do not flag
 

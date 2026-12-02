@@ -13,7 +13,7 @@ def mark_exact_division(node: exp.Expr | None) -> None:
 
 
 def make_quotients_exact(expression: exp.Div, to: exp.DType = exp.DType.DOUBLE) -> None:
-    from sqlglot.generators.sqlite import SQLiteGenerator as classify
+    from sqlglot.generators.sqlite_benchbox import SQLiteGenerator as classify
 
     for operand in (expression.this, expression.expression):
         if isinstance(operand, exp.Div):

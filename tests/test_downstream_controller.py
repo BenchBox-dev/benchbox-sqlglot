@@ -42,6 +42,25 @@ BRANCH = "refresh/upstream-1.1.0"
 MIDDLE = "MIDDLE = 1\nSPACER_1 = 1\nSPACER_2 = 2\nSPACER_3 = 3\n"
 CLEAN = f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'changed'\n"
 CONFLICTING = f"VALUE = 'rewritten upstream'\n{MIDDLE}OTHER = 'upstream'\n"
+# An upstream class a fork module replaces under its own name (what drift reports read), and what
+# the next tag does to it: `render` is overridden by the module, `unrelated` is not.
+EXTENSION_PATH = "sqlglot/generators/ext.py"
+EXTENSION = (
+    "class Gen:\n    def render(self):\n        return 'a'\n\n"
+    "    def unrelated(self):\n        return 'a'\n"
+)
+EXTENSION_CHANGES = {
+    "overridden": EXTENSION.replace(
+        "render(self):\n        return 'a'", "render(self):\n        return 'b'"
+    ),
+    "unrelated": EXTENSION.replace(
+        "unrelated(self):\n        return 'a'", "unrelated(self):\n        return 'b'"
+    ),
+}
+FORK_MODULE = (
+    "from sqlglot.generators.ext import Gen as UpstreamGen\n\n\n"
+    "class Gen(UpstreamGen):\n    def render(self):\n        return super().render() + 'x'\n"
+)
 
 
 def run(root, *args):
@@ -166,8 +185,9 @@ class FakeApi(Client):
 
 
 class Env:
-    def __init__(self, test, upstream_runtime=CLEAN):
+    def __init__(self, test, upstream_runtime=CLEAN, extension=None):
         self.test = test
+        self.extension = extension
         self.directory = Path(tempfile.mkdtemp())
         test.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.directory)], check=False))
         self.source = self.directory / "source"
@@ -190,7 +210,12 @@ class Env:
         run(root, "config", "user.name", "Test Fixture")
         run(root, "config", "user.email", "fixture@example.invalid")
         (root / "runtime.py").write_text(f"VALUE = 'upstream'\n{MIDDLE}OTHER = 'upstream'\n")
-        self.commit(["runtime.py"], "Record upstream runtime")
+        recorded = ["runtime.py"]
+        if self.extension:
+            (root / EXTENSION_PATH).parent.mkdir(parents=True)
+            (root / EXTENSION_PATH).write_text(EXTENSION)
+            recorded.append(EXTENSION_PATH)
+        self.commit(recorded, "Record upstream runtime")
         run(root, "tag", "v1.0.0")
         base = git(root, "rev-parse", "HEAD")
         (root / "runtime.py").write_text(f"VALUE = 'downstream'\n{MIDDLE}OTHER = 'upstream'\n")
@@ -215,18 +240,25 @@ class Env:
             ],
         }
         (downstream / "patches.json").write_text(json.dumps(data))
-        self.commit(
-            [
-                "runtime.py",
-                "downstream/runtime.patch",
-                "downstream/README.md",
-                "downstream/patches.json",
-            ],
-            "Record downstream patch",
-        )
+        recorded = [
+            "runtime.py",
+            "downstream/runtime.patch",
+            "downstream/README.md",
+            "downstream/patches.json",
+        ]
+        if self.extension:
+            module = root / "sqlglot/benchbox/ext_generator.py"
+            module.parent.mkdir(parents=True)
+            module.write_text(FORK_MODULE)
+            recorded.append("sqlglot/benchbox/ext_generator.py")
+        self.commit(recorded, "Record downstream patch")
         run(root, "switch", "-qc", "upstream", "v1.0.0")
         (root / "runtime.py").write_text(upstream_runtime)
-        self.commit(["runtime.py"], "Extend upstream runtime")
+        extended = ["runtime.py"]
+        if self.extension:
+            (root / EXTENSION_PATH).write_text(EXTENSION_CHANGES[self.extension])
+            extended.append(EXTENSION_PATH)
+        self.commit(extended, "Extend upstream runtime")
         run(root, "tag", TAG)
         run(root, "switch", "-q", "main")
 
@@ -1043,6 +1075,51 @@ def forbidden_refresher(root, tag, base, *args, **kwargs):
     if base == git(root, "rev-parse", "HEAD"):
         raise AssertionError("an event must never refresh onto current main")
     return refresh_at(root, tag, base, *args, **kwargs)
+
+
+class TestDriftReport(unittest.TestCase):
+    def test_a_refresh_with_drift_is_routed_like_a_conflict(self):
+        env = Env(self, extension="overridden")
+        plan = env.plan()
+        self.assertEqual(plan["outcome"], "drift")
+        self.assertEqual(ops(plan), ["upsert_issue"])
+        self.assertEqual(plan["signals"], [f"The refresh to {TAG} stopped: drift"])
+        self.assertIn("Gen.render", plan["actions"][0]["body"])
+        env.apply(plan)
+        self.assertEqual(env.api.pulls, {})
+        self.assertIsNone(env.remote_sha(BRANCH))
+        skipped = env.plan()
+        self.assertEqual(skipped["outcome"], "skipped")
+        self.assertEqual(skipped["actions"], [])
+
+    def test_a_clean_refresh_says_in_its_body_that_the_drift_report_is_empty(self):
+        for extension in (None, "unrelated"):
+            with self.subTest(extension=extension):
+                env = Env(self, extension=extension)
+                plan = env.plan()
+                self.assertEqual(plan["outcome"], "refreshed")
+                body = plan["actions"][1]["body"]
+                self.assertIn("## Drift report", body)
+                self.assertIn(f"No upstream hunk between v1.0.0 and {TAG}", body)
+
+    def test_a_drift_report_blocks_the_review_bypass_merge_of_an_open_pull_request(self):
+        env = Env(self)
+        env.publish()
+        head = env.remote_sha(BRANCH)
+        env.pass_checks(head)
+        self.assertEqual(ops(env.plan()), ["merge_pr"])
+
+        def drifting(root, tag, base, scratch, bundle=None):
+            result = refresh_at(root, tag, base, scratch, bundle)
+            return controller_module.Result(
+                {**result.report, "status": "drift", "detail": "Gen.render changed"}
+            )
+
+        plan = env.plan(refresher=drifting)
+        self.assertNotIn("merge_pr", ops(plan))
+        self.assertEqual(plan["outcome"], "refused-head-unproven")
+        env.apply(plan)
+        self.assertFalse(env.api.pulls[1]["merged"])
 
 
 class TestEventDrivenMerge(unittest.TestCase):
