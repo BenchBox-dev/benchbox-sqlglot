@@ -295,12 +295,17 @@
       "title": "Spike: measure whether one SQLite hook plus fork-owned modules would cut refresh conflicts"
     },
     "sqlite-untyped-timestamp-interval-drops-time-20261128": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-03T04:19:50Z",
+        "generation": "c370e6e7e61d480a820a1646ad9333c4",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
+      },
       "needs": [
         "fork-theseus-review-wiring-20261201"
       ],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "SQLite: ts + INTERVAL on an untyped TIMESTAMP column is written with DATE() and drops the time, returning wrong rows"
     },
     "stage-drift-resolutions-before-upstream-tags-20261117": {
