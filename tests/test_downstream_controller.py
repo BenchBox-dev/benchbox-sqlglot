@@ -1337,7 +1337,18 @@ class TestReviewGate(unittest.TestCase):
     def test_blocked_waits_when_another_rule_could_be_what_blocks(self):
         # "blocked" does not name its rule, so a review or deployment rule on main means the
         # waived review gate may not be the only blocker.
-        no_reviews = {"required_approving_review_count": 0, "require_code_owner_review": False}
+        # The pull request rule as main-protection sets it on 2026-12-01.
+        no_reviews = {
+            "required_approving_review_count": 0,
+            "dismiss_stale_reviews_on_push": False,
+            "required_reviewers": [],
+            "require_code_owner_review": False,
+            "dismissal_restriction": {"enabled": False, "allowed_actors": []},
+            "require_last_push_approval": False,
+            "required_review_thread_resolution": False,
+            "require_extra_approval_for_unattributed_changes": True,
+            "allowed_merge_methods": ["merge", "squash", "rebase"],
+        }
         for rule, outcome in (
             ({"type": "pull_request", "parameters": no_reviews}, "merge"),
             ({"type": "deletion"}, "merge"),
@@ -1352,6 +1363,24 @@ class TestReviewGate(unittest.TestCase):
                 },
                 "waiting",
             ),
+            (
+                {
+                    "type": "pull_request",
+                    "parameters": {**no_reviews, "required_reviewers": [{"minimum_approvals": 1}]},
+                },
+                "waiting",
+            ),
+            (
+                {"type": "pull_request", "parameters": {**no_reviews, "a_future_parameter": 1}},
+                "waiting",
+            ),
+            (
+                {
+                    "type": "pull_request",
+                    "parameters": {**no_reviews, "allowed_merge_methods": ["squash"]},
+                },
+                "waiting",
+            ),
             ({"type": "required_deployments", "parameters": {}}, "waiting"),
             ({"type": "merge_queue", "parameters": {}}, "waiting"),
         ):
@@ -1360,6 +1389,22 @@ class TestReviewGate(unittest.TestCase):
                 env.api.rules.append(rule)
                 env.api.pulls[1]["mergeable_state"] = "blocked"
                 self.assertEqual(env.plan()["outcome"], outcome)
+
+    def test_blocked_waits_under_classic_branch_protection(self):
+        # The classic branch summary hides review requirements, so it always counts.
+        env, head = self.gated()
+        main = env.api.get("branches/main")
+        env.api.pulls[1]["mergeable_state"] = "blocked"
+        with mock.patch.object(
+            env.api,
+            "get",
+            side_effect=lambda path, params=None, get=env.api.get: (
+                {**main, "protection": {**main["protection"], "enabled": True}}
+                if path == "branches/main"
+                else get(path, params)
+            ),
+        ):
+            self.assertEqual(env.plan()["outcome"], "waiting")
 
     def test_merge_publication_applies_the_same_waiver(self):
         env, head = self.gated()

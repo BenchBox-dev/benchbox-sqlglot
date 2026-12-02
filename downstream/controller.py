@@ -517,6 +517,21 @@ def merge_gate(
 
 
 NON_BLOCKING_RULES = frozenset({"deletion", "non_fast_forward", "required_status_checks"})
+# Pull request rule parameters and the values under which they cannot hold back a merge
+# whose required checks passed. Any other parameter or value counts as a possible blocker.
+# require_extra_approval_for_unattributed_changes is set on main and did not hold back the
+# controller's earlier conflict-free refreshes, which merged in a clean state.
+NON_BLOCKING_PULL_REQUEST = {
+    "required_approving_review_count": lambda value: value == 0,
+    "required_reviewers": lambda value: not value,
+    "require_code_owner_review": lambda value: not value,
+    "require_last_push_approval": lambda value: not value,
+    "required_review_thread_resolution": lambda value: not value,
+    "dismiss_stale_reviews_on_push": lambda value: True,
+    "dismissal_restriction": lambda value: True,
+    "require_extra_approval_for_unattributed_changes": lambda value: True,
+    "allowed_merge_methods": lambda value: "merge" in value,
+}
 
 
 def other_merge_blockers(api: Client) -> list[str]:
@@ -526,20 +541,15 @@ def other_merge_blockers(api: Client) -> list[str]:
         kind = rule["type"]
         if kind in NON_BLOCKING_RULES:
             continue
-        if kind == "pull_request":
-            parameters = rule.get("parameters") or {}
-            if parameters.get("required_approving_review_count", 0) == 0 and not any(
-                parameters.get(key)
-                for key in (
-                    "require_code_owner_review",
-                    "require_last_push_approval",
-                    "required_review_thread_resolution",
-                )
-            ):
-                continue
+        if kind == "pull_request" and all(
+            key in NON_BLOCKING_PULL_REQUEST and NON_BLOCKING_PULL_REQUEST[key](value)
+            for key, value in (rule.get("parameters") or {}).items()
+        ):
+            continue
         blockers.append(kind)
-    protection = api.get("branches/main").get("protection") or {}
-    if protection.get("enabled") and set(protection) - {"enabled", "required_status_checks"}:
+    # The branch summary does not list classic review requirements, so any enabled classic
+    # protection counts as a possible blocker.
+    if (api.get("branches/main").get("protection") or {}).get("enabled"):
         blockers.append("classic branch protection")
     return sorted(set(blockers))
 
