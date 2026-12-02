@@ -691,7 +691,7 @@ accumulate. To pause everything, set
    ```sh
    uv run --no-project -- python -m downstream.refresh integrate \
      --tag v30.36.0 --candidate refresh/candidate-30.36.0 \
-     --path ../sqlglot.refresh-integration --branch refresh/upstream-30.36.0
+     --path ../sqlglot.refresh-integration --branch refresh/hand-30.36.0
    ```
 
    For each retired patch, repeat `--retire 'PATCH_ID=reviewed upstream evidence
