@@ -227,7 +227,7 @@ changes only `version` in `downstream/patches.json` to the next fork version. It
 merge commit gets normal push runs and delivers the same source under the new
 version. The stranded version stays in `main`'s history and is never delivered;
 consumers skip from the previous delivered version to the new one. On 2026-11-25,
-merge commit `e015509a` (#155, 30.36.0.2) was stranded this way and #156 (30.36.0.3,
+merge commit `e015509a` (#155, 30.35.0.2) was stranded this way and #156 (30.35.0.3,
 merge `a27947de`) recovered it.
 
 ## Real-engine tests and gap list
@@ -263,10 +263,13 @@ Every downstream change is a `downstream/patches.json` entry:
   one of an original entry's paths, `candidate` stops for manual reconciliation.
 - `upstreamed` and `excluded` are dispositions only and own no paths.
 
-A path belongs to exactly one entry. The contract test checks this, that
-original paths are absent upstream, and that every file that differs from the
-recorded upstream commit is owned by an entry, is a normalized patch under
-`downstream/patches/`, or is listed in the top-level `infrastructure` array.
+A path is owned either by `carried` entries or by `original` entries, never both.
+Several carried patches may edit the same upstream file; they apply in manifest
+order, each against the result of the ones before it (many carried patches edit
+`sqlglot/generators/sqlite.py`). The contract test checks this, that original paths
+are absent upstream, and that every file that differs from the recorded upstream
+commit is owned by an entry, is a normalized patch under `downstream/patches/`, or
+is listed in the top-level `infrastructure` array.
 
 `infrastructure` entries (`id`, `paths`, optional `removed`, `reason`) cover fork
 maintenance files and fork edits to upstream build and CI files that are not
@@ -338,7 +341,7 @@ a carried patch: `empty-group-by-generator` (a `SUPPORTS_EMPTY_GROUP_BY` flag in
 Snowflake and Spark; `sqlite-empty-group-by` turns it off for SQLite). The DataFusion generator is a new file, so it needs no patch. `tests/test_benchbox_compat_engines.py` proves each piece on the engines in ENGINE-GAPS.md.
 BigQuery rejects a non-default `NULLS FIRST`/`LAST` in the window `ORDER BY` of `FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE`
 unless the frame is an explicit `ROWS` frame; the BigQuery generator drops the clause when the key is also a `PARTITION BY`
-key and otherwise sorts on `key IS NULL` first. Upstream does this itself from v30.36.0 (tobymao/sqlglot#9323); before
+key and otherwise sorts on `key IS NULL` first. Upstream does this itself from v30.35.0 (tobymao/sqlglot#9323); before
 that it was the carried patch `bigquery-window-nulls-ordering`. A query's own `ORDER BY` keeps its clause.
 
 `sqlglot.benchbox.shapes` and `sqlglot.benchbox.dialect_rewrites` hold the query-shape rewrites BenchBox ran in

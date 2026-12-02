@@ -582,7 +582,7 @@
       "tests": [
         "tests.test_benchbox_doris_starrocks_generators"
       ],
-      "reason": "The Doris and StarRocks generators inline a named window (WINDOW w AS (...), OVER w) into each use, because neither engine accepts the WINDOW clause (TPC-Havoc 1_v8). The step is transforms.eliminate_window_clause, the same function upstream's presto, redshift, snowflake and bigquery generators run: first in StarRocks' Select preprocessing, and in a Doris select_sql override that runs after whichever Select preprocessing Doris inherits or defines (upstream gave Doris its own Select entry after v30.36.0, which would override a fork TRANSFORMS entry). Output is byte-identical to the BenchBox rewrite inline_named_windows it replaces; tests/test_benchbox_doris_starrocks_generators.py holds the 1_v8 text BenchBox wrote and executes the inlined form.",
+      "reason": "The Doris and StarRocks generators inline a named window (WINDOW w AS (...), OVER w) into each use, because neither engine accepts the WINDOW clause (TPC-Havoc 1_v8). The step is transforms.eliminate_window_clause, the same function upstream's presto, redshift, snowflake and bigquery generators run: first in StarRocks' Select preprocessing, and in a Doris select_sql override that runs after whichever Select preprocessing Doris inherits or defines, so it keeps working if upstream gives Doris a Select entry of its own (which would replace a fork TRANSFORMS entry). Output is byte-identical to the BenchBox rewrite inline_named_windows it replaces; tests/test_benchbox_doris_starrocks_generators.py holds the 1_v8 text BenchBox wrote and executes the inlined form.",
       "patch": "downstream/patches/doris-starrocks-named-windows.patch"
     },
     {
