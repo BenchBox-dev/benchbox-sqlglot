@@ -20,7 +20,6 @@ from downstream.controller import (
     Remote,
     app_jwt,
     apply,
-    drift_title,
     event_from_env,
     event_refusal,
     issue_marker_text,
@@ -31,7 +30,6 @@ from downstream.controller import (
     readiness_summary,
     refresh_at,
     run_mode,
-    summary,
 )
 from downstream.delivery import ACTIONS_APP
 
@@ -241,7 +239,7 @@ class Env:
         )
         return result.stdout.strip() or None
 
-    def controller(self, retry=False, refresher=None, event=None, upstream="v1.0.0"):
+    def controller(self, retry=False, refresher=None, event=None):
         extra = {"refresher": refresher} if refresher else {}
         if event is not None:
             extra["event"] = event
@@ -254,7 +252,6 @@ class Env:
             run_url="https://example.invalid/run/1",
             retry=retry,
             app_slug=SLUG,
-            upstream_head=lambda root: git(root, "rev-parse", f"{upstream}^{{commit}}"),
             **extra,
         )
 
@@ -1550,62 +1547,7 @@ class TestAppReadiness(unittest.TestCase):
             openssl_sign("key", b"message")
 
 
-def upstream_main(env, runtime, name="upstream-main"):
-    root = env.source
-    if git(root, "branch", "--list", name):
-        run(root, "switch", "-q", name)
-    else:
-        run(root, "switch", "-qc", name, TAG)
-    (root / "runtime.py").write_text(runtime)
-    env.commit(["runtime.py"], "Change upstream main")
-    run(root, "switch", "-q", "main")
-    return name
-
-
-def drift_issues(env):
-    return [i for i in env.api.issues.values() if "benchbox-upstream-drift" in i["body"]]
-
-
-class TestPatchDriftAndSignals(unittest.TestCase):
-    def test_drift_opens_one_issue_signals_once_and_closes_when_the_patch_applies(self):
-        env = Env(self)
-        moved = upstream_main(env, CONFLICTING)
-        plan = env.plan(upstream=moved)
-        self.assertEqual(plan["outcome"], "refreshed")
-        self.assertEqual(
-            plan["drift"]["failures"],
-            [{"entry": "runtime", "kind": "conflict", "paths": ["runtime.py"]}],
-        )
-        self.assertIn("upsert_drift_issue", ops(plan))
-        self.assertEqual(len(plan["signals"]), 1)
-        self.assertIn("runtime", plan["signals"][0])
-        env.apply(plan)
-        [issue] = drift_issues(env)
-        self.assertIn("runtime", issue["title"])
-        quiet = env.plan(upstream=moved)
-        self.assertNotIn("upsert_drift_issue", ops(quiet))
-        self.assertNotIn("signals", quiet)
-        moved = upstream_main(env, CONFLICTING.replace("MIDDLE = 1", "MIDDLE = 1  # moved"))
-        updated = env.plan(upstream=moved)
-        self.assertIn("upsert_drift_issue", ops(updated))
-        self.assertNotIn("signals", updated)
-        env.apply(updated)
-        self.assertEqual(len(drift_issues(env)), 1)
-        self.assertIn(git(env.source, "rev-parse", moved), drift_issues(env)[0]["body"])
-        healed = env.plan()
-        self.assertIn("close_drift_issues", ops(healed))
-        self.assertNotIn("signals", healed)
-        env.apply(healed)
-        self.assertEqual(drift_issues(env)[0]["state"], "closed")
-
-    def test_a_patch_upstream_main_already_contains_is_reported_for_retirement(self):
-        env = Env(self)
-        moved = upstream_main(env, "VALUE = 'downstream'\nMIDDLE = 1\nOTHER = 'upstream'\n")
-        plan = env.plan(upstream=moved)
-        self.assertEqual(plan["drift"]["failures"][0]["kind"], "empty")
-        body = next(a["body"] for a in plan["actions"] if a["op"] == "upsert_drift_issue")
-        self.assertIn("retirement", body)
-
+class TestSignals(unittest.TestCase):
     def test_a_refresh_conflict_signals_only_when_its_issue_is_raised_or_changed(self):
         env = Env(self, CONFLICTING)
         plan = env.plan()
@@ -1617,38 +1559,28 @@ class TestPatchDriftAndSignals(unittest.TestCase):
         env.advance_main()
         self.assertEqual(env.plan()["signals"], [f"The refresh to {TAG} stopped: conflict"])
 
-    def test_a_probe_that_cannot_run_is_noted_without_failing_the_run(self):
-        env = Env(self)
-        controller = env.controller()
+    def test_a_conflict_issue_is_assigned_and_labelled_when_opened(self):
+        # The 5-working-day hand refresh depends on GitHub notifying the maintainer.
+        env = Env(self, CONFLICTING)
+        env.apply(env.plan())
+        opened = [w[2] for w in env.api.writes if w[:2] == ("POST", "issues")]
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(opened[0]["assignees"], ["joeharris76"])
+        self.assertEqual(opened[0]["labels"], ["benchbox-upstream"])
 
-        def unreachable(root):
-            raise subprocess.CalledProcessError(128, ["git", "fetch"])
-
-        controller.upstream_head = unreachable
-        plan = controller.plan()
-        self.assertEqual(plan["drift"], {"status": "probe-failed"})
-        self.assertTrue(any("drift probe did not run" in note for note in plan["notes"]))
-        self.assertNotIn("signals", plan)
-
-    def test_an_event_pass_runs_no_probe_and_raises_no_signal(self):
+    def test_an_event_pass_only_merges_and_raises_no_signal(self):
         env = Env(self)
         env.publish()
         head = env.remote_sha(BRANCH)
         env.pass_checks(head)
         controller = env.controller(event=refresh_event(head=head))
-
-        def forbidden(*args):
-            raise AssertionError("an event pass must not probe upstream main")
-
-        controller.upstream_head = forbidden
         plan = controller.plan()
         self.assertEqual(ops(plan), ["merge_pr"])
-        self.assertNotIn("drift", plan)
         self.assertNotIn("signals", plan)
 
     def test_prepare_fails_the_run_on_a_signal_after_writing_the_plan(self):
-        env = Env(self)
-        controller = env.controller(upstream=upstream_main(env, CONFLICTING))
+        env = Env(self, CONFLICTING)
+        controller = env.controller()
         argv = ["controller", "prepare", "--out-dir", str(env.out)]
         with (
             mock.patch("sys.argv", argv),
@@ -1660,107 +1592,10 @@ class TestPatchDriftAndSignals(unittest.TestCase):
             self.assertRaises(SystemExit) as stopped,
         ):
             controller_module.main()
-        self.assertIn("Needs follow-up: Carried patch runtime", str(stopped.exception.code))
+        self.assertIn(f"Needs follow-up: The refresh to {TAG} stopped", str(stopped.exception.code))
         output.assert_called_with("mutate", "true")
         state = json.loads((env.out / "state.json").read_text())
-        self.assertIn("upsert_drift_issue", ops(state))
-
-    def drifting(self, env, *failures):
-        controller = env.controller()
-        controller.prober = lambda root, sha, work: {
-            "upstream": sha,
-            "status": "drifted" if failures else "applies",
-            "failures": [
-                {
-                    "entry": entry,
-                    "kind": "conflict",
-                    "paths": paths,
-                    "detail": f"Carried patch {entry} does not apply cleanly",
-                    "without": [f[0] for f in failures[:index]],
-                }
-                for index, (entry, paths) in enumerate(failures)
-            ],
-        }
-        return controller
-
-    def test_every_failing_patch_gets_its_own_issue_until_that_patch_applies(self):
-        env = Env(self)
-        first = self.drifting(env, ("early", ["a.py"]), ("late", ["b.py"])).plan()
-        self.assertEqual([f["entry"] for f in first["drift"]["failures"]], ["early", "late"])
-        self.assertEqual(len(first["signals"]), 2)
-        env.apply(first)
-        late = next(i for i in drift_issues(env) if "`late`" in i["body"])
-        self.assertIn("`early`", late["body"])
-        healed_early = self.drifting(env, ("late", ["b.py"])).plan()
-        self.assertNotIn("signals", healed_early)
-        env.apply(healed_early)
-        open_issues = {i["title"]: i["state"] for i in drift_issues(env)}
-        self.assertEqual(open_issues[drift_title("early")], "closed")
-        self.assertEqual(open_issues[drift_title("late")], "open")
-        self.assertNotIn("`early`", env.api.issues[late["number"]]["body"])
-        moved = self.drifting(env, ("late", ["b.py", "c.py"])).plan()
-        self.assertEqual(
-            moved["signals"], ["Carried patch late no longer applies to upstream main (conflict)"]
-        )
-        self.assertEqual(
-            [a["entry"] for a in moved["actions"] if a["op"] == "upsert_drift_issue"], ["late"]
-        )
-
-    def test_controller_issues_are_assigned_and_labelled_when_opened(self):
-        env = Env(self)
-        env.apply(self.drifting(env, ("early", ["a.py"])).plan())
-        conflict = Env(self, CONFLICTING)
-        conflict.apply(conflict.plan())
-        opened = [
-            w[2] for e in (env, conflict) for w in e.api.writes if w[:2] == ("POST", "issues")
-        ]
-        self.assertEqual(len(opened), 2)
-        for body in opened:
-            self.assertEqual(body["assignees"], ["joeharris76"])
-            self.assertEqual(body["labels"], ["benchbox-upstream"])
-
-    def test_the_summary_lists_every_failing_patch(self):
-        env = Env(self)
-        plan = self.drifting(env, ("early", ["a.py"]), ("late", ["b.py"])).plan()
-        text = summary(plan, "dry-run")
-        self.assertIn("`early` conflict: a.py", text)
-        self.assertIn("`late` conflict: b.py", text)
-
-    def test_a_staged_resolution_closes_the_drift_issue_and_is_named_in_the_summary(self):
-        env = Env(self)
-        env.apply(self.drifting(env, ("early", ["a.py"])).plan())
-        controller = env.controller()
-        controller.prober = lambda root, sha, work: {
-            "upstream": sha,
-            "status": "applies",
-            "failures": [],
-            "staged": ["early"],
-        }
-        plan = controller.plan()
-        self.assertIn("close_drift_issues", ops(plan))
-        self.assertNotIn("signals", plan)
-        self.assertIn(
-            "`early` applies only through its staged resolution", summary(plan, "dry-run")
-        )
-        env.apply(plan)
-        self.assertEqual(drift_issues(env)[0]["state"], "closed")
-
-    def test_a_retired_patch_closes_the_drift_issue_and_is_named_in_the_summary(self):
-        env = Env(self)
-        env.apply(self.drifting(env, ("early", ["a.py"])).plan())
-        controller = env.controller()
-        controller.prober = lambda root, sha, work: {
-            "upstream": sha,
-            "status": "applies",
-            "failures": [],
-            "staged": [],
-            "retired": ["early"],
-        }
-        plan = controller.plan()
-        self.assertIn("close_drift_issues", ops(plan))
-        self.assertIn(
-            "`early` is replaced upstream; the next refresh retires it", summary(plan, "dry-run")
-        )
+        self.assertIn("upsert_issue", ops(state))
 
 
 if __name__ == "__main__":

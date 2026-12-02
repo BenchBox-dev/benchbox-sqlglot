@@ -40,7 +40,6 @@ STATE_FILE = "state.json"
 RESULT_FILE = "result.json"
 BUNDLE_FILE = "refresh.bundle"
 PR_MARKER = re.compile(r"<!-- benchbox-upstream (\{[^\n]*?\}) -->")
-DRIFT_MARKER = re.compile(r"<!-- benchbox-upstream-drift (\{[^\n]*?\}) -->")
 SIGNALLED = frozenset({"conflict", "failed"})
 ISSUE_ROUTE = {"assignees": ["joeharris76"], "labels": ["benchbox-upstream"]}
 ISSUE_MARKER = re.compile(r"<!-- benchbox-upstream-issue (\{[^\n]*?\}) -->")
@@ -260,58 +259,6 @@ def parse_issue_marker(body: str | None) -> dict | None:
     return data
 
 
-def parse_drift_marker(body: str | None) -> dict | None:
-    found = DRIFT_MARKER.findall(body or "")
-    if len(found) != 1:
-        return None
-    try:
-        data = json.loads(found[0])
-    except ValueError:
-        return None
-    if not isinstance(data, dict) or not all(
-        isinstance(data.get(key), str) for key in ("entry", "kind", "upstream")
-    ):
-        return None
-    if not isinstance(data.get("paths"), list):
-        return None
-    return data
-
-
-def drift_title(entry: str) -> str:
-    return f"Carried patch {entry} no longer applies to upstream main"
-
-
-def drift_body(key: dict, upstream: str, detail: str, without: list[str], run_url: str) -> str:
-    marker = (
-        "<!-- benchbox-upstream-drift "
-        + json.dumps({**key, "upstream": upstream}, sort_keys=True, separators=(",", ":"))
-        + " -->"
-    )
-    meaning = (
-        "applies but changes nothing, so upstream main may already contain it; plan its "
-        "retirement for the next refresh"
-        if key["kind"] == "empty"
-        else "stopped applying; the next refresh onto a tag that contains this upstream change "
-        "will stop on it"
-    )
-    caveat = (
-        "This result was found with the earlier failing patches "
-        + ", ".join(f"`{entry}`" for entry in without)
-        + " left out, so it may follow from them rather than from upstream main alone.\n\n"
-        if without
-        else ""
-    )
-    return (
-        f"{marker}\n\nReplaying the carried patches on upstream main `{upstream}`, "
-        f"`{key['entry']}` {meaning}.\n\n{caveat}```\n{detail[-1500:]}\n```\n\n"
-        "Prepare the fix before upstream tags a release: adapt the patch, offer it upstream, or "
-        "plan its retirement as described under Upstream refresh in downstream/MAINTAINING.md. "
-        "The controller updates this issue as upstream main moves and closes it when the patch "
-        "applies again.\n\n"
-        f"Latest run: {run_url}\n"
-    )
-
-
 def claim(marker: dict, head: str) -> dict | None:
     if head == marker["head"]:
         return {"base": marker["base"], "tree": marker["tree"]}
@@ -350,8 +297,11 @@ def issue_title(tag: str) -> str:
 
 
 GUIDANCE = {
-    "conflict": "Resolve the refresh by hand as described under Upstream refresh in "
-    "downstream/MAINTAINING.md.",
+    "conflict": "A carried patch does not apply to this tag. Refresh by hand within 5 working "
+    "days of this issue, as described under Upstream refresh in downstream/MAINTAINING.md. A "
+    "later upstream tag supersedes an unresolved one: refresh onto the newest tag and close this "
+    'issue. The hand refresh pull request body carries the fixed section "Hand refresh effort" '
+    "with the conflict count, the patches touched and the hands-on minutes.",
     "failed": "Resolve the refresh by hand as described under Upstream refresh in "
     "downstream/MAINTAINING.md.",
     "checks-failed": "A required check on the refresh pull request failed or came from the wrong "
@@ -514,8 +464,6 @@ class Controller:
     retry: bool = False
     discover: Callable[[Path], tuple[str, str]] = refresh.newest_tag
     refresher: Callable[..., Result] = refresh_at
-    upstream_head: Callable[[Path], str] = refresh.upstream_main
-    prober: Callable[[Path, str, Path], dict] = refresh.probe
     cache: dict = field(default_factory=dict)
     app_slug: str = ""
     event: dict | None = None
@@ -539,9 +487,6 @@ class Controller:
     def controller_issues(self) -> list[dict]:
         return self.owned_issues(parse_issue_marker)
 
-    def drift_issues(self) -> list[dict]:
-        return self.owned_issues(parse_drift_marker)
-
     def recomputed(self, tag: str, base: str) -> Result:
         if (tag, base) not in self.cache:
             self.cache[(tag, base)] = self.refresher(self.root, tag, base, self.scratch)
@@ -550,10 +495,7 @@ class Controller:
     def plan(self) -> dict:
         """Plan one pass. A workflow_run event narrows it to merging the pull request."""
         if self.event is None:
-            out = self.full_plan()
-            if out.get("outcome") != "main-moved":
-                self.drift(out)
-            return out
+            return self.full_plan()
         refusal = event_refusal(self.event, self.api.repository)
         if refusal:
             return {
@@ -687,63 +629,6 @@ class Controller:
         )
         if outcome in SIGNALLED:
             out.setdefault("signals", []).append(f"The refresh to {tag} stopped: {outcome}")
-
-    def drift(self, out: dict) -> None:
-        try:
-            upstream = self.upstream_head(self.root)
-            report = self.prober(self.root, upstream, self.scratch / "drift")
-        except Exception as error:  # noqa: BLE001
-            out["drift"] = {"status": "probe-failed"}
-            out["notes"].append(
-                f"The patch drift probe did not run: {type(error).__name__}: {error}"
-            )
-            return
-        failures = report.get("failures", [])
-        if report["status"] == "failed":
-            failures = [
-                {
-                    "entry": "manifest",
-                    "kind": "failed",
-                    "paths": [],
-                    "detail": report.get("detail", ""),
-                    "without": [],
-                }
-            ]
-        out["drift"] = {
-            "status": report["status"],
-            "upstream": upstream,
-            "failures": [
-                {"entry": f["entry"], "kind": f["kind"], "paths": sorted(f["paths"])}
-                for f in failures
-            ],
-            "staged": report.get("staged", []),
-            "retired": report.get("retired", []),
-        }
-        issues = self.drift_issues()
-        failing = sorted({f["entry"] for f in failures})
-        if any(i["key"]["entry"] not in failing for i in issues):
-            out["actions"].append({"op": "close_drift_issues", "keep": failing})
-        for failure in failures:
-            key = {
-                "entry": failure["entry"],
-                "kind": failure["kind"],
-                "paths": sorted(failure["paths"]),
-            }
-            same = next((i for i in issues if i["key"]["entry"] == key["entry"]), None)
-            body = drift_body(key, upstream, failure["detail"], failure["without"], self.run_url)
-            if same is None or same["body"] != body:
-                out["actions"].append(
-                    {
-                        "op": "upsert_drift_issue",
-                        "entry": key["entry"],
-                        "title": drift_title(key["entry"]),
-                        "body": body,
-                    }
-                )
-            if same is None or {k: same["key"].get(k) for k in key} != key:
-                out.setdefault("signals", []).append(
-                    f"Carried patch {key['entry']} no longer applies to upstream main ({key['kind']})"
-                )
 
     def known_failure(self, issues: list[dict], tag: str, base: str) -> bool:
         key = next((i["key"] for i in issues if i["key"]["tag"] == tag), None)
@@ -1252,19 +1137,6 @@ def summary(plan: dict, mode: str) -> str:
         lines.append(f"- note: {note}")
     if plan.get("detail"):
         lines.append(f"- detail: {plan['detail'][:500]}")
-    if plan.get("drift"):
-        drift = plan["drift"]
-        lines.append(
-            f"- patch drift on upstream main `{drift.get('upstream')}`: `{drift['status']}`"
-        )
-        for failure in drift.get("failures", []):
-            lines.append(
-                f"  - `{failure['entry']}` {failure['kind']}: {', '.join(failure['paths']) or 'no paths'}"
-            )
-        for entry in drift.get("staged", []):
-            lines.append(f"  - `{entry}` applies only through its staged resolution")
-        for entry in drift.get("retired", []):
-            lines.append(f"  - `{entry}` is replaced upstream; the next refresh retires it")
     for signal in plan.get("signals", []):
         lines.append(f"- needs follow-up: {signal}")
     for action in plan.get("actions", []):
@@ -1432,34 +1304,6 @@ def close_issues(controller: Controller, op: dict) -> dict:
     return {"status": "closed" if closed else "unchanged", "numbers": closed}
 
 
-def upsert_drift_issue(controller: Controller, op: dict) -> dict:
-    api = controller.api
-    existing = [i for i in controller.drift_issues() if i["key"]["entry"] == op["entry"]]
-    if not existing:
-        created = api.send(
-            "POST", "issues", {"title": op["title"], "body": op["body"], **ISSUE_ROUTE}
-        )
-        return {"status": "opened", "number": created["number"]}
-    issue = existing[0]
-    if issue["body"] == op["body"]:
-        return {"status": "unchanged", "number": issue["number"]}
-    api.send("PATCH", f"issues/{issue['number']}", {"title": op["title"], "body": op["body"]})
-    return {"status": "updated", "number": issue["number"]}
-
-
-def close_drift_issues(controller: Controller, op: dict) -> dict:
-    closed = []
-    for issue in controller.drift_issues():
-        if issue["key"]["entry"] not in (op.get("keep") or []):
-            controller.api.send(
-                "PATCH",
-                f"issues/{issue['number']}",
-                {"state": "closed", "state_reason": "completed"},
-            )
-            closed.append(issue["number"])
-    return {"status": "closed" if closed else "unchanged", "numbers": closed}
-
-
 def report_publication(
     controller: Controller, plan: dict, outcome: str, detail: str, result: dict
 ) -> None:
@@ -1512,10 +1356,6 @@ def apply(controller: Controller, plan: dict, mode: str, bundle: Path) -> dict:
                 outcome = upsert_issue(controller, op)
             elif op["op"] == "close_issues":
                 outcome = close_issues(controller, op)
-            elif op["op"] == "upsert_drift_issue":
-                outcome = upsert_drift_issue(controller, op)
-            elif op["op"] == "close_drift_issues":
-                outcome = close_drift_issues(controller, op)
             else:
                 raise Refused(f"Unknown action {op['op']}")
         except (Refused, ControllerError, DeliveryError) as error:

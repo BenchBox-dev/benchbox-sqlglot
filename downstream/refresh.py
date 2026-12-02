@@ -3,10 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from downstream.build import ROOT, git
@@ -22,10 +20,9 @@ FOLLOW_UP_EXIT = 3
 
 
 class RefreshConflict(Exception):
-    def __init__(self, entry: str, paths: list[str], detail: str = "", empty: bool = False):
+    def __init__(self, entry: str, paths: list[str], detail: str = ""):
         self.entry = entry
         self.paths = paths
-        self.empty = empty
         message = (
             f"Carried patch {entry} does not apply cleanly: {', '.join(paths) or 'no files merged'}"
         )
@@ -89,35 +86,6 @@ def check_originals(root: Path, sha: str, entries: list[dict]) -> None:
                 )
 
 
-STAGED_DIR = "downstream/staged"
-STAGED_TRAILER = "Staged-resolution: "
-
-
-def staged_patch(entry: dict) -> str:
-    return f"{STAGED_DIR}/{entry['id']}.patch"
-
-
-RETIRE_SUFFIX = ".retire.json"
-
-
-def staged_retirement(entry_id: str) -> str:
-    return f"{STAGED_DIR}/{entry_id}{RETIRE_SUFFIX}"
-
-
-def staged_retirements(root: Path, sha: str) -> dict[str, dict]:
-    found = {}
-    for path in sorted((root / STAGED_DIR).glob("*" + RETIRE_SUFFIX)):
-        marker = json.loads(path.read_text())
-        contained = subprocess.run(
-            ["git", "-C", str(root), "merge-base", "--is-ancestor", marker["commit"], sha],
-            capture_output=True,
-            check=False,
-        )
-        if contained.returncode == 0:
-            found[path.name.removesuffix(RETIRE_SUFFIX)] = marker
-    return found
-
-
 def try_patch(destination: Path, entry: dict, patch_path: Path) -> RefreshConflict | None:
     applied = subprocess.run(
         ["git", "-C", str(destination), "apply", "--3way", "--index", str(patch_path)],
@@ -134,14 +102,11 @@ def try_patch(destination: Path, entry: dict, patch_path: Path) -> RefreshConfli
             [],
             "The patch changes nothing on this upstream tag, so upstream may already contain it; "
             "retire it with a reviewed reason instead of carrying an empty patch.",
-            empty=True,
         )
     return None
 
 
-def apply_entry(root: Path, destination: Path, entry: dict, head: str) -> bool:
-    message = subject(entry)
-    used_staged = False
+def apply_entry(root: Path, destination: Path, entry: dict, head: str) -> None:
     if entry["status"] == "original":
         command(destination, "checkout", head, "--", *entry["paths"])
     else:
@@ -149,30 +114,9 @@ def apply_entry(root: Path, destination: Path, entry: dict, head: str) -> bool:
         if not patch_path.is_file():
             raise ValueError(f"Missing normalized patch: {patch_path}")
         failure = try_patch(destination, entry, patch_path)
-        staged = root / staged_patch(entry)
-        if failure and staged.is_file():
-            command(destination, "reset", "--quiet", "--hard", "HEAD")
-            command(destination, "clean", "--quiet", "-fd")
-            fallback = try_patch(destination, entry, staged)
-            if fallback:
-                raise RefreshConflict(
-                    entry["id"],
-                    fallback.paths,
-                    f"The carried patch failed ({failure}) and its staged resolution "
-                    f"{staged_patch(entry)} failed too ({fallback})",
-                    empty=fallback.empty,
-                )
-            failure = None
-            used_staged = True
-            message += f"\n\n{STAGED_TRAILER}{staged_patch(entry)}"
         if failure:
             raise failure
-    command(destination, "commit", "--allow-empty", "-m", message)
-    return used_staged
-
-
-def replay(root: Path, destination: Path, entries: list[dict], head: str) -> list[str]:
-    return [entry["id"] for entry in entries if apply_entry(root, destination, entry, head)]
+    command(destination, "commit", "--allow-empty", "-m", subject(entry))
 
 
 def add_worktree(root: Path, destination: Path, branch: str, start: str) -> None:
@@ -196,72 +140,15 @@ def candidate(root: Path, tag: str, destination: Path, branch: str, retired: set
     clean(root)
     data = manifest(root)
     sha = validate_tag(root, data, tag)
-    retiring = staged_retirements(root, sha)
-    entries = carried(data, retired | set(retiring))
+    entries = carried(data, retired)
     head = git(root, "rev-parse", "HEAD")
     check_originals(root, sha, entries)
     add_worktree(root, destination, branch, sha)
-    staged = replay(root, destination, entries, head)
+    for entry in entries:
+        apply_entry(root, destination, entry, head)
     print(
         f"Candidate source ready at {destination}; resolve any conflicts explicitly and run source checks"
     )
-    if staged:
-        print("Used staged resolutions for: " + ", ".join(staged))
-    if retiring:
-        print("Retired by upstream through staged markers: " + ", ".join(sorted(retiring)))
-
-
-def upstream_main(root: Path) -> str:
-    repository = manifest(root)["upstream"]["repository"]
-    command(root, "fetch", "--quiet", "--no-tags", repository, "refs/heads/main")
-    return git(root, "rev-parse", "FETCH_HEAD^{commit}")
-
-
-def probe(root: Path, sha: str, work: Path) -> dict:
-    retiring = staged_retirements(root, sha)
-    entries = carried(manifest(root), set(retiring))
-    head = git(root, "rev-parse", "HEAD")
-    work.mkdir(parents=True, exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(dir=work))
-    destination = scratch / "probe"
-    report: dict = {
-        "upstream": sha,
-        "status": "applies",
-        "failures": [],
-        "staged": [],
-        "retired": sorted(retiring),
-    }
-    try:
-        check_originals(root, sha, entries)
-        command(root, "worktree", "add", "--quiet", "--detach", str(destination), sha)
-        for entry in entries:
-            try:
-                if apply_entry(root, destination, entry, head):
-                    report["staged"].append(entry["id"])
-            except RefreshConflict as conflict:
-                report["failures"].append(
-                    {
-                        "entry": conflict.entry,
-                        "kind": "empty" if conflict.empty else "conflict",
-                        "paths": conflict.paths,
-                        "detail": str(conflict),
-                        "without": [failure["entry"] for failure in report["failures"]],
-                    }
-                )
-                command(destination, "reset", "--quiet", "--hard", "HEAD")
-                command(destination, "clean", "--quiet", "-fd")
-        if report["failures"]:
-            report["status"] = "drifted"
-    except (subprocess.CalledProcessError, ValueError) as error:
-        report.update(status="failed", detail=str(error))
-    finally:
-        subprocess.run(
-            ["git", "-C", str(root), "worktree", "remove", "--force", str(destination)],
-            capture_output=True,
-            check=False,
-        )
-        shutil.rmtree(scratch, ignore_errors=True)
-    return report
 
 
 def blank_only_hunks(content: bytes) -> list[str]:
@@ -307,8 +194,6 @@ def integrate(
     changed = set(git(root, "diff", "--name-only", sha, candidate_sha).splitlines())
     if not changed <= set(paths):
         raise ValueError("Candidate includes changes outside the reviewed patch source paths")
-    markers = staged_retirements(root, sha)
-    retirements = {**{key: marker["reason"] for key, marker in markers.items()}, **retirements}
     entries = carried(data, set(retirements))
     if any(not reason.strip() for reason in retirements.values()):
         raise ValueError("Retirement requires a reviewed reason and upstream evidence")
@@ -373,27 +258,15 @@ def integrate(
             continue
         (destination / patch["patch"]).write_bytes(contents[patch["id"]])
         command(destination, "add", "--", patch["patch"])
-        body = git(root, "show", "-s", "--format=%b", commit)
-        if (
-            f"{STAGED_TRAILER}{staged_patch(patch)}" in body
-            and (destination / staged_patch(patch)).exists()
-        ):
-            command(destination, "rm", "--quiet", "--", staged_patch(patch))
     for patch in data["patches"]:
         if patch["id"] in retirements:
-            retired_files = [patch["patch"], staged_patch(patch)]
-            if patch["id"] in markers:
-                marker = markers[patch["id"]]
-                patch["upstream"] = marker["upstream"]
-                patch["tests"] = marker["tests"]
-                retired_files.append(staged_retirement(patch["id"]))
             command(
                 destination,
                 "rm",
                 "--quiet",
                 "--ignore-unmatch",
                 "--",
-                *retired_files,
+                patch["patch"],
             )
             patch["status"] = "upstreamed"
             patch["reason"] = retirements[patch["id"]].strip()
@@ -526,7 +399,6 @@ def auto(root: Path, tag: str, work_dir: Path) -> dict:
             version=refreshed["version"],
             upstream_sha=refreshed["upstream"]["sha"],
             entries=len(carried(refreshed, set())),
-            retired=sorted(staged_retirements(root, refreshed["upstream"]["sha"])),
         )
     discard(root, candidate_path, candidate_branch)
     if report.get("status") != "refreshed":

@@ -632,12 +632,23 @@ An unchanged failed input is skipped on later runs until the tag or `main`
 changes, `retry` is set, or the issue is closed. A healthy pull request, an
 up-to-date `main` or a successful refresh closes it.
 
-**Issue routing.** Every refresh or drift issue the controller opens is
-assigned to `joeharris76` and labelled `benchbox-upstream`, so GitHub notifies
-the maintainer when it appears. Act on it before upstream tags its next release,
-usually within a day: a drift issue gives warning only while there is time to
-adapt the patch. Assignment and labelling happen in `publish` when the issue is
-created; updates leave them as they are.
+**Issue routing.** Every refresh issue the controller opens is assigned to
+`joeharris76` and labelled `benchbox-upstream`, so GitHub notifies the
+maintainer when it appears. Assignment and labelling happen in `publish` when
+the issue is created; updates leave them as they are.
+
+**Tag-only refresh.** The controller refreshes only onto final upstream tags. A
+carried patch that conflicts with a tag is resolved by hand at tag time, on a
+branch with a different name from the controller's `refresh/upstream-X` (see
+Recovery below). A conflict-free tag reaches BenchBox
+with no one acting. A conflicting tag opens one issue (outcome `conflict`) and
+gets a hand refresh within 5 working days of that issue, using the steps below. A
+later tag supersedes an unresolved one: refresh by hand onto the newest tag, close
+the older issue, and count the 5 working days from the newest tag's issue. The
+hand refresh pull request body carries a fixed section, `## Hand refresh effort`,
+with three lines: `Conflicts:` (the number of carried patches that did not apply
+cleanly), `Patches touched:` (their ids) and `Hands-on minutes:` (the time spent
+by hand, from the issue to the opened pull request).
 
 **Run status.** A pass that first raises a `conflict` or `failed` refresh issue,
 or changes its key (a new tag or `main` commit, or a `retry` dispatch), still
@@ -645,61 +656,6 @@ writes its plan and then fails `prepare`, so the run is red once and `publish`
 writes the issue. Passes that skip the unchanged input stay green. An event pass
 never fails on this. With the kill switch off no issue is written, so every
 scheduled pass that finds the problem is red.
-
-**Patch drift.** Every scheduled or dispatched pass (not an event pass) also
-replays the carried patches on upstream `main`, fetched from the manifest's
-upstream repository: `git apply` on a scratch worktree only, nothing from
-upstream is run. When a patch stops applying, or applies but changes nothing
-because upstream may already contain it, the pass opens or updates one
-App-authored issue for that patch with a `benchbox-upstream-drift` marker
-(patch, kind, files and upstream commit), and closes a patch's drift issue only
-when that patch applies again. A failing patch does not stop the replay: it is
-left out and the remaining patches are still tried, so every failing patch gets
-its own issue. A later patch's issue names the earlier failing patches it was
-replayed without, because its failure may follow from them rather than from
-upstream. The run summary lists every failing patch. A new drift issue, or a change in the
-patch, kind or files, makes the run red once, by the run status rule above; an
-upstream commit that moves without changing the finding only updates the
-issue body. A probe that cannot run (for example a failed fetch) is a note in
-the summary and does not fail the run. Drift issues never block or change a
-refresh; fix them before upstream tags a release that contains the change.
-
-**Staged resolutions.** A carried patch must keep rebuilding the current source
-from the current upstream base, so a fix for drift cannot replace it before the
-tag arrives. Stage the fix instead: commit `downstream/staged/<patch-id>.patch`,
-a patch for the entry's files made against upstream `main` (check out upstream
-`main`, apply the old patch, resolve the conflict, and save `git diff --binary`).
-Whenever the carried patch conflicts or is empty, `refresh candidate`, `refresh
-auto` and the drift probe try the staged patch for that entry instead. If it
-applies, the probe treats the patch as healthy and closes its drift issue (the
-summary names it as staged), and the next refresh continues automatically:
-`integrate` writes the staged result as the new normalized patch and deletes the
-staged file. If the staged patch fails too, the refresh stops on that entry as
-before and the issue names both failures. The carried patch is always tried
-first, so a tag that predates the upstream change still uses it and the staged
-file waits for a later tag. A staged file must belong to a carried entry and may
-not add hunks of only blank lines; the contract test checks both. Check a staged
-file in a fresh clone of the branch: `git apply --3way` falls back to the
-preimage blobs in your local object store, which the controller's clone does not
-have, so a patch that applies only through them passes locally and fails in CI.
-When upstream changes a staged file's context again, regenerate it. A staged
-file is used only when the carried patch fails, so a change that must take
-effect while the carried patch still applies belongs in the staged file of an
-earlier entry whose carried patch conflicts. Staging is routine maintenance and
-does not need a refresh by hand.
-
-**Staged retirements.** When upstream merges its own version of a carried
-patch, the patch conflicts or becomes empty and cannot be staged away. Commit
-`downstream/staged/<patch-id>.retire.json` with the upstream `commit` that
-replaces it, the `upstream` issue or pull request links, the upstream `tests`
-that now cover the behaviour, and a reviewed `reason` stating the equivalence
-evidence. Whenever that commit is in the upstream base being replayed,
-`refresh candidate`, `refresh auto` and the drift probe skip the entry (the
-probe treats it as healthy, closes its drift issue and names it as retired), and
-`integrate` marks it `upstreamed` with that reason, links and tests, and deletes
-its patch, its staged files and the marker. On a tag that predates the commit,
-the carried patch is replayed as before. Restage any later entry that read the
-retired patch's code. The contract test checks the marker's fields.
 
 **Recovery.** To hold a refresh add the `no-auto-merge` label or mark the pull
 request draft. To resolve a conflict, refresh by hand with the steps below on a
@@ -735,7 +691,7 @@ accumulate. To pause everything, set
    ```sh
    uv run --no-project -- python -m downstream.refresh integrate \
      --tag v30.36.0 --candidate refresh/candidate-30.36.0 \
-     --path ../sqlglot.refresh-integration --branch refresh/upstream-30.36.0
+     --path ../sqlglot.refresh-integration --branch refresh/hand-30.36.0
    ```
 
    For each retired patch, repeat `--retire 'PATCH_ID=reviewed upstream evidence
@@ -749,6 +705,9 @@ accumulate. To pause everything, set
    tree, inherited workflow safety and excluded patch decisions. Run source,
    compiled, installed-artifact, reproducibility and prospective consumer
    checks. Record conflict count, test runtime and actual maintainer effort.
+   Put the conflict count, the patches touched and the hands-on minutes in the
+   pull request body under `## Hand refresh effort`, as the Tag-only refresh
+   paragraph above describes.
    Submit and merge the reviewed PR before preparing its release candidate.
 
 The local Git fixture exercises two refresh cycles and an upstream replacement
