@@ -1559,6 +1559,15 @@ class TestSignals(unittest.TestCase):
         env.advance_main()
         self.assertEqual(env.plan()["signals"], [f"The refresh to {TAG} stopped: conflict"])
 
+    def test_a_conflict_issue_is_assigned_and_labelled_when_opened(self):
+        # The 5-working-day hand refresh depends on GitHub notifying the maintainer.
+        env = Env(self, CONFLICTING)
+        env.apply(env.plan())
+        opened = [w[2] for w in env.api.writes if w[:2] == ("POST", "issues")]
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(opened[0]["assignees"], ["joeharris76"])
+        self.assertEqual(opened[0]["labels"], ["benchbox-upstream"])
+
     def test_an_event_pass_only_merges_and_raises_no_signal(self):
         env = Env(self)
         env.publish()

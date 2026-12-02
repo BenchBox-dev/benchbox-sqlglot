@@ -638,8 +638,9 @@ maintainer when it appears. Assignment and labelling happen in `publish` when
 the issue is created; updates leave them as they are.
 
 **Tag-only refresh.** The controller refreshes only onto final upstream tags. A
-carried patch that conflicts with a tag is resolved by hand on the refresh branch
-at tag time. A conflict-free tag reaches BenchBox
+carried patch that conflicts with a tag is resolved by hand at tag time, on a
+branch with a different name from the controller's `refresh/upstream-X` (see
+Recovery below). A conflict-free tag reaches BenchBox
 with no one acting. A conflicting tag opens one issue (outcome `conflict`) and
 gets a hand refresh within 5 working days of that issue, using the steps below. A
 later tag supersedes an unresolved one: refresh by hand onto the newest tag, close
