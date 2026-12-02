@@ -263,12 +263,17 @@
       "title": "Stop the refresh version rewrite from editing history in prose, and repair the false runbook and manifest text"
     },
     "remove-upstream-main-probe-and-staging-20261201": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-03T01:56:56Z",
+        "generation": "04d4e525119747e49992714afe496e60",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
+      },
       "needs": [
         "fork-theseus-review-wiring-20261201"
       ],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Refresh only on upstream tags: remove the upstream-main probe and staged resolutions"
     },
     "sqlglot-controller-mergeability-retry-misses-new-hold-20261107": {
