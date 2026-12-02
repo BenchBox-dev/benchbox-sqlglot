@@ -44,6 +44,15 @@
       "op": "take",
       "op_id": "0cbce041993c4da6bc28b3fa3fabe0e8",
       "session_id": "89a3c703264a431490f08b5cc9183389"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-02T14:03:01Z",
+      "client": "omp-coding-agent",
+      "generation": "f62aa2ee8b564d4e840fe145e0f06123",
+      "op": "release",
+      "op_id": "a3260c257d574767ac1acd4bd2c38a1b",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
     }
   ]
 }

@@ -88,18 +88,13 @@
       "title": "Drift check reports only the first failing carried patch and closes issues for patches that still fail"
     },
     "fork-theseus-review-activation-20261201": {
-      "claim": {
-        "expires_at": "2026-12-03T04:21:25Z",
-        "generation": "f62aa2ee8b564d4e840fe145e0f06123",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
-      },
+      "claim": null,
       "needs": [
         "fork-theseus-review-wiring-20261201",
         "controller-delivery-accept-review-gate-20261201"
       ],
       "priority": "high",
-      "status": "active",
+      "status": "open",
       "title": "Activate the hosted review gate on the fork: environment, secrets, App install and ruleset"
     },
     "fork-theseus-review-wiring-20261201": {
