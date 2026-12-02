@@ -290,6 +290,16 @@
       "status": "done",
       "title": "Fork App readiness reports ready even when the installation has excess write permissions"
     },
+    "sqlite-generator-hook-adoption-20261202": {
+      "claim": null,
+      "needs": [
+        "sqlite-patch-consolidation-spike-20261201",
+        "refresh-version-rewrite-pins-only-20261201"
+      ],
+      "priority": "medium",
+      "status": "open",
+      "title": "Move the fork's SQLite generator logic behind a one-line hook, with a drift report on every refresh"
+    },
     "sqlite-patch-consolidation-spike-20261201": {
       "claim": null,
       "needs": [
