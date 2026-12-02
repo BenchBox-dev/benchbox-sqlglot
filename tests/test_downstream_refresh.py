@@ -248,7 +248,7 @@ class TestDownstreamRefresh(unittest.TestCase):
         downstream = root / "downstream"
         downstream.mkdir()
         (downstream / "runtime.patch").write_bytes(patch)
-        (downstream / "README.md").write_text("The base is upstream 1.0.0 and the entries.\n")
+        (downstream / "README.md").write_text("The base is upstream `1.0.0` and the entries.\n")
         data = {
             "schema": 1,
             "version": "1.0.0.1",
@@ -302,7 +302,7 @@ class TestDownstreamRefresh(unittest.TestCase):
             )
             self.assertEqual(
                 (integration / "downstream/README.md").read_text(),
-                "The base is upstream 1.1.0 and the entries.\n",
+                "The base is upstream `1.1.0` and the entries.\n",
             )
             self.assertEqual(git(integration, "status", "--porcelain"), "")
             self.assertFalse((directory / "work" / "candidate").exists())
@@ -448,6 +448,34 @@ class TestDownstreamRefresh(unittest.TestCase):
                 self.command(work, "apply", str(root / patch["patch"]))
             for path in paths:
                 self.assertEqual((work / path).read_bytes(), (root / path).read_bytes(), path)
+
+    def test_a_base_version_change_rewrites_code_and_pins_but_not_prose(self):
+        markdown = (
+            "The base is upstream `30.36.0`. On 2026-11-25 #155 (30.35.0.2) was stranded;\n"
+            "upstream fixed it from v30.36.0 (#9323), and 30.36.0.2 shipped.\n"
+            "```sh\n"
+            "git fetch upstream tag v30.36.0\n"
+            "--branch refresh/candidate-30.36.0 --version 30.36.0.2\n"
+            "```\n"
+        )
+        self.assertEqual(
+            refresh.replace_base_version(markdown, "30.36.0", "30.37.0", markdown=True),
+            "The base is upstream `30.37.0`. On 2026-11-25 #155 (30.35.0.2) was stranded;\n"
+            "upstream fixed it from v30.36.0 (#9323), and 30.36.0.2 shipped.\n"
+            "```sh\n"
+            "git fetch upstream tag v30.37.0\n"
+            "--branch refresh/candidate-30.37.0 --version 30.36.0.2\n"
+            "```\n",
+        )
+        self.assertEqual(
+            refresh.replace_base_version(
+                'dependencies = ["sqlglot==30.36.0", "x==30.36.0.2", "y==130.36.0"]\n',
+                "30.36.0",
+                "30.37.0",
+                markdown=False,
+            ),
+            'dependencies = ["sqlglot==30.37.0", "x==30.36.0.2", "y==130.36.0"]\n',
+        )
 
     def test_blank_only_hunks_flags_padding_and_keeps_real_changes(self):
         padded = (

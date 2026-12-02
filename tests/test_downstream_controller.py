@@ -198,7 +198,7 @@ class Env:
         downstream = root / "downstream"
         downstream.mkdir()
         (downstream / "runtime.patch").write_bytes(patch)
-        (downstream / "README.md").write_text("The base is upstream 1.0.0 and the entries.\n")
+        (downstream / "README.md").write_text("The base is upstream `1.0.0` and the entries.\n")
         data = {
             "schema": 1,
             "version": "1.0.0.1",

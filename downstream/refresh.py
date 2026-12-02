@@ -189,9 +189,40 @@ def follow_base_version(destination: Path, old_tag: str, new_tag: str) -> None:
         path = destination / name
         if path.is_file():
             text = path.read_text()
-            if old in text:
-                path.write_text(text.replace(old, new))
+            updated = replace_base_version(text, old, new, markdown=name.endswith(".md"))
+            if updated != text:
+                path.write_text(updated)
                 command(destination, "add", "--", name)
+
+
+def replace_base_version(text: str, old: str, new: str, markdown: bool) -> str:
+    """Replace the upstream base version `old` with `new`.
+
+    A fork version such as `30.36.0.2` is never touched. In Markdown only code is rewritten,
+    fenced blocks and inline code spans, so history written in prose keeps the versions it
+    records; other files are pins throughout.
+    """
+    version = re.compile(rf"(?<![\d.]){re.escape(old)}(?!\d|\.\d)")
+
+    def bump(fragment: str) -> str:
+        return version.sub(new, fragment)
+
+    def bump_span(span: re.Match[str]) -> str:
+        return bump(span.group(0))
+
+    if not markdown:
+        return bump(text)
+    lines = []
+    fenced = False
+    for line in text.splitlines(keepends=True):
+        if re.match(r"\s*(```|~~~)", line):
+            fenced = not fenced
+            lines.append(line)
+        elif fenced:
+            lines.append(bump(line))
+        else:
+            lines.append(re.sub(r"`[^`\n]*`", bump_span, line))
+    return "".join(lines)
 
 
 def integrate(
