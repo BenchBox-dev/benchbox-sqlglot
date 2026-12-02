@@ -231,17 +231,12 @@
       "title": "Patch normalization emitted a hunk that adds only blank lines"
     },
     "refresh-strict-apply-everywhere-20261201": {
-      "claim": {
-        "expires_at": "2026-12-03T04:20:13Z",
-        "generation": "eb7df8192eee4e168dc391e0c07c80f7",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
-      },
+      "claim": null,
       "needs": [
         "remove-upstream-main-probe-and-staging-20261201"
       ],
       "priority": "medium",
-      "status": "active",
+      "status": "done",
       "title": "Apply carried patches strictly in refresh so a local replay behaves exactly like CI"
     },
     "refresh-upstream-v30-33-0-patch-conflicts-20261117": {
