@@ -19,6 +19,7 @@ SUITE_EXCLUSIONS = {
     "test_downstream_controller.py": "Checks the source repository's upstream lifecycle controller.",
     "test_downstream_delivery.py": "Checks the source repository's delivery publisher.",
     "test_downstream_distribution.py": "Checks release tooling in the source repository.",
+    "test_downstream_drift.py": "Checks the source repository's refresh drift report against Git history.",
     "test_downstream_refresh.py": "Checks source Git refresh operations.",
     "test_review_wiring.py": "Checks the source repository's review workflow pins and policy.",
     "test_integration_loader.py": "Loads the optional private upstream integration repository.",

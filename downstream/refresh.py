@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from downstream import drift
 from downstream.build import ROOT, git
 
 BASE_VERSION_FILES = (
@@ -297,6 +298,7 @@ def integrate(
             *paths,
         )
         command(destination, "diff", "--exit-code", "--cached", candidate_sha, "--", *paths)
+    previous_tag, previous_sha = data["upstream"]["tag"], data["upstream"]["sha"]
     follow_base_version(destination, data["upstream"]["tag"], tag)
     data["upstream"]["tag"] = tag
     data["upstream"]["sha"] = sha
@@ -325,6 +327,10 @@ def integrate(
     command(destination, "commit", "-m", f"chore: refresh SQLGlot from upstream {tag}")
     print(
         f"Integration source equals candidate on {len(paths)} patch-owned paths; run all artifact and consumer checks"
+    )
+    print(
+        "\nPut this section in the refresh pull request body:\n\n"
+        + drift.render(drift.report(root, previous_sha, sha), previous_tag, tag)
     )
 
 
@@ -413,6 +419,7 @@ def auto(root: Path, tag: str, work_dir: Path) -> dict:
         )
         return report
     step = "fetch"
+    found: list[drift.Finding] = []
     try:
         clean(root)
         repository = manifest(root)["upstream"]["repository"]
@@ -429,6 +436,10 @@ def auto(root: Path, tag: str, work_dir: Path) -> dict:
                 "refresh pull request before anyone reads them; review them against the workflow "
                 "rules in MAINTAINING.md and refresh by hand: " + ", ".join(workflows)
             )
+        step = "drift"
+        found = drift.report(
+            root, manifest(root)["upstream"]["sha"], validate_tag(root, manifest(root), tag)
+        )
     except RefreshConflict as conflict:
         report.update(
             status="conflict",
@@ -441,13 +452,21 @@ def auto(root: Path, tag: str, work_dir: Path) -> dict:
         report.update(status="failed", step=step, detail=str(error))
     else:
         refreshed = manifest(integration_path)
+        old_tag = manifest(root)["upstream"]["tag"]
         report.update(
-            status="refreshed",
+            # Git found no conflict, but upstream changed code the fork's modules override,
+            # wrap or copy: that refresh gets a hand review like a conflicting one.
+            status="drift" if found else "refreshed",
             worktree=str(integration_path),
             version=refreshed["version"],
             upstream_sha=refreshed["upstream"]["sha"],
             entries=len(carried(refreshed, set())),
+            drift=[item.summary() for item in found],
+            drift_report=drift.render(found, old_tag, tag),
         )
+        if found:
+            report.pop("worktree")
+            report.update(step="drift", detail=drift.summarize(found))
     discard(root, candidate_path, candidate_branch)
     if report.get("status") != "refreshed":
         discard(root, integration_path, integration_branch)
@@ -458,6 +477,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("latest")
+    drifting = commands.add_parser(
+        "drift", help="print the drift report between two upstream tags or commits"
+    )
+    drifting.add_argument("--from", dest="old", required=True)
+    drifting.add_argument("--to", dest="new", required=True)
     automatic = commands.add_parser("auto")
     automatic.add_argument("--tag", required=True)
     automatic.add_argument("--work-dir", type=Path, required=True)
@@ -479,6 +503,9 @@ def main() -> None:
     args = parser.parse_args()
     if args.action == "latest":
         return latest(ROOT)
+    if args.action == "drift":
+        print(drift.render(drift.report(ROOT, args.old, args.new), args.old, args.new), end="")
+        return
     if args.action == "auto":
         report = auto(ROOT, args.tag, args.work_dir.resolve())
         args.report.write_text(json.dumps(report, indent=2) + "\n")

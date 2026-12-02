@@ -38,12 +38,14 @@ REPORT_ONLY = frozenset({"draft", "held"})
 PREPARE_FAILED = "prepare-failed"
 PUBLISHING = frozenset({"push_branch", "open_pr", "update_pr", "merge_pr"})
 PUBLICATION_FAILURES = frozenset({"publish-refused", "publish-failed"})
-FAILED_INPUTS = frozenset({"conflict", "failed"}) | PUBLICATION_FAILURES
+FAILED_INPUTS = frozenset({"conflict", "drift", "failed"}) | PUBLICATION_FAILURES
 STATE_FILE = "state.json"
 RESULT_FILE = "result.json"
 BUNDLE_FILE = "refresh.bundle"
 PR_MARKER = re.compile(r"<!-- benchbox-upstream (\{[^\n]*?\}) -->")
-SIGNALLED = frozenset({"conflict", "failed"})
+# A refresh that applies cleanly but changes code a fork module overrides, wraps or copies is
+# routed like a conflict: no pull request is opened, so nothing merges through the review bypass.
+SIGNALLED = frozenset({"conflict", "drift", "failed"})
 ISSUE_ROUTE = {"assignees": ["joeharris76"], "labels": ["benchbox-upstream"]}
 ISSUE_MARKER = re.compile(r"<!-- benchbox-upstream-issue (\{[^\n]*?\}) -->")
 TAG = re.compile(r"^v\d+\.\d+\.\d+$")
@@ -282,7 +284,9 @@ def pull_title(tag: str) -> str:
     return f"chore: refresh SQLGlot from upstream {tag}"
 
 
-def pull_body(tag: str, base: str, head: str, tree: str, run_url: str) -> str:
+def pull_body(
+    tag: str, base: str, head: str, tree: str, run_url: str, drift_report: str = ""
+) -> str:
     marker = marker_text({"base": base, "head": head, "tag": tag, "tree": tree})
     return (
         f"Automated refresh of the BenchBox SQLGlot fork onto upstream {tag}.\n\n"
@@ -291,7 +295,8 @@ def pull_body(tag: str, base: str, head: str, tree: str, run_url: str) -> str:
         "this exact head, once every required check on main has succeeded on it. Mark it draft or "
         "add the `no-auto-merge` label to hold it. Any push to the branch or edit that changes "
         "the head makes the controller leave it alone.\n\n"
-        f"Run: {run_url}\n\n{marker}\n"
+        + (f"{drift_report}\n" if drift_report else "")
+        + f"Run: {run_url}\n\n{marker}\n"
     )
 
 
@@ -305,6 +310,13 @@ GUIDANCE = {
     "later upstream tag supersedes an unresolved one: refresh onto the newest tag and close this "
     'issue. The hand refresh pull request body carries the fixed section "Hand refresh effort" '
     "with the conflict count, the patches touched and the hands-on minutes.",
+    "drift": "Git applies every carried patch to this tag, but upstream changed code that a fork "
+    "module overrides, wraps or copies (the lines above name each one), and git reports no "
+    "conflict for that. Refresh by hand within 5 working days of this issue, as described under "
+    "Upstream refresh in downstream/MAINTAINING.md, and put the output of `python -m "
+    "downstream.refresh drift --from <old tag> --to <new tag>` in the pull request body under "
+    "`## Drift report`. The pull request goes through the review gate; the controller does not "
+    "merge it.",
     "failed": "Resolve the refresh by hand as described under Upstream refresh in "
     "downstream/MAINTAINING.md.",
     "checks-failed": "A required check on the refresh pull request failed or came from the wrong "
@@ -954,10 +966,20 @@ class Controller:
                 out, issues, tag, base, result.status, result.report.get("detail", "")
             )
         out["actions"].append(self.push_op(branch, base, result, expect))
-        out["actions"].append(self.open_op(tag, branch, base, result.head, result.tree))
+        out["actions"].append(
+            self.open_op(tag, branch, base, result.head, result.tree, result.report)
+        )
         self.finish(out, "refreshed", issues, tag)
 
-    def open_op(self, tag: str, branch: str, base: str, head: str | None, tree: str | None) -> dict:
+    def open_op(
+        self,
+        tag: str,
+        branch: str,
+        base: str,
+        head: str | None,
+        tree: str | None,
+        report: dict,
+    ) -> dict:
         if not head or not tree:
             raise ControllerError("A refreshed result lacks its head or tree")
         return {
@@ -968,7 +990,7 @@ class Controller:
             "head": head,
             "tree": tree,
             "title": pull_title(tag),
-            "body": pull_body(tag, base, head, tree, self.run_url),
+            "body": pull_body(tag, base, head, tree, self.run_url, report.get("drift_report", "")),
         }
 
     def orphan(
@@ -984,7 +1006,9 @@ class Controller:
             )
         if parents[0] == base:
             tree = git(self.root, "rev-parse", f"{remote}^{{tree}}")
-            out["actions"].append(self.open_op(tag, branch, base, remote, tree))
+            out["actions"].append(
+                self.open_op(tag, branch, base, remote, tree, self.recomputed(tag, base).report)
+            )
             return self.finish(out, "refreshed", issues, tag)
         self.fresh(out, issues, tag, base, branch, remote)
 
