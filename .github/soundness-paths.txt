@@ -1,0 +1,7 @@
+prefix	.github/
+prefix	downstream/
+file	pyproject.toml
+file	setup.py
+file	Makefile
+file	tests/test_downstream_contract.py
+file	tests/test_review_wiring.py

@@ -8,6 +8,21 @@ import yaml
 from downstream.refresh import RETIRE_SUFFIX, STAGED_DIR, blank_only_hunks
 
 CREDENTIAL_JOBS = {("benchbox-upstream.yml", "publish"), ("benchbox-upstream.yml", "readiness")}
+REVIEW_CALLERS = {"review-verdict.yml": "review.yml", "review-gate.yml": "gate.yml"}
+REVIEW_CALLER_JOBS = {("review-verdict.yml", "verdict"), ("review-gate.yml", "gate")}
+REVIEW_SECRETS = {
+    "review-verdict.yml": {
+        "REVIEW_APP_ID",
+        "REVIEW_APP_PRIVATE_KEY",
+        "REVIEW_GATEWAY_TOKEN",
+        "REVIEW_GATEWAY_URL",
+        "TS_OAUTH_CI_CLIENT_ID",
+        "TS_OAUTH_CI_SECRET",
+        "TYPESAFE_API_KEY",
+        "OPENAI_API_KEY",
+    },
+    "review-gate.yml": {"REVIEW_APP_ID", "REVIEW_APP_PRIVATE_KEY"},
+}
 
 
 class TestDownstreamContract(unittest.TestCase):
@@ -159,7 +174,10 @@ class TestDownstreamContract(unittest.TestCase):
                 )
                 workflow = yaml.safe_load(path.read_text())
                 triggers = workflow.get("on", workflow.get(True))
-                self.assertNotIn("pull_request_target", triggers)
+                if path.name in REVIEW_CALLERS:
+                    self.assert_review_caller(workflow, REVIEW_CALLERS[path.name])
+                else:
+                    self.assertNotIn("pull_request_target", triggers)
                 for scope in ("contents", "pull-requests"):
                     self.assertNotEqual(workflow.get("permissions", {}).get(scope), "write")
                 for name, job in workflow["jobs"].items():
@@ -188,7 +206,11 @@ class TestDownstreamContract(unittest.TestCase):
                     if use.startswith("actions/create-github-app-token@"):
                         minting.append((path.name, name))
                         self.assertRegex(use, r"@[0-9a-f]{40}$")
-                if (path.name, name) not in CREDENTIAL_JOBS:
+                if (path.name, name) in REVIEW_CALLER_JOBS:
+                    # A review caller passes exactly the Theseus secrets to the pinned reusable workflow.
+                    self.assertEqual(set(job.get("secrets", {})), REVIEW_SECRETS[path.name])
+                    self.assertNotIn("secrets.", yaml.safe_dump({**job, "secrets": {}}))
+                elif (path.name, name) not in CREDENTIAL_JOBS:
                     self.assertNotIn("secrets.", text.replace("secrets.GITHUB_TOKEN", ""))
                 if (path.name, name) == ("benchbox-upstream.yml", "readiness"):
                     # The probe is isolated: no plan artifact, no write permission.
@@ -198,8 +220,36 @@ class TestDownstreamContract(unittest.TestCase):
                     self.assertEqual(job.get("permissions"), {"contents": "read"})
             for scope in scopes:
                 if isinstance(scope, dict):
-                    self.assertNotIn("write", scope.values(), path.name)
+                    writes = {key for key, value in scope.items() if value == "write"}
+                    allowed = {"actions"} if path.name in REVIEW_CALLERS else set()
+                    self.assertLessEqual(writes, allowed, path.name)
         self.assertEqual(minting, [("benchbox-upstream.yml", "publish")])
+
+    def assert_review_caller(self, workflow, callee):
+        calls = [job for job in workflow["jobs"].values() if "uses" in job]
+        self.assertEqual(len(calls), 1)
+        self.assertRegex(
+            calls[0]["uses"], rf"^joeharris76/theseus/\.github/workflows/{callee}@[0-9a-f]{{40}}$"
+        )
+        self.assertEqual(calls[0]["with"]["gated_base"], "main")
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                self.assertNotIn("uses", step)
+                self.assertNotRegex(step.get("run", ""), r"git\s+(checkout|clone|fetch)")
+
+    def test_review_caller_check_rejects_plain_and_unpinned_jobs(self):
+        workflow = {
+            "on": {"pull_request_target": {}},
+            "jobs": {"build": {"runs-on": "ubuntu-latest", "steps": [{"run": "make"}]}},
+        }
+        with self.assertRaises(AssertionError):
+            self.assert_review_caller(workflow, "review.yml")
+        workflow["jobs"]["build"] = {
+            "uses": "joeharris76/theseus/.github/workflows/review.yml@main",
+            "with": {"gated_base": "main"},
+        }
+        with self.assertRaises(AssertionError):
+            self.assert_review_caller(workflow, "review.yml")
 
     def test_upstream_controller_event_and_readiness_wiring(self):
         from downstream.controller import EVENT_WORKFLOWS
