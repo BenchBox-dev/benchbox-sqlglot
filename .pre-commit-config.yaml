@@ -1,3 +1,5 @@
+# The Theseus first-stage installer must stay byte-identical to its pinned release.
+exclude: ^\.github/theseus-bootstrap\.py$
 repos:
   - repo: local
     hooks:

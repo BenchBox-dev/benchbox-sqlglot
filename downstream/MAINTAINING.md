@@ -20,6 +20,42 @@ rewrite consumed `main` commits or immutable tags, including `benchbox-v30.23.0.
 The fork retains upstream's seven-Python source and compiled `make check` gates;
 the private runtime wheel is pure Python and supports Python 3.11 through 3.14 in CI.
 
+## Review before merge
+
+Every pull request into `main` needs a SHIP verdict from the Theseus reviewer
+before it merges. The verdict is posted by the `benchbox-review` GitHub App, the
+App BenchBox uses, through `.github/workflows/review-verdict.yml` and
+`review-gate.yml`. The review reads `.github/review.yml` and its manifests from
+`main`, never from the pull request, so a branch cannot change its own review
+rules. `.github/review-guidance.md` holds the fork's review conventions. The
+Theseus pin in both callers, their `theseus_ref` and `.github/theseus-lock.json`
+must stay one commit; `tests/test_review_wiring.py` checks this.
+
+- The required status is `review-gate`, posted only by the App. A ruleset makes
+  it required once the `review` environment holds its secrets. Until then, run
+  the local review on the exact head you will merge and record its exit status
+  and head in the pull request body; merge only on exit 0, with
+  `--match-head-commit` set to that head:
+
+  ```bash
+  theseus="$(python3 -I -S .github/theseus-bootstrap.py install --repo . --commit "$(git rev-parse origin/main)")"
+  "$theseus" local-review --policy .github/review.yml --trusted-ref origin/main
+  ```
+
+  It needs the TypeSafe key (environment or keychain item `TYPESAFE_API_KEY`),
+  the local gateway client token and git 2.40 or newer.
+- Conflict-free refresh pull requests opened by the controller App
+  (`benchbox-sqlglot-upstream`) are not reviewed: the review ruleset lets that
+  App bypass it, and the callers skip its pull requests. A hand refresh is
+  reviewed like any other change; the guidance limits it to the fork's own
+  changes, not upstream's release.
+- Only the owner posts `Stand-in review: APPROVE`, `Review adjudication:` or
+  `Review backoff reset:` comments or runs `local-review --adjudicate`. Agents
+  dispute a finding with `--rebuttals` and stop on a maintained one.
+- `.github/review.yml` also has an `infra:` section for `theseus infra`, which
+  creates the `review` environment and delivers its secrets from the owner's
+  store. The review itself ignores that section.
+
 ## Wheel-only shipping, builds and verification
 
 BenchBox checks in and ships only the pinned, built pure-Python runtime wheel
