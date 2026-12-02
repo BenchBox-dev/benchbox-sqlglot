@@ -46,11 +46,16 @@ class Extension:
 
 @dataclass(frozen=True)
 class Unit:
-    """A top-level statement of the upstream file, or a member or `TRANSFORMS` entry of its class."""
+    """A top-level statement of the upstream file, or a member or `TRANSFORMS` entry of its class.
+
+    `uses` is, for a `TRANSFORMS` entry, the names its value refers to (`_comparison_sql` in
+    `exp.EQ: _comparison_sql("=")`).
+    """
 
     name: str
     start: int
     end: int
+    uses: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -64,10 +69,35 @@ class Finding:
         return f"{self.upstream_path}: {', '.join(self.names)} ({self.module})"
 
 
-def parse_extension(module: str, source: str) -> list[Extension]:
+def computed_kinds(node: ast.AST, fork: dict[str, tuple[str, str]], root: Path | None) -> set[str]:
+    """Kinds of a table built by a comprehension over a fork module's tuple of expression classes,
+    as in `**{kind: write for kind in SUPPORTED}`: the tuple is read from the fork module."""
+    kinds: set[str] = set()
+    for child in ast.walk(node):
+        if not (
+            isinstance(child, ast.comprehension)
+            and isinstance(child.iter, ast.Name)
+            and child.iter.id in fork
+            and root is not None
+        ):
+            continue
+        origin, name = fork[child.iter.id]
+        path = root / (origin.replace(".", "/") + ".py")
+        if not path.is_file():
+            continue
+        for statement in ast.parse(path.read_text()).body:
+            if isinstance(statement, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == name for target in statement.targets
+            ):
+                kinds |= expression_kinds(statement.value)
+    return kinds
+
+
+def parse_extension(module: str, source: str, root: Path | None = None) -> list[Extension]:
     """The extensions a fork module declares: its subclasses of imported upstream classes."""
     tree = ast.parse(source)
     imported: dict[str, tuple[str, str]] = {}
+    fork: dict[str, tuple[str, str]] = {}
     for node in tree.body:
         if (
             isinstance(node, ast.ImportFrom)
@@ -78,6 +108,14 @@ def parse_extension(module: str, source: str) -> list[Extension]:
         ):
             for alias in node.names:
                 imported[alias.asname or alias.name] = (node.module, alias.name)
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and node.module
+            and node.module.startswith("sqlglot.benchbox")
+        ):
+            for alias in node.names:
+                fork[alias.asname or alias.name] = (node.module, alias.name)
     found = []
     for node in tree.body:
         if not isinstance(node, ast.ClassDef):
@@ -114,6 +152,7 @@ def parse_extension(module: str, source: str) -> list[Extension]:
                     for target in statement.targets
                 ):
                     extension.transforms.update(expression_kinds(statement.value))
+                    extension.transforms.update(computed_kinds(statement.value, fork, root))
             elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
                 extension.members.add(statement.target.id)
         # Members the module reads from the upstream class without replacing them.
@@ -161,7 +200,7 @@ def extensions(root: Path) -> list[Extension]:
     for directory in EXTENSION_DIRECTORIES:
         for path in sorted((root / directory).glob("*.py")):
             relative = path.relative_to(root).as_posix()
-            found.extend(parse_extension(relative, path.read_text()))
+            found.extend(parse_extension(relative, path.read_text(), root))
     return found
 
 
@@ -203,6 +242,11 @@ def units(source: str, upstream_class: str) -> list[Unit]:
                                             "exp." + ".".join(sorted(expression_kinds(key))),
                                             key.lineno,
                                             value.end_lineno or value.lineno,
+                                            frozenset(
+                                                n.id
+                                                for n in ast.walk(value)
+                                                if isinstance(n, ast.Name)
+                                            ),
                                         )
                                     )
     return found
@@ -217,22 +261,42 @@ def touched(spans: list[Unit], first: int, count: int) -> set[str]:
     return {unit.name for unit in spans if unit.start <= last and first <= unit.end}
 
 
-def read(root: Path, revision: str, path: str) -> str | None:
-    shown = subprocess.run(
-        ["git", "-C", str(root), "show", f"{revision}:{path}"],
+def resolve(root: Path, revision: str) -> str:
+    """The commit `revision` names; a revision git cannot read is an error, never an empty diff."""
+    return subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
         capture_output=True,
         text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def read(root: Path, commit: str, path: str) -> str | None:
+    """The file at a resolved commit, or None when the commit has no such file."""
+    present = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-e", f"{commit}:{path}"],
+        capture_output=True,
         check=False,
     )
-    return shown.stdout if shown.returncode == 0 else None
+    if present.returncode:
+        return None
+    return subprocess.run(
+        ["git", "-C", str(root), "show", f"{commit}:{path}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
 
 
-def watched(extension: Extension, name: str) -> bool:
+def watched(extension: Extension, name: str, used: frozenset[str] = frozenset()) -> bool:
     if name.startswith("exp."):
-        return name.removeprefix("exp.") in extension.transforms
+        kind = name.removeprefix("exp.")
+        # A `TRANSFORMS` entry wins over a `<kind>_sql` method in the generator's dispatch, so an
+        # upstream entry for a kind the module writes with a method silences the method.
+        return kind in extension.transforms or f"{kind.lower()}_sql" in extension.members
     if name.startswith("."):
         return name[1:] in extension.members or name[1:] in extension.calls
-    return name in extension.imports
+    return name in extension.imports or name in used
 
 
 def label(extension: Extension, name: str) -> str:
@@ -273,6 +337,14 @@ def findings_for(root: Path, old: str, new: str, extension: Extension) -> list[F
         return []
     old_units = units(before, extension.upstream_class)
     new_units = units(after, extension.upstream_class)
+    # Helpers that the entries the module replaces call are what it re-implements.
+    used = frozenset(
+        name
+        for unit in (*old_units, *new_units)
+        if unit.name.startswith("exp.") and watched(extension, unit.name)
+        for name in unit.uses
+        if name != "exp"
+    )
     diff = subprocess.run(
         ["git", "-C", str(root), "diff", "-U0", old, new, "--", extension.upstream_path],
         capture_output=True,
@@ -286,7 +358,7 @@ def findings_for(root: Path, old: str, new: str, extension: Extension) -> list[F
         old_start, old_count = int(mark.group(1)), int(mark.group(2) or 1)
         new_start, new_count = int(mark.group(3)), int(mark.group(4) or 1)
         names = touched(old_units, old_start, old_count) | touched(new_units, new_start, new_count)
-        hits = sorted(name for name in names if watched(extension, name))
+        hits = sorted(name for name in names if watched(extension, name, used))
         if hits:
             found.append(finding(hits, trimmed(diff[mark.start() : end])))
 
@@ -307,6 +379,7 @@ def report(root: Path, old: str, new: str) -> list[Finding]:
     The extensions come from the fork's modules in `root`; `old` and `new` are revisions that
     `git` in `root` can read (the manifest's recorded upstream commit and the new tag's commit).
     """
+    old, new = resolve(root, old), resolve(root, new)
     found: list[Finding] = []
     for extension in extensions(root):
         found.extend(findings_for(root, old, new, extension))

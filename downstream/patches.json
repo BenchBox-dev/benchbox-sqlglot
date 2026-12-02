@@ -1142,7 +1142,7 @@
         "sqlglot/generator.py"
       ],
       "tests": [
-        "tests.dialects.test_sqlite",
+        "tests.test_sqlite_generator",
         "tests.test_benchbox_null_ordering_engines"
       ],
       "reason": "SQLite's indexed-column grammar has no NULLS FIRST/LAST clause, so duckdb, netezza and postgres sources transpiled to SQLite emitted CREATE INDEX statements SQLite rejects (unsupported use of NULLS LAST), which broke the translated write-primitives DDL on SQLite. The base generator gains INDEX_NULL_ORDERING_SUPPORTED (default True, preserving every other target) and drops the clause inside index definitions where a target opts out; The SQLite opt-out is INDEX_NULL_ORDERING_SUPPORTED = False in sqlglot/generators/sqlite_benchbox.py. ORDER BY keeps the placement. Unit plus real-SQLite execution coverage.",

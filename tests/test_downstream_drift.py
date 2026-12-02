@@ -94,7 +94,7 @@ def git(root, *args):
 
 
 class TestDrift(unittest.TestCase):
-    def repository(self):
+    def repository(self, module=FORK_MODULE, helpers=None):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -103,7 +103,9 @@ class TestDrift(unittest.TestCase):
         git(root, "config", "user.email", "fixture@example.invalid")
         (root / "sqlglot/generators").mkdir(parents=True)
         (root / "sqlglot/benchbox").mkdir(parents=True)
-        (root / "sqlglot/benchbox/ext_generator.py").write_text(FORK_MODULE)
+        (root / "sqlglot/benchbox/ext_generator.py").write_text(module)
+        for name, text in (helpers or {}).items():
+            (root / name).write_text(text)
         return root
 
     def commit(self, root, upstream):
@@ -200,7 +202,7 @@ class TestDrift(unittest.TestCase):
             listed,
             [
                 ("@@ -30,0 +31,8", ("DATE_PART_FORMATS",)),
-                ("@@ -94,0 +103,40", ("_date_delta_operands",)),
+                ("@@ -94,0 +103,40", ("_comparison_sql", "_date_delta_operands")),
                 (
                     "@@ -187,0 +230,3",
                     tuple(f"{gen}.TRANSFORMS[exp.{kind}]" for kind in ("EQ", "GT", "GTE")),
@@ -221,6 +223,59 @@ class TestDrift(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_an_unreadable_revision_is_an_error_not_an_empty_report(self):
+        root = self.repository()
+        old = self.commit(root, UPSTREAM_ONE)
+        for bad in ("v0.0.0-missing", "0" * 40):
+            with self.subTest(bad=bad):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    drift.report(root, bad, old)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    drift.report(root, old, bad)
+
+    def test_an_upstream_entry_for_a_kind_the_module_writes_with_a_method_is_reported(self):
+        module = (
+            "from sqlglot.generators.ext import Gen as UpstreamGen\n\n\n"
+            "class Gen(UpstreamGen):\n    def div_sql(self, e):\n        return 'x'\n"
+        )
+        before = "class Gen:\n    TRANSFORMS = {\n        exp.A: one,\n    }\n"
+        after = (
+            "class Gen:\n    TRANSFORMS = {\n        exp.A: one,\n        exp.Div: new,\n    }\n"
+        )
+        root = self.repository(module)
+        old = self.commit(root, before)
+        found = drift.report(root, old, self.commit(root, after))
+        self.assertEqual([item.names for item in found], [("Gen.TRANSFORMS[exp.Div]",)])
+
+    def test_a_kind_list_built_by_a_comprehension_is_resolved_from_the_fork_module(self):
+        module = (
+            "from sqlglot.benchbox.kinds import KINDS\n"
+            "from sqlglot.generators.ext import Gen as UpstreamGen\n\n\n"
+            "class Gen(UpstreamGen):\n    TRANSFORMS = {**{k: mine for k in KINDS}}\n"
+        )
+        root = self.repository(
+            module, {"sqlglot/benchbox/kinds.py": "KINDS = (exp.Var, exp.Std)\n"}
+        )
+        [extension] = drift.extensions(root)
+        self.assertEqual(extension.transforms, {"Var", "Std"})
+
+    def test_a_helper_behind_a_replaced_entry_is_reported(self):
+        module = (
+            "from sqlglot.generators.ext import Gen as UpstreamGen\n\n\n"
+            "class Gen(UpstreamGen):\n    TRANSFORMS = {k: v for k, v in "
+            "UpstreamGen.TRANSFORMS.items() if k != exp.A}\n"
+        )
+        before = (
+            "def _cmp(op):\n    return op\n\n\nclass Gen:\n    TRANSFORMS = {\n"
+            '        exp.A: _cmp("="),\n        exp.B: other,\n    }\n'
+        )
+        root = self.repository(module)
+        old = self.commit(root, before)
+        found = drift.report(
+            root, old, self.commit(root, before.replace("return op", "return op + 1"))
+        )
+        self.assertEqual([item.names for item in found], [("_cmp",)])
 
     def test_the_same_revision_on_both_sides_says_there_is_nothing(self):
         found = drift.report(ROOT, "HEAD", "HEAD")

@@ -342,7 +342,7 @@ runs them on chDB, DuckDB, StarRocks and Doris.
 alias inlining, column qualification, one-row sources for FROM-less selects, literal-subquery naming, grouped
 scalar subqueries, ordered list aggregates). Behavior that belongs to one dialect's output is generator behavior and
 a carried patch: `empty-group-by-generator` (a `SUPPORTS_EMPTY_GROUP_BY` flag in the base generator, off for
-Snowflake and Spark; the SQLite generator module turns it off for SQLite). The DataFusion generator is a new file, so it needs no patch. `tests/test_benchbox_compat_engines.py` proves each piece on the engines in ENGINE-GAPS.md.
+Snowflake and Spark; SQLite leaves it on, because upstream's SQLite `group_sql` drops the `GROUP BY ()` of a global aggregate and the SQLite generator module rewrites a global `HAVING` into a subquery). The DataFusion generator is a new file, so it needs no patch. `tests/test_benchbox_compat_engines.py` proves each piece on the engines in ENGINE-GAPS.md.
 BigQuery rejects a non-default `NULLS FIRST`/`LAST` in the window `ORDER BY` of `FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE`
 unless the frame is an explicit `ROWS` frame; the BigQuery generator drops the clause when the key is also a `PARTITION BY`
 key and otherwise sorts on `key IS NULL` first. Upstream does this itself from v30.35.0 (tobymao/sqlglot#9323); before
@@ -415,8 +415,8 @@ silently keeps its own version. Two gates stand in for the conflict.
   the move changed nothing. A difference fails CI. After an intended change, rerecord with
   `python -m tests.test_sqlite_identity --record` and review the fixture diff line by line: every
   changed line is a change in what BenchBox's SQLite output says. The SQLite-against-DuckDB row
-  tests (`requires_engine` tests in `tests/test_sqlite_generator.py` and
-  `tests/dialects/test_sqlite.py`) are the second gate.
+  tests (the `requires_engine` tests in `tests/test_sqlite_generator.py`, with the
+  other SQLite-against-DuckDB suites in `benchbox-engines.yml`) are the second gate.
 - **Drift report.** `downstream/drift.py` reads the module's own AST: the members it defines
   (methods and class attributes), the `TRANSFORMS` entries it removes, replaces or wraps (every
   `exp.X` in its `TRANSFORMS` and in `Upstream.TRANSFORMS[exp.X]`), the upstream members it calls
@@ -450,7 +450,7 @@ update the module; or the change does not affect the fork's output, with the rea
 `tests.test_sqlite_identity`, `tests.test_sqlite_generator`, `tests.dialects.test_sqlite` and the
 engine tests. Rerecord the identity fixture only for an output change you intend, and say so in the
 pull request. A hunk that removes an imported name stops the module at import, so fix that first.
-What the report cannot see: a change to the base `Generator` in `sqlglot/generator.py` that the
+What the report also follows: a hunk in the upstream `TRANSFORMS` entry of a kind the module overrides by a `<kind>_sql` method (upstream's entry would win over the method), and in the top-level helpers the replaced entries name (`_comparison_sql` for the comparison kinds). What the report cannot see: a change to the base `Generator` in `sqlglot/generator.py` that the
 module reaches through `generator.Generator.<name>` or `super()`, and the carried test patch
 `sqlite-test-expectations` and the non-SQLite generator patches, which still conflict in the
 ordinary way.
@@ -495,7 +495,7 @@ operand is already REAL (a decimal literal, a CAST to a real type, `AVG`, arithm
 one) or both operands are integer by syntax (integer literals, CASTs to an integer type, arithmetic over
 them), which keep the source's truncating division: `2020 / 3` from PostgreSQL stays 673. That is the
 SQLite generator module's `div_sql` (formerly the carried patch `sqlite-exact-integer-division`; TPC-DS Q21's `inv_after / inv_before`
-is two integer SUMs); `tests/dialects/test_sqlite.py` executes the Q21 shape on SQLite and DuckDB.
+is two integer SUMs); `tests/test_sqlite_generator.py` executes the Q21 shape on SQLite and DuckDB.
 
 Every other target whose `/` truncates integers (the dialects with `TYPED_DIVISION`: PostgreSQL and its family, DataFusion,
 Redshift, T-SQL, Fabric, Presto, Trino, Athena, Teradata, Drill and Dremio) needs the same exact quotient for a

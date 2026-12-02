@@ -504,7 +504,11 @@ def main() -> None:
     if args.action == "latest":
         return latest(ROOT)
     if args.action == "drift":
-        print(drift.render(drift.report(ROOT, args.old, args.new), args.old, args.new), end="")
+        try:
+            found = drift.report(ROOT, args.old, args.new)
+        except subprocess.CalledProcessError as error:
+            sys.exit(f"drift stopped: git could not read {args.old} or {args.new}: {error}")
+        print(drift.render(found, args.old, args.new), end="")
         return
     if args.action == "auto":
         report = auto(ROOT, args.tag, args.work_dir.resolve())

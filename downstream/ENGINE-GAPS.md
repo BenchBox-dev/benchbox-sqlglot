@@ -376,7 +376,7 @@ ClickHouse.
   `SQLite DATE() may discard the time in interval arithmetic.`; at the default unsupported level that is only
   a warning, so the query runs. A CAST to TIMESTAMP, or `qualify` plus `annotate_types` with a schema, writes
   `DATETIME()` and returns DuckDB's rows (`test_typed_timestamp_plus_interval_keeps_the_time` in
-  `tests/dialects/test_sqlite.py`); `annotate_types` alone does not type an unqualified column. The owner
+  `tests/test_sqlite_generator.py`); `annotate_types` alone does not type an unqualified column. The owner
   chose on 2026-12-01 to fail loudly rather than guess the type: since BenchBox-dev/BenchBox#4600, BenchBox's
   SQLite translation refuses a query that reports this message, raising `SqliteTimeDroppingIntervalError`.
   The message text is pinned by `test_interval_arithmetic_unknown_type_warning_text`, because that guard
