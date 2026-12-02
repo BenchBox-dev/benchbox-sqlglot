@@ -98,15 +98,10 @@
       "title": "Activate the hosted review gate on the fork: environment, secrets, App install and ruleset"
     },
     "fork-theseus-review-wiring-20261201": {
-      "claim": {
-        "expires_at": "2026-12-03T00:04:23Z",
-        "generation": "4ac213b65b16495780842a9dcd2681f1",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506"
-      },
+      "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "active",
+      "status": "done",
       "title": "Wire the Theseus reviewer into the fork so every PR into main needs a SHIP verdict"
     },
     "fork-workflow-actions-run-on-deprecated-node20-20261117": {
