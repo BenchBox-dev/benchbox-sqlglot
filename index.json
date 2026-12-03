@@ -160,6 +160,13 @@
       "status": "done",
       "title": "Fork workflows pin actions that GitHub forces from Node.js 20 onto Node.js 24"
     },
+    "hand-refresh-v30-37-0-20261203": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Hand refresh onto upstream v30.37.0 (doris-starrocks-named-windows conflict), due 2026-12-10"
+    },
     "local-mypy-parity-with-ci-python39-20261203": {
       "claim": null,
       "needs": [],
