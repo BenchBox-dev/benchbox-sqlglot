@@ -129,7 +129,7 @@
       "needs": [],
       "priority": "low",
       "status": "open",
-      "title": "Prune stale fork branches (97 remote, about 55 local) and refresh the primary checkout"
+      "title": "Prune stale fork branches and refresh the primary checkout (counts measured at work time)"
     },
     "fork-theseus-pin-client-id-migration-20261203": {
       "claim": null,
