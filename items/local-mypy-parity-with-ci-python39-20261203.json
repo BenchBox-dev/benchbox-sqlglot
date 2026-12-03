@@ -1,7 +1,7 @@
 {
   "acceptance": [
     "On a branch that reintroduces the #200 lambda (`re.sub(r\"`[^`\\n]*`\", lambda span: bump(span.group(0)), line)`), the documented local command fails with the same error CI reported; on main it passes apart from the local-only dateutil stub.",
-    "MAINTAINING.md names the command and says which CI job it mirrors (Python and mypy versions read from the workflow).",
+    "MAINTAINING.md names the command and says which CI job it mirrors (Python and mypy versions read from `setup.py`'s dev extras and `.pre-commit-config.yaml`).",
     "Merged with a hosted SHIP; no upstream-owned file changed without an infrastructure entry."
   ],
   "context": "Observed on fork PR #200 (fix commit 4c24bcfd).",
@@ -21,6 +21,14 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "e0e30f20bd65456aacfe3249466ad74f",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-03T18:03:53Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "9b620b7710544b2b9def41e14f0834ca",
       "session_id": "89a3c703264a431490f08b5cc9183389"
     }
   ]
