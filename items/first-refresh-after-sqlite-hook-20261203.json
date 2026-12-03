@@ -4,7 +4,7 @@
     "Every upstream hunk in `sqlglot/generators/sqlite.py` between the two tags is checked against the drift report: each one inside an overridden or wrapped member is listed, and none is missing (or a defect item exists).",
     "The refresh (bypass merge or hand refresh with a hosted SHIP) merged, tests.test_sqlite_identity passed on it in both builds, and the delivery run after it succeeded; the result is cross-referenced on BenchBox item sqlglot-e2e-first-release-certification."
   ],
-  "context": "Waits for an upstream sqlglot tag newer than v30.36.0 (none as of 2026-12-03). Successor check of sqlite-generator-hook-adoption-20261202 (done).",
+  "context": "Waits for an upstream sqlglot tag newer than v30.36.0 (none as of 2026-12-03). Successor check of sqlite-generator-hook-adoption-20261202 (done).\n\nBlocked 2026-12-03: waiting for an upstream sqlglot tag newer than v30.36.0; unblock when `git ls-remote --tags https://github.com/tobymao/sqlglot` lists one.",
   "description": "## Problem\nFork PR #202 moved the SQLite generator logic behind a one-line hook and added a drift report (`downstream/drift.py`). Its tests replay v30.35.0 -> v30.36.0, but no real refresh has run through the controller since: v30.36.0 is still upstream's newest tag, and `refresh candidate` refuses a tag that is not newer than the base. Unobserved in production: the hook patch applying strictly to a new tag; the controller computing the drift report and routing a non-empty report as outcome `drift` (issue, hand review) and an empty one as a conflict-free refresh PR; the drift section appearing in the refresh PR or issue body; the identity test on the new tag.\n\n## Change\nWhen upstream publishes the next tag, let the controller act on its own (no manual dispatch unless the schedule has not started it within 24 hours of the tag; record either way). Then record: the controller outcome; the drift report contents; for `drift` or a conflict, the hand refresh per MAINTAINING.md (5 working days, `## Hand refresh effort`, each drift hunk compared with `sqlglot/generators/sqlite_benchbox.py`, decision recorded per hunk); for a conflict-free refresh, that the PR merged through the review bypass and delivery followed.\n\n## Decision gates\n- A drift hunk that changes behaviour the fork overrides: deciding whether to adopt upstream's change or keep the fork's is the owner's call when it changes generated SQL.\n- If the drift report misses an upstream change inside an overridden member (found by reading the tag's diff of `sqlglot/generators/sqlite.py`), stop and file a defect before merging the refresh.\n\n## Guardrails\n- Work in a dedicated worktree (`../sqlglot.wt-<slug>`) from a fresh `origin/main`; never edit the primary checkout.\n- Commit as Joe Harris <joeharris76@gmail.com> (check the effective identity and its origin first); stage paths explicitly (never `git add -A`); Conventional Commit subjects ending ` CLAUDE`.\n- Before opening a PR run, once: `uvx -q ruff@0.15.6 check` and `format --check`; mypy as CI runs it on BOTH Python 3.11 with mypy 2.x (`uv run --no-project --python 3.11 --with 'mypy>=2.4.0' --with pytest --with duckdb --with pyyaml --with types-pytz --with types-PyYAML -q mypy sqlglot tests`) and Python 3.9 with mypy 1.x (same command with `--python 3.9 --with 'mypy>=1.0'`), reading the whole error list; the targeted tests; and any patch replay from a fresh clone, never from a working checkout.\n- Merge only after the hosted `review-gate` status, posted by the benchbox-review App, is success (SHIP) on the exact head merged, and required CI passes. Merge with `gh pr merge N -R BenchBox-dev/benchbox-sqlglot --merge --match-head-commit <that sha> --delete-branch`.\n- Owner-only: agents never post `Stand-in review: APPROVE`, `Review adjudication:` or `Review backoff reset:` comments and never run `local-review --adjudicate`. A disputed finding goes through `--rebuttals`; a maintained or escalated finding stops the work and goes to the owner.\n- No change to generated SQL for any dialect and no posts to tobymao/sqlglot without the owner's approval in a choice dialog.\n- Report only what was observed; name anything not run.",
   "sessions": [
     {
@@ -13,6 +13,14 @@
       "client": "omp-coding-agent",
       "op": "create",
       "op_id": "fe3c8606c5d0409494bafaeb284caf5d",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-03T17:49:58Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "30f56cc37c1646f99b16c78e58b6d2d3",
       "session_id": "89a3c703264a431490f08b5cc9183389"
     }
   ]
