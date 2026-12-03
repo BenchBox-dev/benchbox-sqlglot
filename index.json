@@ -87,6 +87,13 @@
       "status": "done",
       "title": "Drift check reports only the first failing carried patch and closes issues for patches that still fail"
     },
+    "fork-maintaining-review-section-after-activation-20261203": {
+      "claim": null,
+      "needs": [],
+      "priority": "low",
+      "status": "open",
+      "title": "MAINTAINING.md still describes the review ruleset as future and the local review as the merge rule"
+    },
     "fork-scheduled-runs-dropped-and-late-20261203": {
       "claim": null,
       "needs": [],
