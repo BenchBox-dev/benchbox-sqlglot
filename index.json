@@ -133,7 +133,7 @@
       "claim": null,
       "needs": [],
       "priority": "low",
-      "status": "open",
+      "status": "blocked",
       "title": "Move the fork's review wiring to a Theseus release that uses client-id, and deliver the App client ID"
     },
     "fork-theseus-review-activation-20261201": {
