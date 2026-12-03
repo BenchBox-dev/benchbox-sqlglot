@@ -1,0 +1,19 @@
+{
+  "acceptance": [
+    "A classification table of all remote and local branches (name, class, PR, last commit date) is recorded in the item's context.",
+    "Only owner-approved branches are deleted; `git ls-remote --heads` afterwards shows the expected set, with todo-state, main and every open-PR branch present.",
+    "The primary checkout's main equals origin/main, and it has no local branch whose PR merged."
+  ],
+  "context": "Noted during worktree cleanup on 2026-12-02.",
+  "description": "## Problem\nThe fork has 97 remote branches besides main and todo-state (38 fix/, 24 feat/, 14 release/, 10 upstream/, others), many from merged or abandoned work, and the primary checkout `/Users/joe/Developer/sqlglot` holds about 55 local branches and sits 448 commits behind origin/main (2026-12-02). Stale branches slow fetches (every delivery checkout fetches them all), confuse `refresh` tooling searches, and hide live work.\n\n## Change\n1. Classify every remote and local branch: PR merged; PR closed unmerged; no PR but contained in main; no PR and not contained (live or abandoned); special (todo-state, release/*, upstream/* if any tooling or provenance reads them; check downstream/*.py, workflows and MAINTAINING.md).\n2. Put the list of proposed deletions to the owner in a choice dialog, grouped by class.\n3. Delete only approved branches; fast-forward the primary checkout's main (no other change to the primary checkout).\n\n## Decision gates\n- No remote branch deletion without the owner's approval; never delete todo-state, main, or a branch with an open PR.\n- release/* and upstream/* stay until the classification shows no tool or provenance record reads them.\n\n## Guardrails\n- Work in a dedicated worktree (`../sqlglot.wt-<slug>`) from a fresh `origin/main`; never edit the primary checkout.\n- Commit as Joe Harris <joeharris76@gmail.com> (check the effective identity and its origin first); stage paths explicitly (never `git add -A`); Conventional Commit subjects ending ` CLAUDE`.\n- Before opening a PR run, once: `uvx -q ruff@0.15.6 check` and `format --check`; mypy as CI runs it on BOTH Python 3.11 with mypy 2.x (`uv run --no-project --python 3.11 --with 'mypy>=2.4.0' --with pytest --with duckdb --with pyyaml --with types-pytz --with types-PyYAML -q mypy sqlglot tests`) and Python 3.9 with mypy 1.x (same command with `--python 3.9 --with 'mypy>=1.0'`), reading the whole error list; the targeted tests; and any patch replay from a fresh clone, never from a working checkout.\n- Merge only after the hosted `review-gate` status, posted by the benchbox-review App, is success (SHIP) on the exact head merged, and required CI passes. Merge with `gh pr merge N -R BenchBox-dev/benchbox-sqlglot --merge --match-head-commit <that sha> --delete-branch`.\n- Owner-only: agents never post `Stand-in review: APPROVE`, `Review adjudication:` or `Review backoff reset:` comments and never run `local-review --adjudicate`. A disputed finding goes through `--rebuttals`; a maintained or escalated finding stops the work and goes to the owner.\n- No change to generated SQL for any dialect and no posts to tobymao/sqlglot without the owner's approval in a choice dialog.\n- Report only what was observed; name anything not run.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-03T17:49:49Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "70738ce9d8c34603913f71a002dd693c",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
