@@ -103,9 +103,11 @@
     },
     "first-refresh-after-sqlite-hook-20261203": {
       "claim": null,
-      "needs": [],
+      "needs": [
+        "hand-refresh-v30-37-0-20261203"
+      ],
       "priority": "medium",
-      "status": "blocked",
+      "status": "open",
       "title": "On the first upstream tag after v30.36.0, verify the SQLite hook, the drift report and its routing in a real refresh"
     },
     "fork-maintaining-review-section-after-activation-20261203": {
