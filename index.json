@@ -125,6 +125,13 @@
       "status": "done",
       "title": "Fork workflows pin actions that GitHub forces from Node.js 20 onto Node.js 24"
     },
+    "local-mypy-parity-with-ci-python39-20261203": {
+      "claim": null,
+      "needs": [],
+      "priority": "low",
+      "status": "open",
+      "title": "Documented local mypy check misses errors CI's Python 3.9 job (mypy 1.x) reports"
+    },
     "merged-refresh-branches-never-deleted-20261112": {
       "claim": null,
       "needs": [],

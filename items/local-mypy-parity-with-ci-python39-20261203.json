@@ -1,0 +1,19 @@
+{
+  "acceptance": [
+    "On a branch that reintroduces the #200 lambda (`re.sub(r\"`[^`\\n]*`\", lambda span: bump(span.group(0)), line)`), the documented local command fails with the same error CI reported; on main it passes apart from the local-only dateutil stub.",
+    "MAINTAINING.md names the command and says which CI job it mirrors (Python and mypy versions read from the workflow).",
+    "Merged with a hosted SHIP; no upstream-owned file changed without an infrastructure entry."
+  ],
+  "context": "Observed on fork PR #200 (fix commit 4c24bcfd).",
+  "description": "## Problem\nFork PR #200 passed the documented local check (Python 3.11, mypy>=2.4) but failed all seven `run-checks` jobs: CI's style step, on Python 3.9 with mypy 1.x, typed a `re.sub` lambda callback against the bytes overload (`downstream/refresh.py:221: Argument 1 to \"bump\" has incompatible type \"bytes\"`). The local command in the fork's agent briefs and tracker guardrails covers only mypy 2.x, and `make check` runs whatever mypy the environment has. The fork's Makefile notes mypy 2.4+ dropped Python 3.9.\n\n## Change\nGive maintainers one command that reproduces CI's style step locally on both interpreters (for example a `make` target or a documented pair of `uv run` commands: 3.11 with mypy>=2.4 and 3.9 with mypy 1.x, each running `mypy sqlglot tests`), and document it in `downstream/MAINTAINING.md` where checks are listed. Read CI's `run-checks` job to match its mypy version and Python exactly rather than guessing.\n\n## Decision gates\n- Changing `Makefile` or `.pre-commit-config.yaml` edits upstream-owned files: prefer documentation or a fork-owned script; if an upstream-owned file must change, it needs an infrastructure entry in `downstream/patches.json` and the owner's agreement.\n\n## Guardrails\n- Work in a dedicated worktree (`../sqlglot.wt-<slug>`) from a fresh `origin/main`; never edit the primary checkout.\n- Commit as Joe Harris <joeharris76@gmail.com> (check the effective identity and its origin first); stage paths explicitly (never `git add -A`); Conventional Commit subjects ending ` CLAUDE`.\n- Before opening a PR run, once: `uvx -q ruff@0.15.6 check` and `format --check`; mypy as CI runs it on BOTH Python 3.11 with mypy 2.x (`uv run --no-project --python 3.11 --with 'mypy>=2.4.0' --with pytest --with duckdb --with pyyaml --with types-pytz --with types-PyYAML -q mypy sqlglot tests`) and Python 3.9 with mypy 1.x (same command with `--python 3.9 --with 'mypy>=1.0'`), reading the whole error list; the targeted tests; and any patch replay from a fresh clone, never from a working checkout.\n- Merge only after the hosted `review-gate` status, posted by the benchbox-review App, is success (SHIP) on the exact head merged, and required CI passes. Merge with `gh pr merge N -R BenchBox-dev/benchbox-sqlglot --merge --match-head-commit <that sha> --delete-branch`.\n- Owner-only: agents never post `Stand-in review: APPROVE`, `Review adjudication:` or `Review backoff reset:` comments and never run `local-review --adjudicate`. A disputed finding goes through `--rebuttals`; a maintained or escalated finding stops the work and goes to the owner.\n- No change to generated SQL for any dialect and no posts to tobymao/sqlglot without the owner's approval in a choice dialog.\n- Report only what was observed; name anything not run.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-03T17:49:36Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "880429b942c34d2db4941a1909f1e1df",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
