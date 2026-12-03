@@ -122,6 +122,13 @@
       "status": "open",
       "title": "Fork scheduled workflows start hours late or not at all: measure, document the real latency, and decide on another trigger"
     },
+    "fork-theseus-pin-client-id-migration-20261203": {
+      "claim": null,
+      "needs": [],
+      "priority": "low",
+      "status": "open",
+      "title": "Move the fork's review wiring to a Theseus release that uses client-id, and deliver the App client ID"
+    },
     "fork-theseus-review-activation-20261201": {
       "claim": null,
       "needs": [

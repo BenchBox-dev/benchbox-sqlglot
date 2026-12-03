@@ -1,0 +1,19 @@
+{
+  "acceptance": [
+    "The fork pins a Theseus release whose workflows use client-id; tests/test_review_wiring.py passes.",
+    "`theseus infra status --config .github/review.yml` exits 0 including the client ID, and a second `infra setup` plans nothing.",
+    "A review-verdict sweep and a PR review on the fork succeed after the move, with no app-id deprecation warning in their logs."
+  ],
+  "context": "Blocked on BenchBox item github-app-token-client-id-migration-20261120 (cross-tracker).",
+  "description": "## Problem\nThe fork's review callers pin Theseus 0.2.24 (6760270). Its reusable workflows call actions/create-github-app-token with the deprecated `app-id` input (warning in every fork sweep, e.g. run 46931142139). When the action removes `app-id`, every fork review breaks. The cross-repository fix is BenchBox item github-app-token-client-id-migration-20261120 (Theseus main still uses `app-id` at review.yml:239, :546, :558 as of 2026-12-03; latest release v0.2.25).\n\n## Change\nAfter Theseus ships a release that reads the App client ID: store the benchbox-review App's client ID for the fork the way that release expects (secret or variable), add it to `.github/review.yml`'s `infra:` section so `theseus infra setup` delivers it, move the fork's pin (both callers, `theseus_ref` and `.github/theseus-lock.json` as one commit; `tests/test_review_wiring.py`), run `theseus infra setup` (dry run, then `--apply`), and show a review run with no deprecation warning.\n\n## Decision gates\n- Blocked until the Theseus release exists. If storing the client ID needs an owner console action, ask first.\n- The pin move is a gate-path change: it is reviewed by the currently pinned review, never hand-edited around it.\n\n## Guardrails\n- Work in a dedicated worktree (`../sqlglot.wt-<slug>`) from a fresh `origin/main`; never edit the primary checkout.\n- Commit as Joe Harris <joeharris76@gmail.com> (check the effective identity and its origin first); stage paths explicitly (never `git add -A`); Conventional Commit subjects ending ` CLAUDE`.\n- Before opening a PR run, once: `uvx -q ruff@0.15.6 check` and `format --check`; mypy as CI runs it on BOTH Python 3.11 with mypy 2.x (`uv run --no-project --python 3.11 --with 'mypy>=2.4.0' --with pytest --with duckdb --with pyyaml --with types-pytz --with types-PyYAML -q mypy sqlglot tests`) and Python 3.9 with mypy 1.x (same command with `--python 3.9 --with 'mypy>=1.0'`), reading the whole error list; the targeted tests; and any patch replay from a fresh clone, never from a working checkout.\n- Merge only after the hosted `review-gate` status, posted by the benchbox-review App, is success (SHIP) on the exact head merged, and required CI passes. Merge with `gh pr merge N -R BenchBox-dev/benchbox-sqlglot --merge --match-head-commit <that sha> --delete-branch`.\n- Owner-only: agents never post `Stand-in review: APPROVE`, `Review adjudication:` or `Review backoff reset:` comments and never run `local-review --adjudicate`. A disputed finding goes through `--rebuttals`; a maintained or escalated finding stops the work and goes to the owner.\n- No change to generated SQL for any dialect and no posts to tobymao/sqlglot without the owner's approval in a choice dialog.\n- Report only what was observed; name anything not run.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:b044c55c5b742c4a0aecc506",
+      "at": "2026-12-03T17:49:46Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "aeb8541a9c364185ace733024ef8d141",
+      "session_id": "89a3c703264a431490f08b5cc9183389"
+    }
+  ]
+}
