@@ -75,7 +75,9 @@
     },
     "doris-order-by-projection-alias-engine-check-20261203": {
       "claim": null,
-      "needs": [],
+      "needs": [
+        "hand-refresh-v30-37-0-20261203"
+      ],
       "priority": "low",
       "status": "open",
       "title": "Doris: prove a projection alias inside an ORDER BY expression executes (TPC-DS Q36 shape)"
