@@ -87,6 +87,13 @@
       "status": "done",
       "title": "Drift check reports only the first failing carried patch and closes issues for patches that still fail"
     },
+    "fork-scheduled-runs-dropped-and-late-20261203": {
+      "claim": null,
+      "needs": [],
+      "priority": "medium",
+      "status": "open",
+      "title": "Fork scheduled workflows start hours late or not at all: measure, document the real latency, and decide on another trigger"
+    },
     "fork-theseus-review-activation-20261201": {
       "claim": null,
       "needs": [
