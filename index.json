@@ -109,7 +109,7 @@
         "hand-refresh-v30-37-0-20261203"
       ],
       "priority": "medium",
-      "status": "open",
+      "status": "blocked",
       "title": "On the first upstream tag after v30.36.0, verify the SQLite hook, the drift report and its routing in a real refresh"
     },
     "fork-maintaining-review-section-after-activation-20261203": {
