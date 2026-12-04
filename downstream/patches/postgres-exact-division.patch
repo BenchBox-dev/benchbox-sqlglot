@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index c7df44fc7..cb063a32a 100644
+index 474c7eb5c..6a0bfb6f2 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -8,6 +8,7 @@ from decimal import Decimal
@@ -31,10 +31,10 @@ index c7df44fc7..cb063a32a 100644
          self.nullif_zero_divisor(expression)
  
 diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
-index 7c63ab272..eb63114b6 100644
+index be37c6e9c..c528e0a5d 100644
 --- a/sqlglot/generators/postgres.py
 +++ b/sqlglot/generators/postgres.py
-@@ -294,6 +294,7 @@ class PostgresGenerator(generator.Generator):
+@@ -302,6 +302,7 @@ class PostgresGenerator(generator.Generator):
      TRY_SUPPORTED = False
      SUPPORTS_DECODE_CASE = False
      SUPPORTS_MULTI_ARG_CHR = False

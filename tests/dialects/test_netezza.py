@@ -165,7 +165,7 @@ class TestNetezza(Validator):
                 "snowflake": "SELECT DATEDIFF(DAY, b, a)",
                 "databricks": "SELECT DATEDIFF(DAY, b, a)",
                 "starrocks": "SELECT DATE_DIFF('DAY', a, b)",
-                "doris": "SELECT DATEDIFF(a, b)",
+                "doris": "SELECT TIMESTAMPDIFF(DAY, b, a)",
                 "postgres": "SELECT CAST(EXTRACT(epoch FROM CAST(a AS TIMESTAMP) - CAST(b AS TIMESTAMP)) / 86400 AS BIGINT)",
             },
         )

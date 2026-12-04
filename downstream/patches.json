@@ -2,11 +2,11 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.36.0.3",
+  "version": "30.37.0.1",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
-    "tag": "v30.36.0",
-    "sha": "e356698c9e1e485d9623589ae438f316f672700b"
+    "tag": "v30.37.0",
+    "sha": "a7124cf8e695a28cdac946837111949d55ed20d2"
   },
   "infrastructure": [
     {
@@ -1250,21 +1250,11 @@
     {
       "id": "doris-array-size",
       "source": "a0600f327bae0993a0281d22ef6eac4072fe6862",
-      "status": "carried",
-      "upstream_state": "not_offered",
-      "upstream_reason": "Doris has no ARRAY_LENGTH function (it provides ARRAY_SIZE, SIZE and CARDINALITY), while the base generator writes exp.ArraySize as ARRAY_LENGTH; a one-line ARRAY_SIZE_NAME override like the Hive, Presto and Snowflake generators carry. Not offered yet.",
-      "depends": [
-        "empty-group-by-generator",
-        "doris-starrocks-named-windows"
-      ],
-      "paths": [
-        "sqlglot/generators/doris.py"
-      ],
+      "status": "upstreamed",
       "tests": [
         "tests.test_benchbox_doris_starrocks_generators"
       ],
-      "reason": "The Doris generator writes exp.ArraySize as ARRAY_SIZE. Before, a PostgreSQL-dialect CARDINALITY(array) reached Doris as ARRAY_LENGTH(array), which Doris rejects with errCode = 2, detailMessage = Can not found function 'ARRAY_LENGTH' (read_primitives array_length on Doris). StarRocks keeps ARRAY_LENGTH, which it supports.",
-      "patch": "downstream/patches/doris-array-size.patch"
+      "reason": "Upstream afaf3cd4b (v30.37.0) sets ARRAY_SIZE_NAME = ARRAY_SIZE on DorisGenerator; carried tests pass unchanged on upstream. Retirement approved by the owner on 2026-12-03."
     }
   ]
 }

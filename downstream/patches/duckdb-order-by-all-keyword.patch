@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
-index b141791b6..3b27ad171 100644
+index 2bf002401..477d68042 100644
 --- a/sqlglot/generators/duckdb.py
 +++ b/sqlglot/generators/duckdb.py
-@@ -4724,6 +4724,24 @@ class DuckDBGenerator(generator.Generator):
+@@ -4756,6 +4756,24 @@ class DuckDBGenerator(generator.Generator):
          # UNHEX('FF') correctly produces blob \xFF in DuckDB
          return super().hexstring_sql(expression, binary_function_repr="UNHEX")
  
@@ -28,7 +28,7 @@ index b141791b6..3b27ad171 100644
          unit = expression.args.get("unit")
          date = expression.this
 diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
-index e6938b96a..476856767 100644
+index de4e37a98..80d12e29a 100644
 --- a/tests/dialects/test_duckdb.py
 +++ b/tests/dialects/test_duckdb.py
 @@ -585,6 +585,57 @@ class TestDuckDB(Validator):

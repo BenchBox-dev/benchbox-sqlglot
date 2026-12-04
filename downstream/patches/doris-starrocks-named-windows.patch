@@ -1,19 +1,10 @@
 diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
-index 0974fd960..edb19ab69 100644
+index 8652925ea..251de9719 100644
 --- a/sqlglot/generators/doris.py
 +++ b/sqlglot/generators/doris.py
-@@ -2,7 +2,7 @@ from __future__ import annotations
- 
- import typing as t
- 
--from sqlglot import exp
-+from sqlglot import exp, transforms
- from sqlglot.dialects.dialect import (
-     approx_count_distinct_sql,
-     no_filter_sql,
-@@ -590,6 +590,12 @@ class DorisGenerator(MySQLGenerator):
-         "year",
-     }
+@@ -612,6 +612,12 @@ class DorisGenerator(MySQLGenerator):
+             expression.set("side", "LEFT")
+         return super().join_sql(expression, join_op=join_op)
  
 +    def select_sql(self, expression: exp.Select) -> str:
 +        # Doris rejects the WINDOW clause, so named windows are inlined (in place). This runs
