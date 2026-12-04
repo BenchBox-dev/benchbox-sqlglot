@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index cb063a32a..4274a9d99 100644
+index 6a0bfb6f2..2d5349eef 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -301,6 +301,10 @@ class Generator:
@@ -132,10 +132,10 @@ index cb063a32a..4274a9d99 100644
  
          with_fill = self.sql(expression, "with_fill")
 diff --git a/tests/dialects/test_bigquery.py b/tests/dialects/test_bigquery.py
-index 3f56b4ecb..948fee8df 100644
+index bed860818..4d0ff9629 100644
 --- a/tests/dialects/test_bigquery.py
 +++ b/tests/dialects/test_bigquery.py
-@@ -3361,29 +3361,56 @@ OPTIONS (
+@@ -3379,29 +3379,56 @@ OPTIONS (
          )
  
      def test_null_ordering(self):
@@ -228,7 +228,7 @@ index e3414abca..f8f9a237b 100644
              (
                  "",
 diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
-index 476856767..91e805195 100644
+index 80d12e29a..14bc81fe1 100644
 --- a/tests/dialects/test_duckdb.py
 +++ b/tests/dialects/test_duckdb.py
 @@ -786,7 +786,7 @@ class TestDuckDB(Validator):
@@ -241,10 +241,10 @@ index 476856767..91e805195 100644
                  "mysql": "SELECT SUM(X) OVER (ORDER BY CASE WHEN x IS NULL THEN 1 ELSE 0 END, x)",
              },
 diff --git a/tests/dialects/test_mysql.py b/tests/dialects/test_mysql.py
-index 1ae232ceb..053d8d9cb 100644
+index dd06c0634..0535a6164 100644
 --- a/tests/dialects/test_mysql.py
 +++ b/tests/dialects/test_mysql.py
-@@ -2442,10 +2442,14 @@ COMMENT='客户账户表'"""
+@@ -2443,10 +2443,14 @@ COMMENT='客户账户表'"""
  
      def test_ignore_respect_nulls(self):
          self.validate_all(
@@ -260,7 +260,7 @@ index 1ae232ceb..053d8d9cb 100644
              write={
                  "mysql": "SELECT FIRST_VALUE(col1) OVER (ORDER BY col2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM table1",
                  "oracle": "SELECT FIRST_VALUE(col1) OVER (ORDER BY col2 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM table1",
-@@ -2464,10 +2468,14 @@ COMMENT='客户账户表'"""
+@@ -2465,10 +2469,14 @@ COMMENT='客户账户表'"""
          )
  
          self.validate_all(

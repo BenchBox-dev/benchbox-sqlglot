@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index 4274a9d99..2314ddfdc 100644
+index 2d5349eef..c4156d372 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -301,6 +301,12 @@ class Generator:

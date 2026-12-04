@@ -36,7 +36,7 @@ index 16bcf6c96..f31f6b9e3 100644
  
  MODULE_BY_DIALECT = {name: name.lower() for name in DIALECTS}
 diff --git a/sqlglot/dialects/dialect.py b/sqlglot/dialects/dialect.py
-index 344a6224a..89b2196f5 100644
+index 200775468..5dc009b12 100644
 --- a/sqlglot/dialects/dialect.py
 +++ b/sqlglot/dialects/dialect.py
 @@ -106,6 +106,7 @@ class Dialects(str, Enum):

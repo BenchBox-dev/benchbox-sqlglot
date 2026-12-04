@@ -23,10 +23,10 @@ index 0c60cfcf9..c025a0de3 100644
  
  class JarowinklerSimilarity(Expression, Func):
 diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
-index 3b27ad171..f91c86d43 100644
+index 477d68042..d43fa426a 100644
 --- a/sqlglot/generators/duckdb.py
 +++ b/sqlglot/generators/duckdb.py
-@@ -1754,7 +1754,6 @@ class DuckDBGenerator(generator.Generator):
+@@ -1770,7 +1770,6 @@ class DuckDBGenerator(generator.Generator):
          exp.EqualNull: lambda self, e: self.sql(
              exp.NullSafeEQ(this=e.this, expression=e.expression)
          ),
@@ -34,7 +34,7 @@ index 3b27ad171..f91c86d43 100644
          exp.GenerateDateArray: _generate_datetime_array_sql,
          exp.GenerateSeries: generate_series_sql("GENERATE_SERIES", "RANGE"),
          exp.GenerateTimestampArray: _generate_datetime_array_sql,
-@@ -2418,6 +2417,16 @@ class DuckDBGenerator(generator.Generator):
+@@ -2433,6 +2432,16 @@ class DuckDBGenerator(generator.Generator):
      _TRYCAST_DATE_SLASH_FMT = "%m/%d/%Y"
      _TRYCAST_DATE_MON_FMT = "%d-%b-%Y"
  

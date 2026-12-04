@@ -5,10 +5,13 @@ import typing as t
 from sqlglot import exp, transforms
 from sqlglot.dialects.dialect import (
     approx_count_distinct_sql,
+    map_date_part,
     no_filter_sql,
     property_sql,
     rename_func,
     time_format,
+    var_map_sql,
+    week_unit_to_dow,
     weekstart_unit_to_str,
 )
 from sqlglot.generators.mysql import MySQLGenerator
@@ -31,6 +34,7 @@ class DorisGenerator(MySQLGenerator):
         analyzer = self.sql(expression, "analyzer")
         return f"{sql} USING ANALYZER {analyzer}" if analyzer else sql
 
+    ARRAY_SIZE_NAME = "ARRAY_SIZE"
     LAST_DAY_SUPPORTS_DATE_PART = False
     NULL_ORDERING_SUPPORTED: bool | None = True
     SUPPORTS_ALTER_COLUMN_NULLABILITY = False
@@ -39,7 +43,6 @@ class DorisGenerator(MySQLGenerator):
     RENAME_TABLE_WITH_DB = False
     UPDATE_STATEMENT_SUPPORTS_FROM = True
     SUPPORTS_EMPTY_GROUP_BY = False
-    ARRAY_SIZE_NAME = "ARRAY_SIZE"
 
     TYPE_MAPPING = {
         **MySQLGenerator.TYPE_MAPPING,
@@ -61,12 +64,18 @@ class DorisGenerator(MySQLGenerator):
     TIMESTAMP_FUNC_TYPES: t.ClassVar[set[exp.DType]] = set()
 
     TRANSFORMS = {
-        **{k: v for k, v in MySQLGenerator.TRANSFORMS.items() if k != exp.ArrayAgg},
+        **{
+            k: v
+            for k, v in MySQLGenerator.TRANSFORMS.items()
+            if k not in (exp.ArrayAgg, exp.DateDiff, exp.JSONExtractScalar, exp.TryCast)
+        },
         exp.AddMonths: rename_func("MONTHS_ADD"),
         exp.ApproxDistinct: approx_count_distinct_sql,
         exp.ArgMax: rename_func("MAX_BY"),
         exp.ArgMin: rename_func("MIN_BY"),
         exp.ArrayFilter: lambda self, e: self.func("ARRAY_FILTER", e.expression, e.this),
+        exp.ArrayFirst: lambda self, e: self.func("ARRAY_FIRST", e.expression, e.this),
+        exp.ArrayLast: lambda self, e: self.func("ARRAY_LAST", e.expression, e.this),
         exp.ArrayToString: rename_func("ARRAY_JOIN"),
         exp.ArrayUniqueAgg: rename_func("COLLECT_SET"),
         exp.CurrentDate: lambda self, _: self.func("CURRENT_DATE"),
@@ -78,14 +87,20 @@ class DorisGenerator(MySQLGenerator):
         exp.GroupConcat: lambda self, e: self.func(
             "GROUP_CONCAT", e.this, e.args.get("separator") or exp.Literal.string(",")
         ),
-        exp.JSONExtractScalar: lambda self, e: self.func("JSON_EXTRACT", e.this, e.expression),
         exp.Lag: _lag_lead_sql,
         exp.Lead: _lag_lead_sql,
-        exp.Map: rename_func("ARRAY_MAP"),
+        exp.Map: var_map_sql,
         exp.Property: property_sql,
+        exp.Quantile: rename_func("PERCENTILE"),
         exp.RegexpLike: rename_func("REGEXP"),
         exp.RegexpSplit: rename_func("SPLIT_BY_STRING"),
         exp.SchemaCommentProperty: lambda self, e: self.naked_property(e),
+        exp.Select: transforms.preprocess(
+            [
+                transforms.eliminate_distinct_on,
+                transforms.unnest_generate_date_array_using_recursive_cte,
+            ]
+        ),
         exp.Split: rename_func("SPLIT_BY_STRING"),
         exp.StringToArray: rename_func("SPLIT_BY_STRING"),
         exp.StrToUnix: lambda self, e: self.func("UNIX_TIMESTAMP", e.this, self.format_time(e)),
@@ -100,6 +115,7 @@ class DorisGenerator(MySQLGenerator):
             "FROM_UNIXTIME", e.this, time_format("doris")(self, e)
         ),
         exp.UnixToTime: rename_func("FROM_UNIXTIME"),
+        exp.VarMap: var_map_sql,
     }
 
     # https://github.com/apache/doris/blob/e4f41dbf1ec03f5937fdeba2ee1454a20254015b/fe/fe-core/src/main/antlr4/org/apache/doris/nereids/DorisLexer.g4#L93
@@ -591,6 +607,11 @@ class DorisGenerator(MySQLGenerator):
         "year",
     }
 
+    def join_sql(self, expression: exp.Join, join_op: str | None = None) -> str:
+        if expression.is_semi_or_anti_join and not expression.side:
+            expression.set("side", "LEFT")
+        return super().join_sql(expression, join_op=join_op)
+
     def select_sql(self, expression: exp.Select) -> str:
         # Doris rejects the WINDOW clause, so named windows are inlined (in place). This runs
         # after whichever exp.Select preprocessing the generator inherits or defines.
@@ -616,11 +637,53 @@ class DorisGenerator(MySQLGenerator):
             self.unsupported("Cannot rewrite this aggregate FILTER for Doris")
             return super().filter_sql(expression)
 
-        expression = expression.copy()
-        if count_star:
-            # Rewrite COUNT(*) as COUNT(1) to avoid generating COUNT_IF, which Doris lacks.
-            expression.this.set("this", exp.Literal.number(1))
-        return no_filter_sql(self, expression)
+        return no_filter_sql(self, expression.copy())
+
+    def countif_sql(self, expression: exp.CountIf) -> str:
+        cond = expression.this
+        distinct = isinstance(cond, exp.Distinct)
+        arg = exp.If(this=cond.expressions[0] if distinct else cond, true=exp.Literal.number(1))
+        return self.func("COUNT", exp.Distinct(expressions=[arg]) if distinct else arg)
+
+    def jsonextractscalar_sql(self, expression: exp.JSONExtractScalar) -> str:
+        value = self.func("GET_JSON_STRING", expression.this, expression.expression)
+        if expression.args.get("scalar_only"):
+            kind = exp.JSONType(this=expression.this, expression=expression.expression)
+            return self.func("IF", kind.isin("array", "object"), exp.null(), value)
+        return value
+
+    def datediff_sql(self, expression: exp.DateDiff) -> str:
+        unit = map_date_part(expression.unit)
+        boundary = expression.args.get("date_part_boundary")
+        if not unit or (boundary and unit.name == "DAY"):
+            return MySQLGenerator.TRANSFORMS[exp.DateDiff](self, expression)
+
+        start, end = expression.expression, expression.this
+        if dow := week_unit_to_dow(unit):
+            unit = exp.var("WEEK")
+            if boundary and dow != 1:
+                # Align the requested week start with the Monday used by DATE_TRUNC.
+                shift = exp.Interval(this=exp.Literal.number(8 - dow), unit=exp.var("DAY"))
+                start, end = start + shift, end + shift
+
+        if unit.name == "MILLISECOND":
+            if boundary:
+                # Doris DATE_TRUNC stops at seconds. Count milliseconds from the earliest date.
+                origin = exp.Literal.string("0000-01-01")
+                end_ms = exp.func("MILLISECONDS_DIFF", end, origin)
+                start_ms = exp.func("MILLISECONDS_DIFF", start, origin)
+                return self.sql(exp.paren(end_ms - start_ms))
+            return self.func("MILLISECONDS_DIFF", end, start)
+
+        if unit.name in ("YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"):
+            if boundary:
+                # TIMESTAMPDIFF counts complete units. Truncating both operands counts boundaries.
+                start = exp.TimestampTrunc(this=start, unit=unit.copy())
+                end = exp.TimestampTrunc(this=end, unit=unit.copy())
+        elif unit.name != "MICROSECOND":
+            self.unsupported(f"Unsupported Doris date difference unit: {unit.name}")
+
+        return self.func("TIMESTAMPDIFF", unit, start, end)
 
     def array_sql(self, expression: exp.Array) -> str:
         args = expression.expressions
@@ -628,6 +691,31 @@ class DorisGenerator(MySQLGenerator):
         if has_single_query_arg and not expression.args.get("value_constructor"):
             self.unsupported("Doris does not support ARRAY constructors from a query")
         return self.func("ARRAY", *args)
+
+    def columndef_sql(self, expression: exp.ColumnDef, sep: str = " ") -> str:
+        parent = expression.parent
+        if isinstance(parent, exp.DataType) and parent.is_type(exp.DType.STRUCT):
+            sep = ": "
+        return super().columndef_sql(expression, sep)
+
+    def struct_sql(self, expression: exp.Struct) -> str:
+        fields = expression.expressions
+        if not any(isinstance(field, exp.PropertyEQ) for field in fields):
+            return self.func("STRUCT", *fields)
+
+        args: list[exp.Expr] = []
+        for i, field in enumerate(fields, 1):
+            if isinstance(field, exp.PropertyEQ):
+                key = field.this
+                if isinstance(key, exp.Identifier):
+                    key = exp.Literal.string(key.name)
+                elif not key.is_string:
+                    self.unsupported("Doris requires literal field names in NAMED_STRUCT")
+                args.extend((key, field.expression))
+            else:
+                args.extend((exp.Literal.string(f"col{i}"), field))
+
+        return self.func("NAMED_STRUCT", *args)
 
     def arrayagg_sql(self, expression: exp.ArrayAgg) -> str:
         name = "COLLECT_LIST" if expression.args.get("nulls_excluded") else "ARRAY_AGG"
@@ -704,3 +792,9 @@ class DorisGenerator(MySQLGenerator):
         if not isinstance(ancestor, exp.Select):
             sep = " "
         return super().table_sql(expression, sep=sep)
+
+    def tsordstodatetime_sql(self, expression: exp.TsOrDsToDatetime) -> str:
+        if expression.this.is_string:
+            # A TIMESTAMP literal infers fractional precision. A bare DATETIME cast uses zero.
+            return f"TIMESTAMP {self.sql(expression, 'this')}"
+        return super().tsordstodatetime_sql(expression)

@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index 61f0c2971..c7df44fc7 100644
+index a38403084..474c7eb5c 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -363,6 +363,9 @@ class Generator:
@@ -45,10 +45,10 @@ index 61f0c2971..c7df44fc7 100644
          if group_by_all is True:
              modifier = " ALL"
 diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
-index 35c46c451..0974fd960 100644
+index 5886e54aa..8652925ea 100644
 --- a/sqlglot/generators/doris.py
 +++ b/sqlglot/generators/doris.py
-@@ -38,6 +38,7 @@ class DorisGenerator(MySQLGenerator):
+@@ -42,6 +42,7 @@ class DorisGenerator(MySQLGenerator):
      WITH_PROPERTIES_PREFIX = "PROPERTIES"
      RENAME_TABLE_WITH_DB = False
      UPDATE_STATEMENT_SUPPORTS_FROM = True

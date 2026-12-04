@@ -1019,6 +1019,24 @@ LANGUAGE js AS
             },
         )
         self.validate_all(
+            "SELECT TIMESTAMP(DATETIME '2024-01-15 12:00:00', tz) FROM (SELECT '+05:30' AS tz)",
+            write={
+                "duckdb": "SELECT CAST('2024-01-15 12:00:00' AS TIMESTAMP) AT TIME ZONE "
+                r"REGEXP_REPLACE(tz, '^(?:UTC)?([+-])', 'GMT\1') FROM (SELECT '+05:30' AS tz)"
+            },
+        )
+        self.validate_all(
+            "SELECT TIMESTAMP(dt, '-03:30') FROM t",
+            write={"duckdb": "SELECT CAST(dt AS TIMESTAMP) AT TIME ZONE 'GMT-03:30' FROM t"},
+        )
+        self.validate_all(
+            "SELECT TIMESTAMP(dt, CONCAT('America/', city)) FROM t",
+            write={
+                "duckdb": "SELECT CAST(dt AS TIMESTAMP) AT TIME ZONE "
+                r"REGEXP_REPLACE('America/' || city, '^(?:UTC)?([+-])', 'GMT\1') FROM t"
+            },
+        )
+        self.validate_all(
             "SELECT SUM(x IGNORE NULLS) AS x",
             read={
                 "bigquery": "SELECT SUM(x IGNORE NULLS) AS x",
@@ -4460,12 +4478,12 @@ OPTIONS (
                     },
                 )
 
-        # BigQuery → DuckDB transpilation tests for DATE_DIFF with week units
         self.validate_all(
             "SELECT DATE_DIFF('2024-06-15', '2024-01-08', WEEK(MONDAY))",
             write={
                 "bigquery": "SELECT DATE_DIFF('2024-06-15', '2024-01-08', WEEK(MONDAY))",
                 "duckdb": "SELECT DATE_DIFF('WEEK', DATE_TRUNC('WEEK', CAST('2024-01-08' AS DATE)), DATE_TRUNC('WEEK', CAST('2024-06-15' AS DATE)))",
+                "postgres": "SELECT CAST(EXTRACT(days FROM (DATE_TRUNC('WEEK', CAST('2024-06-15' AS TIMESTAMP)) - DATE_TRUNC('WEEK', CAST('2024-01-08' AS TIMESTAMP)))) / 7 AS BIGINT)",
             },
         )
         self.validate_all(
@@ -4480,6 +4498,7 @@ OPTIONS (
             write={
                 "bigquery": "SELECT DATE_DIFF('2024-01-15', '2022-04-28', WEEK(SATURDAY))",
                 "duckdb": "SELECT DATE_DIFF('WEEK', DATE_TRUNC('WEEK', CAST('2022-04-28' AS DATE) + INTERVAL '-5' DAY), DATE_TRUNC('WEEK', CAST('2024-01-15' AS DATE) + INTERVAL '-5' DAY))",
+                "postgres": "SELECT CAST(EXTRACT(days FROM (DATE_TRUNC('WEEK', CAST('2024-01-15' AS TIMESTAMP) + INTERVAL '2 DAY') - DATE_TRUNC('WEEK', CAST('2022-04-28' AS TIMESTAMP) + INTERVAL '2 DAY'))) / 7 AS BIGINT)",
             },
         )
         self.validate_all(
@@ -4497,6 +4516,7 @@ OPTIONS (
             write={
                 "bigquery": "SELECT DATE_DIFF('2024-01-07', '2024-01-06', WEEK)",
                 "duckdb": "SELECT DATE_DIFF('WEEK', DATE_TRUNC('WEEK', CAST('2024-01-06' AS DATE) + INTERVAL '1' DAY), DATE_TRUNC('WEEK', CAST('2024-01-07' AS DATE) + INTERVAL '1' DAY))",
+                "postgres": "SELECT CAST(EXTRACT(days FROM (DATE_TRUNC('WEEK', CAST('2024-01-07' AS TIMESTAMP) + INTERVAL '1 DAY') - DATE_TRUNC('WEEK', CAST('2024-01-06' AS TIMESTAMP) + INTERVAL '1 DAY'))) / 7 AS BIGINT)",
             },
         )
         self.validate_all(
@@ -4504,6 +4524,7 @@ OPTIONS (
             write={
                 "bigquery": "SELECT DATE_DIFF('2024-01-15', '2024-01-08', ISOWEEK)",
                 "duckdb": "SELECT DATE_DIFF('WEEK', DATE_TRUNC('WEEK', CAST('2024-01-08' AS DATE)), DATE_TRUNC('WEEK', CAST('2024-01-15' AS DATE)))",
+                "postgres": "SELECT CAST(EXTRACT(days FROM (DATE_TRUNC('WEEK', CAST('2024-01-15' AS TIMESTAMP)) - DATE_TRUNC('WEEK', CAST('2024-01-08' AS TIMESTAMP)))) / 7 AS BIGINT)",
             },
         )
         self.validate_all(

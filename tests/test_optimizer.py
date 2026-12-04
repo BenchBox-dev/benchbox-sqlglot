@@ -2338,6 +2338,13 @@ SELECT :with_,WITH :expressions,CTE :this,UNION :this,SELECT :expressions,1,:exp
         self.assertEqual(connection.execute(sql).fetchone(), (0,))
         self.assertEqual(connection.execute(optimized).fetchone(), (0,))
 
+    def test_simplify_interval_addition_without_types(self):
+        sql = "SELECT d + (i + i) FROM (VALUES (DATE '2024-01-31', INTERVAL 1 MONTH)) AS t(d, i)"
+        simplified = optimizer.simplify.simplify(parse_one(sql, read="duckdb")).sql("duckdb")
+        self.assertEqual(
+            self.conn.execute(simplified).fetchall(), self.conn.execute(sql).fetchall()
+        )
+
     def test_simplify_temporal_comparison_without_types(self):
         expr = parse_one("TO_DATE('2024-02-01') < TO_DATE('2024-02-02')", read="databricks")
         self.assertEqual(optimizer.simplify.simplify(expr.copy(), dialect="databricks"), expr)
@@ -3575,6 +3582,14 @@ SELECT :with_,WITH :expressions,CTE :this,UNION :this,SELECT :expressions,1,:exp
     def test_scope(self):
         ast = parse_one("SELECT IF(a IN UNNEST(b), 1, 0) AS c FROM t", dialect="bigquery")
         self.assertEqual(build_scope(ast).columns, [exp.column("a"), exp.column("b")])
+
+        ast = parse_one(
+            "SELECT a FROM x WHERE a IN UNNEST((SELECT ARRAY_AGG(b) FROM y))", dialect="bigquery"
+        )
+        self.assertEqual(
+            [[table.name for table in scope.tables] for scope in traverse_scope(ast)],
+            [["y"], ["x"]],
+        )
 
         many_unions = parse_one(" UNION ALL ".join(["SELECT x FROM t"] * 10000))
         scopes_using_traverse = list(build_scope(many_unions).traverse())
