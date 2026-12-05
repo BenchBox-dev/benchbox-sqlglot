@@ -3,6 +3,7 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp, generator, transforms
+from sqlglot.benchbox.date_literals import DateLiteralPadding
 from sqlglot.dialects.dialect import (
     array_sort_order,
     array_slice_to_slice_sql,
@@ -264,7 +265,10 @@ def amend_exploded_column_table(expression: exp.Expr) -> exp.Expr:
     return expression
 
 
-class PrestoGenerator(generator.Generator):
+class PrestoGenerator(DateLiteralPadding, generator.Generator):
+    PAD_DATE_LITERALS = False
+    PAD_TIMESTAMP_LITERALS = False
+    CAST_TEMPORAL_LITERALS = True
     DAYOFWEEK_ZERO_BASED = True
     SELECT_KINDS = ()
     SUPPORTS_EXECUTE_IMMEDIATE = False
