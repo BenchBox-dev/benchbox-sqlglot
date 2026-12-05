@@ -771,5 +771,108 @@ class TestPostgresTpcdiRewritesOnDuckDB(unittest.TestCase):
             )
 
 
+@requires_engine("chdb")
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestDecorrelationOnThreeEngines(unittest.TestCase):
+    def run_all(self, setup_rows, query, rewrite):
+        """Return the rows (or the error) of the original on DuckDB and of the rewrite on each engine."""
+        from chdb import session
+
+        tree = sqlglot.parse_one(query, read="postgres")
+        rewritten = rewrite(tree)
+        statements = {
+            name: f"CREATE TABLE {name} AS SELECT * FROM (VALUES {rows}) AS v({columns})"
+            for name, (columns, rows) in setup_rows.items()
+        }
+
+        def normal(rows):
+            return sorted(
+                tuple(None if x in (None, "\\N") else str(x) for x in row) for row in rows
+            )
+
+        results = {}
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in statements.values():
+                duck.execute(statement)
+                fusion.execute(statement)
+            chdb_session = session.Session()
+            chdb_session.query(
+                "SET join_use_nulls = 1"
+            )  # ClickHouse's default joins give 0, not NULL
+            for name, (columns, rows) in setup_rows.items():
+                chdb_session.query(f"DROP TABLE IF EXISTS {name}")
+                types = ", ".join(f"{c.strip()} Nullable(Int64)" for c in columns.split(","))
+                chdb_session.query(
+                    f"CREATE TABLE {name} ENGINE = Memory AS SELECT * FROM values('{types}', {rows})"
+                )
+            runs = {
+                "original": lambda: duck.execute(tree.sql("duckdb")),
+                "duckdb": lambda: duck.execute(rewritten.sql("duckdb")),
+                "datafusion": lambda: fusion.execute(rewritten.sql("datafusion")),
+                "chdb": lambda: [
+                    tuple(line.split("\t"))
+                    for line in str(
+                        chdb_session.query(rewritten.sql("clickhouse"), "TabSeparated")
+                    ).splitlines()
+                ],
+            }
+            for name, run in runs.items():
+                try:
+                    results[name] = normal(run())
+                except Exception as error:
+                    results[name] = error
+        return results, rewritten
+
+    def test_every_aggregate_ignores_a_key_without_matching_rows(self):
+        query = (
+            "SELECT o.k, (SELECT COUNT(1) FROM t WHERE t.k = o.k), "
+            "(SELECT SUM(CASE WHEN t.v > 5 THEN 1 ELSE 0 END) FROM t WHERE t.k = o.k), "
+            "(SELECT SUM(COALESCE(t.v, 0)) FROM t WHERE t.k = o.k), "
+            "(SELECT MAX('x') FROM t WHERE t.k = o.k), "
+            "(SELECT COUNT(CASE WHEN t.v > 5 THEN 1 ELSE 0 END) FROM t WHERE t.k = o.k), "
+            "(SELECT COUNT(DISTINCT t.v) FROM t WHERE t.k <= o.k), "
+            "(SELECT SUM(1) FROM t WHERE t.k = o.k) FROM o"
+        )
+        results, rewritten = self.run_all(
+            {"o": ("k", "(1), (2), (3)"), "t": ("k, v", "(1, 10), (1, 2), (2, NULL)")},
+            query,
+            decorrelate_aggregate_scalar_subqueries,
+        )
+        self.assertIn("__d0", rewritten.sql("postgres"))
+        expected = results["original"]
+        self.assertIn(("3", "0", None, None, None, "0", "2", None), expected)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], expected)
+
+    def test_several_rows_under_a_hoisted_subquery_raise(self):
+        query = (
+            "SELECT o.k, (SELECT COUNT(*) FROM t WHERE t.k = o.k AND "
+            "t.v > o.k + (SELECT n FROM h)) FROM o"
+        )
+        unique = {"o": ("k", "(1), (2)"), "t": ("k, v", "(1, 10), (2, 1)"), "h": ("n", "(5)")}
+        results, _ = self.run_all(unique, query, decorrelate_aggregate_scalar_subqueries)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name, case="one row"):
+                self.assertEqual(results[name], results["original"])
+        duplicated = {**unique, "h": ("n", "(5), (7)")}
+        results, _ = self.run_all(duplicated, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name, case="two rows"):
+                self.assertIsInstance(results[name], Exception)
+                self.assertIn("scalar subquery returned 2 rows", str(results[name]))
+
+    def test_a_subquery_the_decorrelation_leaves_alone_keeps_its_uncorrelated_subqueries(self):
+        for tail in ("GROUP BY t.k", "LIMIT 1"):
+            query = (
+                "SELECT (SELECT COUNT(*) FROM t WHERE t.k = o.k AND t.v > o.k + (SELECT n FROM h) "
+                f"{tail}) FROM o"
+            )
+            tree = sqlglot.parse_one(query, read="postgres")
+            self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -380,7 +380,8 @@ def _external_columns(query: exp.Expr) -> list[exp.Column]:
     return external
 
 
-def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
+def _candidate_shape(subquery: exp.Subquery) -> bool:
+    """Whether ``subquery`` is a plain aggregate scalar subquery the decorrelation may rewrite."""
     select = subquery.this
     if (
         not _is_scalar_position(subquery)
@@ -393,12 +394,51 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         return False
     projection = select.expressions[0]
     value = projection.this if isinstance(projection, exp.Alias) else projection
-    if (
+    return not (
         isinstance(value, exp.Star)
         or not value.find(exp.AggFunc)
         or value.find(exp.Window, exp.Query)
-    ):
+    )
+
+
+def _gate_aggregate(aggregate: exp.AggFunc, marker: exp.Expr) -> bool:
+    """Make an aggregate ignore the single all-NULL row a key without matching rows is joined to.
+
+    Every argument becomes ``CASE WHEN marker IS NULL THEN NULL ELSE arg END``, so ``SUM``, ``MAX``,
+    ``COUNT(1)`` and the like see no row for such a key (NULL, or 0 for ``COUNT``) as they do over no
+    rows. ``FILTER`` is not used because not every engine accepts it. Returns ``False`` for an aggregate
+    whose arguments cannot be wrapped (``ORDER BY`` or ``IGNORE NULLS`` inside, extra non-literal arguments).
+    """
+
+    def gated(argument: exp.Expr) -> exp.Expr:
+        return exp.Case(
+            ifs=[exp.If(this=exp.Is(this=marker.copy(), expression=exp.null()), true=exp.null())],
+            default=argument,
+        )
+
+    for key, argument in list(aggregate.args.items()):
+        if not isinstance(argument, exp.Expr):
+            continue
+        if key in ("this", "expression"):
+            if isinstance(argument, exp.Distinct):
+                argument.set("expressions", [gated(e) for e in argument.expressions])
+            elif isinstance(
+                argument, (exp.Order, exp.IgnoreNulls, exp.RespectNulls, exp.HavingMax)
+            ):
+                return False
+            else:
+                aggregate.set(key, gated(argument))
+        elif not isinstance(argument, exp.Literal):
+            return False
+    return True
+
+
+def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
+    if not _candidate_shape(subquery):
         return False
+    select = subquery.this
+    projection = select.expressions[0]
+    value = projection.this if isinstance(projection, exp.Alias) else projection
     external = _external_columns(subquery)
     if not external:
         return False
@@ -501,9 +541,13 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         return False
     condition = exp.and_(*[to_derived(c) for c in correlated], copy=False)
     result = to_derived(value.copy())
-    for count in list(result.find_all(exp.Count)):
-        if isinstance(count.this, exp.Star):
-            count.set("this", exp.column("__m", table="__s"))
+    marker = exp.column("__m", table="__s")
+    for aggregate in list(result.find_all(exp.AggFunc)):
+        if isinstance(aggregate, exp.Count) and isinstance(aggregate.this, exp.Star):
+            aggregate.set("this", marker.copy())
+            continue
+        if not _gate_aggregate(aggregate, marker):
+            return False
 
     rows_source = select.args["from_"].this.copy()
     rows_source.set("joins", None)
@@ -591,6 +635,7 @@ def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> bool:
     if (
         not isinstance(body, exp.Select)
         or not isinstance(body.parent, exp.Subquery)
+        or not _candidate_shape(body.parent)
         or not _is_scalar_position(body.parent)
         or not _external_columns(body.parent)
         or isinstance(below, (exp.Join, exp.From))
@@ -602,7 +647,7 @@ def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> bool:
     if value.find(exp.Window):
         return False
     if not value.find(exp.AggFunc):
-        value.replace(exp.Max(this=value.copy()))
+        value.replace(_at_most_one_row(value))
     one_row = select.copy()
     one_row.set("expressions", [exp.alias_(one_row.expressions[0].unalias(), "v")])
     derived = exp.Subquery(this=one_row, alias=exp.TableAlias(this=exp.to_identifier(alias)))
@@ -625,8 +670,11 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     columns it reads, so it is computed once for every distinct combination of them (taken from the
     outer block's own sources, unfiltered, a superset of the combinations that occur) by joining the
     subquery's rows on its correlated predicates and aggregating per combination. A combination
-    with no matching row aggregates to NULL, as the original does over no rows, and ``COUNT(*)``
-    counts a marker column of the matching rows, so it is 0. Outer rows join to their combination
+    with no matching row would reach the aggregate as one all-NULL row, so every aggregate argument is
+    wrapped in ``CASE WHEN marker IS NULL THEN NULL ELSE arg END`` (``SUM``, ``MAX``, ``COUNT(1)`` and
+    ``COUNT(DISTINCT x)`` then see no row) and ``COUNT(*)`` counts the marker; the combination
+    aggregates to NULL, or 0 for a count, as the original does over no rows. ClickHouse needs
+    ``join_use_nulls = 1`` for the unmatched marker to be NULL. Outer rows join to their combination
     with ``IS NOT DISTINCT FROM``, so a NULL outer value reaches the (empty) NULL combination, and
     each outer row meets exactly one result row, so the outer row count is unchanged. Subqueries it
     reads from other subqueries are decorrelated first, innermost first.

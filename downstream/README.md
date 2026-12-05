@@ -347,12 +347,14 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   so it is computed once per distinct combination of them (taken unfiltered from the outer block's own sources,
   a superset of those that occur): `SELECT DISTINCT <outer columns>` left-joined to the subquery's rows on its
   correlated predicates (any comparison, `OR` included) and grouped by that combination; the outer row joins it
-  with `IS NOT DISTINCT FROM`. A combination with no matching row aggregates to NULL as the original does over
-  no rows, and `COUNT(*)` counts a marker column of the matching rows, so it is 0. Each outer row meets exactly one
+  with `IS NOT DISTINCT FROM`. A combination with no matching row would reach the aggregate as one all-NULL row, so every
+  aggregate argument is wrapped in `CASE WHEN marker IS NULL THEN NULL ELSE arg END` (`SUM`, `MAX`, `COUNT(1)`,
+  `COUNT(DISTINCT x)`) and `COUNT(*)` counts the marker: NULL, or 0 for a count, as the original gives over no rows.
+  ClickHouse needs `join_use_nulls = 1` for that marker. Each outer row meets exactly one
   result row, so its row count is unchanged. It handles a subquery in a `JOIN ... ON` (joined before that join, over
   the sources before it), a subquery nested inside another correlated one (innermost first) and correlation through
-  `<`, `<=` and the like, which DataFusion cannot plan; an uncorrelated scalar subquery inside a correlated one is
-  first hoisted as a one-row derived table (`MAX` of its value). It needs a plain
+  `<`, `<=` and the like, which DataFusion cannot plan; an uncorrelated scalar subquery inside a correlated conjunct
+  of a subquery it will decorrelate is first hoisted as a one-row derived table that raises on several rows. It needs a plain
   `SELECT <aggregate> FROM ... WHERE ...` (run `aggregate_correlated_scalar_subqueries` first for a bare value, which
   carries that rewrite's at-most-one-row assumption), qualified correlation columns of one outer block without
   `GROUP BY`, `HAVING` or windows, and correlation only in `AND` conjuncts of its `WHERE`; any other subquery is
