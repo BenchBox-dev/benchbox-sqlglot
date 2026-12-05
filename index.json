@@ -119,6 +119,13 @@
       "status": "open",
       "title": "MAINTAINING.md still describes the review ruleset as future and the local review as the merge rule"
     },
+    "fork-review-pull-request-target-startup-failure-20261205": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Fork review workflows end in startup_failure on pull_request_target, so PRs get no automatic review"
+    },
     "fork-scheduled-runs-dropped-and-late-20261203": {
       "claim": null,
       "needs": [],
