@@ -31,11 +31,13 @@ rules. `.github/review-guidance.md` holds the fork's review conventions. The
 Theseus pin in both callers, their `theseus_ref` and `.github/theseus-lock.json`
 must stay one commit; `tests/test_review_wiring.py` checks this.
 
-- The required status is `review-gate`, posted only by the App. A ruleset makes
-  it required once the `review` environment holds its secrets. Until then, run
-  the local review on the exact head you will merge and record its exit status
-  and head in the pull request body; merge only on exit 0, with
-  `--match-head-commit` set to that head:
+- The required status is `review-gate`, posted only by the App. Ruleset
+  `review-gate` (id 28570526) requires that App-posted status to be a success
+  on the exact head being merged. `main-protection` (id 25820829) still
+  requires the CI checks. The local review is an optional preflight, never a
+  merge rule: an exit 0 does not allow a merge without the hosted success.
+  Run it on the head you plan to merge to find problems before the hosted
+  review does:
 
   ```bash
   theseus="$(python3 -I -S .github/theseus-bootstrap.py install --repo . --commit "$(git rev-parse origin/main)")"
@@ -44,9 +46,18 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
 
   It needs the TypeSafe key (environment or keychain item `TYPESAFE_API_KEY`),
   the local gateway client token and git 2.40 or newer.
+- To get a review retried, use one of three ways:
+  - Run a sweep, which retries pending and failed reviews and checks the gate's
+    health: `gh workflow run review-verdict.yml -R BenchBox-dev/benchbox-sqlglot --ref main -f sweep=true -f reason="<why>"`.
+  - Have the owner comment `/review` on the pull request.
+  - Push a commit to the pull request branch, which reviews the new head.
+
+  `review-verdict.yml` schedules a sweep every hour (cron `23 * * * *`), but
+  GitHub starts scheduled runs late and skips many of them: from 2026-12-03 to
+  2026-12-05 only a few ran each day. Do not wait for one; use a way above.
 - Conflict-free refresh pull requests with an empty drift report, opened by the controller App
-  (`benchbox-sqlglot-upstream`) are not reviewed: the review ruleset lets that
-  App bypass it, and the callers skip its pull requests. A hand refresh is
+  (`benchbox-sqlglot-upstream`) are not reviewed: the `review-gate` ruleset's
+  only bypass actor is that App (integration 5650791), and the callers skip its pull requests. A hand refresh is
   reviewed like any other change; the guidance limits it to the fork's own
   changes, not upstream's release.
 - Only the owner posts `Stand-in review: APPROVE`, `Review adjudication:` or
@@ -812,10 +823,10 @@ accumulate. To pause everything, set
 2. Create a disposable rebased source candidate. For example:
 
    ```sh
-   git fetch upstream tag v30.37.0
+   git fetch upstream tag v30.38.0
    uv run --no-project -- python -m downstream.refresh candidate \
-     --tag v30.37.0 --path ../sqlglot.refresh-candidate \
-     --branch refresh/candidate-30.37.0
+     --tag v30.38.0 --path ../sqlglot.refresh-candidate \
+     --branch refresh/candidate-30.38.0
    ```
 
    Repeat `--retire PATCH_ID` for reviewed retirements (carried patches only).
@@ -836,8 +847,8 @@ accumulate. To pause everything, set
 
    ```sh
    uv run --no-project -- python -m downstream.refresh integrate \
-     --tag v30.37.0 --candidate refresh/candidate-30.37.0 \
-     --path ../sqlglot.refresh-integration --branch refresh/hand-30.37.0
+     --tag v30.38.0 --candidate refresh/candidate-30.38.0 \
+     --path ../sqlglot.refresh-integration --branch refresh/hand-30.38.0
    ```
 
    For each retired patch, repeat `--retire 'PATCH_ID=reviewed upstream evidence

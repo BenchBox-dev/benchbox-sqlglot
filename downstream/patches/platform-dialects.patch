@@ -36,10 +36,10 @@ index 16bcf6c96..f31f6b9e3 100644
  
  MODULE_BY_DIALECT = {name: name.lower() for name in DIALECTS}
 diff --git a/sqlglot/dialects/dialect.py b/sqlglot/dialects/dialect.py
-index 200775468..5dc009b12 100644
+index eb0cfbfda..64023e046 100644
 --- a/sqlglot/dialects/dialect.py
 +++ b/sqlglot/dialects/dialect.py
-@@ -106,6 +106,7 @@ class Dialects(str, Enum):
+@@ -107,6 +107,7 @@ class Dialects(str, Enum):
      BIGQUERY = "bigquery"
      CLICKHOUSE = "clickhouse"
      DATABRICKS = "databricks"
@@ -47,7 +47,7 @@ index 200775468..5dc009b12 100644
      DAX = "dax"
      DORIS = "doris"
      DREMIO = "dremio"
-@@ -114,13 +115,16 @@ class Dialects(str, Enum):
+@@ -115,13 +116,16 @@ class Dialects(str, Enum):
      DUCKDB = "duckdb"
      DUNE = "dune"
      FABRIC = "fabric"
@@ -64,7 +64,7 @@ index 200775468..5dc009b12 100644
      REDSHIFT = "redshift"
      RISINGWAVE = "risingwave"
      SNOWFLAKE = "snowflake"
-@@ -133,6 +137,7 @@ class Dialects(str, Enum):
+@@ -134,6 +138,7 @@ class Dialects(str, Enum):
      TERADATA = "teradata"
      TRINO = "trino"
      TSQL = "tsql"
