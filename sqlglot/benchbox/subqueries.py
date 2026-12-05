@@ -303,3 +303,334 @@ def aggregate_correlated_scalar_subqueries(expression: E, copy: bool = True) -> 
             continue
         value.replace(exp.Max(this=value.copy()))
     return expression
+
+
+def _ancestors_until(node: exp.Expr, stop: exp.Expr) -> t.Iterator[exp.Expr]:
+    current = node.parent
+    while current is not None and current is not stop:
+        yield current
+        current = current.parent
+
+
+def _select_sources(select: exp.Select) -> dict[str, exp.Expr]:
+    sources: dict[str, exp.Expr] = {}
+    from_ = select.args.get("from_")
+    if from_ is not None:
+        sources[from_.this.alias_or_name.lower()] = from_.this
+    for join in select.args.get("joins") or []:
+        sources[join.this.alias_or_name.lower()] = join.this
+    return sources
+
+
+def _external_columns(query: exp.Expr) -> list[exp.Column]:
+    """Qualified columns of ``query`` that no ``SELECT`` between the column and ``query`` defines."""
+    external = []
+    for column in query.find_all(exp.Column):
+        if not column.table:
+            continue
+        qualifier = column.table.lower()
+        node: exp.Expr | None = column
+        defined = False
+        while node is not None:
+            if isinstance(node, exp.Select) and qualifier in _select_sources(node):
+                defined = True
+                break
+            if node is query:
+                break
+            node = node.parent
+        if not defined:
+            external.append(column)
+    return external
+
+
+def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
+    select = subquery.this
+    if (
+        not _is_scalar_position(subquery)
+        or subquery.args.get("alias")
+        or not isinstance(select, exp.Select)
+        or not select.args.get("from_")
+        or len(select.expressions) != 1
+        or any(select.args.get(key) for key in _NOT_AGGREGATABLE)
+    ):
+        return False
+    projection = select.expressions[0]
+    value = projection.this if isinstance(projection, exp.Alias) else projection
+    if (
+        isinstance(value, exp.Star)
+        or not value.find(exp.AggFunc)
+        or value.find(exp.Window, exp.Query)
+    ):
+        return False
+    external = _external_columns(subquery)
+    if not external:
+        return False
+    own = _select_sources(select)
+    for nested in select.find_all(exp.Query):
+        if nested is not select and _external_columns(nested):
+            return False
+    for join in select.args.get("joins") or []:
+        if _external_columns(join.this) or any(
+            column.table and column.table.lower() not in own
+            for column in (join.args.get("on") or exp.null()).find_all(exp.Column)
+        ):
+            return False
+
+    # The query block that defines the outer columns, and where its join to the result goes.
+    outer_aliases = {column.table.lower() for column in external}
+    block: exp.Select | None = None
+    node: exp.Expr = subquery
+    while node.parent is not None:
+        node = node.parent
+        if isinstance(node, exp.Select) and outer_aliases & set(_select_sources(node)):
+            block = node
+            break
+    if block is None or not outer_aliases <= set(_select_sources(block)):
+        return False
+    if any(block.args.get(key) for key in ("group", "having", "qualify", "windows")):
+        return False
+    child: exp.Expr = subquery
+    below: exp.Expr = subquery
+    while child.parent is not block:
+        below = child
+        child = child.parent  # type: ignore[assignment]
+    joins = list(block.args.get("joins") or [])
+    position = len(joins)
+    if isinstance(child, exp.Join):
+        if below.arg_key != "on" and child is not subquery:
+            return False
+        position = next(i for i, join in enumerate(joins) if join is child)
+    earlier = joins[:position]
+    if any(join.args.get("side") in ("RIGHT", "FULL") for join in earlier):
+        return False
+    visible = {block.args["from_"].this.alias_or_name.lower()} | {
+        join.this.alias_or_name.lower() for join in earlier
+    }
+    if not outer_aliases <= visible:
+        return False
+
+    # Distinct values of the outer columns, over the block's sources before the join.
+    keys: dict[tuple[str, str], str] = {}
+    for column in external:
+        keys.setdefault((column.table.lower(), column.name.lower()), f"k{len(keys)}")
+    key_source = block.args["from_"].this.copy()
+    key_source.set("joins", None)
+    key_select = exp.select(
+        *[exp.alias_(exp.column(name, table=table), key) for (table, name), key in keys.items()]
+    ).distinct()
+    key_select = key_select.from_(key_source)
+    needed = set(outer_aliases)
+    kept = []
+    for join in reversed(earlier):
+        if join.this.alias_or_name.lower() in needed:
+            kept.append(join)
+            needed |= {c.table.lower() for c in join.find_all(exp.Column) if c.table}
+    if kept:
+        key_select.set("joins", [join.copy() for join in reversed(kept)])
+    if _external_columns(key_select):
+        return False
+
+    # The subquery's own rows, with the columns the correlation and the value read.
+    inner: dict[str, tuple[str, exp.Expr]] = {}
+
+    def to_derived(node: exp.Expr) -> exp.Expr:
+        def visit(column: exp.Expr) -> exp.Expr:
+            if not isinstance(column, exp.Column):
+                return column
+            if column.table and column.table.lower() not in own:
+                return exp.column(keys[(column.table.lower(), column.name.lower())], table="__k")
+            name = inner.setdefault(column.sql(), (f"c{len(inner)}", column.copy()))[0]
+            return exp.column(name, table="__s")
+
+        return node.transform(visit, copy=False)
+
+    local: list[exp.Expr] = []
+    correlated: list[exp.Expr] = []
+    where = select.args.get("where")
+    for conjunct in _split_and(where.this) if where is not None else []:
+        outer_refs = any(
+            column.table
+            and column.table.lower() not in own
+            and not any(isinstance(node, exp.Query) for node in _ancestors_until(column, conjunct))
+            for column in conjunct.find_all(exp.Column)
+        )
+        if outer_refs:
+            if conjunct.find(exp.Query):
+                return False
+            correlated.append(conjunct.copy())
+        else:
+            local.append(conjunct.copy())
+    if not correlated:
+        return False
+    condition = exp.and_(*[to_derived(c) for c in correlated], copy=False)
+    result = to_derived(value.copy())
+    for count in list(result.find_all(exp.Count)):
+        if isinstance(count.this, exp.Star):
+            count.set("this", exp.column("__m", table="__s"))
+
+    rows_source = select.args["from_"].this.copy()
+    rows_source.set("joins", None)
+    rows = exp.select(exp.alias_(exp.true(), "__m")).from_(rows_source)
+    if select.args.get("joins"):
+        rows.set("joins", [join.copy() for join in select.args["joins"]])
+    if local:
+        rows = rows.where(exp.and_(*local, copy=False), copy=False)
+    for name, source_column in inner.values():
+        rows.select(exp.alias_(source_column, name), copy=False)
+
+    grouped = exp.select(
+        *[exp.column(key, table="__k") for key in keys.values()],
+        exp.alias_(result, "v"),
+    ).from_(exp.Subquery(this=key_select, alias=exp.TableAlias(this=exp.to_identifier("__k"))))
+    grouped.set(
+        "joins",
+        [
+            exp.Join(
+                this=exp.Subquery(this=rows, alias=exp.TableAlias(this=exp.to_identifier("__s"))),
+                side="LEFT",
+                on=condition,
+            )
+        ],
+    )
+    grouped.set(
+        "group", exp.Group(expressions=[exp.column(key, table="__k") for key in keys.values()])
+    )
+
+    attach = exp.Join(
+        this=exp.Subquery(this=grouped, alias=exp.TableAlias(this=exp.to_identifier(alias))),
+        side="LEFT",
+        on=exp.and_(
+            *[
+                exp.Paren(
+                    this=exp.NullSafeEQ(
+                        this=exp.column(name, table=table_),
+                        expression=exp.column(key, table=alias),
+                    )
+                )
+                for (table_, name), key in keys.items()
+            ],
+            copy=False,
+        ),
+    )
+    block.set("joins", [*earlier, attach, *joins[position:]])
+    subquery.replace(exp.column("v", table=alias))
+    return True
+
+
+def _split_and(node: exp.Expr) -> list[exp.Expr]:
+    if isinstance(node, exp.And):
+        return _split_and(node.this) + _split_and(node.expression)
+    if isinstance(node, exp.Paren) and isinstance(node.this, exp.And):
+        return _split_and(node.this)
+    return [node]
+
+
+def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> bool:
+    """Move an uncorrelated scalar subquery out of a correlated subquery's body.
+
+    ``(SELECT Date FROM t WHERE k = 1)`` inside the ``WHERE`` of a correlated scalar subquery becomes
+    a column of a one-row derived table (``MAX`` of the value, so no row gives NULL) cross-joined
+    into that body, where the decorrelation can carry it into the grouped derived table.
+    """
+    select = subquery.this
+    if (
+        not _is_scalar_position(subquery)
+        or subquery.args.get("alias")
+        or not isinstance(select, exp.Select)
+        or not select.args.get("from_")
+        or len(select.expressions) != 1
+        or any(select.args.get(key) for key in _NOT_AGGREGATABLE)
+        or _external_columns(subquery)
+        or select.find(exp.Subquery)
+    ):
+        return False
+    body: exp.Expr | None = subquery.parent
+    below: exp.Expr = subquery
+    while body is not None and not isinstance(body, exp.Select):
+        if isinstance(body, exp.Query):
+            return False
+        below = body
+        body = body.parent
+    if (
+        not isinstance(body, exp.Select)
+        or not isinstance(body.parent, exp.Subquery)
+        or not _is_scalar_position(body.parent)
+        or not _external_columns(body.parent)
+        or isinstance(below, (exp.Join, exp.From))
+        or any(isinstance(ancestor, exp.Join) for ancestor in _ancestors_until(subquery, body))
+    ):
+        return False
+    projection = select.expressions[0]
+    value = projection.this if isinstance(projection, exp.Alias) else projection
+    if value.find(exp.Window):
+        return False
+    if not value.find(exp.AggFunc):
+        value.replace(exp.Max(this=value.copy()))
+    one_row = select.copy()
+    one_row.set("expressions", [exp.alias_(one_row.expressions[0].unalias(), "v")])
+    derived = exp.Subquery(this=one_row, alias=exp.TableAlias(this=exp.to_identifier(alias)))
+    body.append("joins", exp.Join(this=derived, kind="CROSS"))
+    subquery.replace(exp.column("v", table=alias))
+    return True
+
+
+def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) -> E:
+    """Turn correlated aggregate scalar subqueries into ``LEFT JOIN``s of grouped derived tables.
+
+    ``(SELECT MAX(v) FROM t WHERE t.k <= a.k AND t.f = 1)`` in a query block over ``a`` becomes a
+    column of ``LEFT JOIN (SELECT k0 AS k0, MAX(s.v) AS v FROM (SELECT DISTINCT a.k AS k0 FROM a)
+    AS __k LEFT JOIN (SELECT TRUE AS __m, t.v AS c0, t.k AS c1 FROM t WHERE t.f = 1) AS __s
+    ON __s.c1 <= __k.k0 GROUP BY __k.k0) AS __d0 ON a.k IS NOT DISTINCT FROM __d0.k0``, for engines
+    that plan equality-correlated scalar subqueries only in some places (DataFusion: not in a
+    ``JOIN ... ON``, not nested inside another correlated subquery, not correlated through ``<=``).
+
+    The result equals the original. A scalar subquery is a function of the values of the outer
+    columns it reads, so it is computed once for every distinct combination of them (taken from the
+    outer block's own sources, unfiltered, a superset of the combinations that occur) by joining the
+    subquery's rows on its correlated predicates and aggregating per combination. A combination
+    with no matching row aggregates to NULL, as the original does over no rows, and ``COUNT(*)``
+    counts a marker column of the matching rows, so it is 0. Outer rows join to their combination
+    with ``IS NOT DISTINCT FROM``, so a NULL outer value reaches the (empty) NULL combination, and
+    each outer row meets exactly one result row, so the outer row count is unchanged. Subqueries it
+    reads from other subqueries are decorrelated first, innermost first.
+
+    A subquery is rewritten only when it is a plain ``SELECT <aggregate expression> FROM ... WHERE ...``
+    (see ``aggregate_correlated_scalar_subqueries`` for non-aggregate values) in a value position,
+    correlated through qualified columns of one query block that has no ``GROUP BY``, ``HAVING`` or
+    window; the correlation sits in its ``WHERE`` as ``AND`` conjuncts (any comparison, ``OR``
+    included); and where it sits in a ``JOIN ... ON``, the outer columns come from the sources before
+    that join. Anything else is left alone, so a caller can see what remains.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    used = sum(
+        1
+        for table in expression.find_all(exp.TableAlias)
+        if table.name.startswith("__d") and table.name[3:].isdigit()
+    )
+    skipped: list[exp.Expr] = []
+    hoisted = 0
+    progress = True
+    while progress:
+        progress = False
+        for subquery in list(expression.find_all(exp.Subquery)):
+            if any(subquery is other for other in skipped):
+                continue
+            if _hoist_uncorrelated(subquery, f"__u{hoisted}"):
+                hoisted += 1
+            elif _decorrelate_one(subquery, f"__d{used}"):
+                used += 1
+            else:
+                skipped.append(subquery)
+                continue
+            progress = True
+            skipped.clear()
+            break
+    return expression

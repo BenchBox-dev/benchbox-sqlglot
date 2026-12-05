@@ -302,8 +302,23 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   error and this returns the largest. A subquery qualifies when it is in a value position, a plain `SELECT` of one
   expression with no aggregate, window, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or nested subquery, and a
   qualified column of it names a source its own `FROM` does not define; an unqualified correlation is not
-  detected. It does not make DataFusion plan every correlated subquery: one in a join condition, one nested
-  inside another correlated subquery and one correlated through an inequality still fail there.
+  detected. It does not make DataFusion plan every correlated subquery; `decorrelate_aggregate_scalar_subqueries`
+  covers the rest.
+- `decorrelate_aggregate_scalar_subqueries(expression)` turns a correlated aggregate scalar subquery into a column
+  of a `LEFT JOIN` of a grouped derived table. The subquery's value depends only on the outer columns it reads,
+  so it is computed once per distinct combination of them (taken unfiltered from the outer block's own sources,
+  a superset of those that occur): `SELECT DISTINCT <outer columns>` left-joined to the subquery's rows on its
+  correlated predicates (any comparison, `OR` included) and grouped by that combination; the outer row joins it
+  with `IS NOT DISTINCT FROM`. A combination with no matching row aggregates to NULL as the original does over
+  no rows, and `COUNT(*)` counts a marker column of the matching rows, so it is 0. Each outer row meets exactly one
+  result row, so its row count is unchanged. It handles a subquery in a `JOIN ... ON` (joined before that join, over
+  the sources before it), a subquery nested inside another correlated one (innermost first) and correlation through
+  `<`, `<=` and the like, which DataFusion cannot plan; an uncorrelated scalar subquery inside a correlated one is
+  first hoisted as a one-row derived table (`MAX` of its value). It needs a plain
+  `SELECT <aggregate> FROM ... WHERE ...` (run `aggregate_correlated_scalar_subqueries` first for a bare value, which
+  carries that rewrite's at-most-one-row assumption), qualified correlation columns of one outer block without
+  `GROUP BY`, `HAVING` or windows, and correlation only in `AND` conjuncts of its `WHERE`; any other subquery is
+  left as it is.
 
 Generator behavior needs no rewrite call: `GROUP BY ()` is dropped from a global aggregate (one with an
 aggregate or `HAVING`) for `snowflake`, `spark`, `databricks` and `datafusion`, which reject it; any other

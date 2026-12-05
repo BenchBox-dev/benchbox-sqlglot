@@ -21,7 +21,10 @@ from sqlglot.benchbox.rewrites import (
     retarget_tables,
     update_to_rebuild,
 )
-from sqlglot.benchbox.subqueries import aggregate_correlated_scalar_subqueries
+from sqlglot.benchbox.subqueries import (
+    aggregate_correlated_scalar_subqueries,
+    decorrelate_aggregate_scalar_subqueries,
+)
 from tests import engines
 from tests.engines import requires_engine
 
@@ -441,6 +444,72 @@ class TestStagingRewritesOnDuckDB(unittest.TestCase):
             duck.execute("CREATE TABLE staged AS SELECT * FROM (VALUES (10), (20)) AS v(a)")
             duck.execute(replaced.sql("duckdb"))
             self.assertEqual(duck.execute("SELECT r FROM out ORDER BY r"), [(11,), (21,)])
+
+
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
+    """DuckDB runs the original; the rewrite must give its rows on DuckDB and on DataFusion."""
+
+    SETUP = (
+        "CREATE TABLE o AS SELECT * FROM (VALUES (1, 1), (1, 1), (2, 1), (NULL, 1), (3, 2), (9, 2)) "
+        "AS v(k, g)",
+        "CREATE TABLE t AS SELECT * FROM (VALUES (1, 10, 1), (1, 20, 0), (2, 5, 1), (3, 7, 1), "
+        "(NULL, 99, 1)) AS v(k, v, f)",
+        "CREATE TABLE d AS SELECT * FROM (VALUES (1, 100), (2, 50)) AS v(k, n)",
+        "CREATE TABLE c AS SELECT * FROM (VALUES (1, 60), (1, 150), (2, 10), (2, 60), (3, 1)) AS v(k, e)",
+    )
+
+    def check(self, query):
+        tree = sqlglot.parse_one(query, read="postgres")
+        rewritten = decorrelate_aggregate_scalar_subqueries(
+            aggregate_correlated_scalar_subqueries(tree)
+        )
+        self.assertNotIn("SELECT COUNT(*) FROM t", rewritten.sql("postgres"))
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in self.SETUP:
+                duck.execute(statement)
+                fusion.execute(statement)
+            expected = sorted(duck.execute(tree.sql("duckdb")), key=sort_key)
+            self.assertEqual(sorted(duck.execute(rewritten.sql("duckdb")), key=sort_key), expected)
+            self.assertEqual(
+                sorted(fusion.execute(rewritten.sql("datafusion")), key=sort_key), expected
+            )
+        return expected
+
+    def test_inequality_correlation_counts_zero_and_sums_null(self):
+        rows = self.check(
+            "SELECT o.k, (SELECT COUNT(*) FROM t WHERE t.k <= o.k AND t.f = 1), "
+            "(SELECT SUM(v) FROM t WHERE t.k = o.k) FROM o"
+        )
+        self.assertIn((None, 0, None), rows)
+        self.assertIn((9, 3, None), rows)
+        self.assertEqual(rows.count((1, 1, 30)), 2)
+
+    def test_correlated_subquery_in_a_join_condition(self):
+        rows = self.check(
+            "SELECT o.k, c.e FROM o JOIN c ON c.k = o.k AND c.e <= "
+            "(SELECT MAX(d.n) FROM d WHERE d.k = o.k)"
+        )
+        self.assertEqual(
+            sorted(rows, key=sort_key), sorted([(1, 60), (1, 60), (2, 10)], key=sort_key)
+        )
+
+    def test_nested_correlated_subqueries_and_an_uncorrelated_one(self):
+        rows = self.check(
+            "SELECT DISTINCT o.g, CASE WHEN (SELECT COUNT(*) FROM t WHERE t.k = o.g AND "
+            "(t.v < (SELECT MAX(d.n) FROM d WHERE d.k = o.g) OR "
+            "t.v > (SELECT n FROM d WHERE k = 2))) = 0 THEN 'none' ELSE 'some' END FROM o"
+        )
+        self.assertEqual(sorted(rows), [(1, "some"), (2, "some")])
+
+    def test_unsupported_shapes_are_left_alone(self):
+        query = (
+            "SELECT (SELECT SUM(v) FROM t WHERE t.k = o.k GROUP BY t.k), "
+            "(SELECT SUM(v) FROM t WHERE t.k = o.k LIMIT 1), (SELECT v FROM t WHERE t.k = o.k) FROM o"
+        )
+        tree = sqlglot.parse_one(query, read="postgres")
+        self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
 
 
 if __name__ == "__main__":
