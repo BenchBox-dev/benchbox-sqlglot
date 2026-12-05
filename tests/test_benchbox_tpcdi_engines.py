@@ -401,6 +401,78 @@ class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
         self.assertEqual(expected, [(1, 10, 31), (3, None, None)])
 
 
+@requires_engine("chdb")
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestScalarSubqueryRewriteFailsOnSeveralRows(unittest.TestCase):
+    """A scalar subquery over several rows is an error; the rewrite must not pick a row."""
+
+    QUERY = "SELECT o.k, (SELECT v FROM t WHERE t.k = o.k) FROM o ORDER BY 1"
+    ROWS = {
+        "unique": ((1, 10), (2, 5), (4, None)),
+        "duplicate": ((1, 10), (2, 5), (2, 6)),
+        "duplicate nulls": ((1, 10), (4, None), (4, None)),
+    }
+
+    def run_all(self, rows):
+        from chdb import session
+
+        rewritten = aggregate_correlated_scalar_subqueries(
+            sqlglot.parse_one(self.QUERY, read="duckdb")
+        )
+        outcomes = {}
+        values = ", ".join(f"({k}, {'NULL' if v is None else v})" for k, v in rows)
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            setup = (
+                "CREATE TABLE o AS SELECT * FROM (VALUES (1), (2), (3), (4)) AS v(k)",
+                f"CREATE TABLE t AS SELECT * FROM (VALUES {values}) AS v(k, v)",
+            )
+            for statement in setup:
+                duck.execute(statement)
+                fusion.execute(statement)
+            engines_ = {
+                "duckdb": lambda: duck.execute(rewritten.sql("duckdb")),
+                "datafusion": lambda: fusion.execute(rewritten.sql("datafusion")),
+            }
+            chdb_session = session.Session()
+            for table in ("o", "t"):
+                chdb_session.query(f"DROP TABLE IF EXISTS {table}")
+            chdb_session.query(
+                "CREATE TABLE o ENGINE = Memory AS SELECT * FROM values('k Int64', (1), (2), (3), (4))"
+            )
+            chdb_session.query(
+                "CREATE TABLE t ENGINE = Memory AS SELECT * FROM "
+                f"values('k Int64, v Nullable(Int64)', {values})"
+            )
+            engines_["chdb"] = lambda: [
+                tuple(line.split("\t"))
+                for line in str(
+                    chdb_session.query(rewritten.sql("clickhouse"), "TabSeparated")
+                ).splitlines()
+            ]
+            for name, run in engines_.items():
+                try:
+                    outcomes[name] = [
+                        tuple(None if x in (None, "\\N") else str(x) for x in r) for r in run()
+                    ]
+                except Exception as error:
+                    outcomes[name] = error
+        return outcomes
+
+    def test_unique_rows_and_missing_rows_are_unchanged(self):
+        outcomes = self.run_all(self.ROWS["unique"])
+        expected = [("1", "10"), ("2", "5"), ("3", None), ("4", None)]
+        self.assertEqual(outcomes, {"duckdb": expected, "datafusion": expected, "chdb": expected})
+
+    def test_several_rows_raise_on_every_engine(self):
+        for label in ("duplicate", "duplicate nulls"):
+            outcomes = self.run_all(self.ROWS[label])
+            for name, outcome in outcomes.items():
+                with self.subTest(label=label, engine=name):
+                    self.assertIsInstance(outcome, Exception)
+                    self.assertIn("scalar subquery returned 2 rows", str(outcome))
+
+
 @requires_engine("datafusion")
 class TestFlagInequalityOnDataFusion(unittest.TestCase):
     def test_rewritten_comparisons_run_on_boolean_flags(self):

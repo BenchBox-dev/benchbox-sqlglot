@@ -328,12 +328,16 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   become `CROSS JOIN` (a left join added after `FROM a, b` binds to `b` only), and a correlated subquery that
   correlates through anything but equality is left in place instead of becoming array functions. Scalar,
   correlated and `IN` subqueries become cross or left joins against derived tables.
-- `aggregate_correlated_scalar_subqueries(expression)` wraps the value of a correlated scalar subquery that is not
-  an aggregate in `MAX` (`(SELECT Value FROM Audit WHERE BatchID = a.BatchID)` becomes
-  `(SELECT MAX(Value) FROM Audit WHERE BatchID = a.BatchID)`), which DataFusion requires. It is
-  syntax-only for a subquery that returns at most one row (the only case a scalar subquery is defined for: no
-  row gives NULL either way, one row gives that value, with its type); over several rows the original is an
-  error and this returns the largest. A subquery qualifies when it is in a value position, a plain `SELECT` of one
+- `aggregate_correlated_scalar_subqueries(expression)` makes the value of a correlated scalar subquery that is not
+  an aggregate an aggregate that fails on several rows: `(SELECT Value FROM Audit WHERE BatchID = a.BatchID)` becomes
+  `(SELECT CASE WHEN CAST(CASE WHEN COUNT(*) > 1 THEN CONCAT('scalar subquery returned ', CAST(COUNT(*) AS TEXT), ' rows')
+  ELSE '0' END AS INT) = 0 THEN MAX(Value) END FROM Audit WHERE BatchID = a.BatchID)`, which DataFusion requires. No row
+  gives NULL as before and one row gives that value, with its type; over several rows the original is an error and so
+  is this, on DuckDB, DataFusion and ClickHouse: the cast of the message to an integer raises only when the count
+  exceeds one (the `'0'` branch casts cleanly, so nothing depends on `CASE` or `AND` short-circuiting), the count
+  keeps it from being folded at plan time, and the target is not `Nullable` (ClickHouse turns a failed `Nullable`
+  cast into NULL). An engine that decorrelates the subquery itself evaluates every group of the table, so a
+  duplicate under a key no outer row uses also raises there. A subquery qualifies when it is in a value position, a plain `SELECT` of one
   expression with no aggregate, window, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or nested subquery, and a
   qualified column of it names a source its own `FROM` does not define; an unqualified correlation is not
   detected. It does not make DataFusion plan every correlated subquery; `decorrelate_aggregate_scalar_subqueries`
