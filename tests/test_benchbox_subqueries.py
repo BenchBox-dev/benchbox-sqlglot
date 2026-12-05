@@ -3,6 +3,7 @@ import unittest
 import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.subqueries import (
+    aggregate_correlated_scalar_subqueries,
     decorrelate_subqueries,
     in_aggregate_subquery_to_exists,
     not_in_subquery_to_not_exists,
@@ -250,6 +251,71 @@ class TestDecorrelateSubqueries(unittest.TestCase):
         before = tree.sql("postgres")
         decorrelate_subqueries(tree, SCHEMA, "postgres")
         self.assertEqual(tree.sql("postgres"), before)
+
+
+def at_most_one(value, concat=True):
+    """The value of a scalar subquery that raises when the group has several rows."""
+    message = (
+        "CONCAT('scalar subquery returned ', CAST(COUNT(*) AS TEXT), ' rows')"
+        if concat
+        else "'scalar subquery returned ' || CAST(COUNT(*) AS TEXT) || ' rows'"
+    )
+    return f"CASE WHEN CAST(CASE WHEN COUNT(*) > 1 THEN {message} ELSE '0' END AS INT) = 0 THEN MAX({value}) END"
+
+
+class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
+    def test_correlated_value_subqueries_are_wrapped_in_max(self):
+        self.assertEqual(
+            sql(
+                aggregate_correlated_scalar_subqueries,
+                "SELECT (SELECT Value FROM Audit WHERE DataSet = 'x' AND BatchID = a.BatchID), "
+                "(SELECT Value + 1 AS v FROM Audit AS z JOIN W ON z.k = W.k WHERE W.b = a.b) "
+                "FROM Audit AS a WHERE (SELECT Date FROM Audit WHERE BatchID = a.BatchID) < 3",
+            ),
+            f"SELECT (SELECT {at_most_one('Value', False)} FROM Audit WHERE DataSet = 'x' AND BatchID = a.BatchID), "
+            f"(SELECT {at_most_one('Value + 1', False)} AS v FROM Audit AS z JOIN W ON z.k = W.k WHERE W.b = a.b) "
+            f"FROM Audit AS a WHERE (SELECT {at_most_one('Date', False)} FROM Audit WHERE BatchID = a.BatchID) < 3",
+        )
+
+    def test_every_other_subquery_is_left_alone(self):
+        query = (
+            "SELECT (SELECT Value FROM Audit WHERE DataSet = 'x'), "
+            "(SELECT SUM(Value) FROM Audit WHERE BatchID = a.BatchID), "
+            "(SELECT Value FROM Audit WHERE BatchID = a.BatchID LIMIT 1), "
+            "(SELECT DISTINCT Value FROM Audit WHERE BatchID = a.BatchID), "
+            "(SELECT Value FROM Audit WHERE BatchID = a.BatchID GROUP BY Value), "
+            "(SELECT Value, Date FROM Audit WHERE BatchID = a.BatchID), "
+            "(SELECT * FROM Audit WHERE BatchID = a.BatchID), "
+            "(SELECT SUM(Value) OVER () FROM Audit WHERE BatchID = a.BatchID), "
+            "(SELECT Value FROM Audit WHERE BatchID = a.BatchID AND DataSet = "
+            "(SELECT DataSet FROM Audit AS b WHERE b.k = 1)) "
+            "FROM Audit AS a "
+            "JOIN (SELECT Value FROM Audit WHERE BatchID = a.BatchID) AS j ON TRUE "
+            "WHERE a.Value IN (SELECT Value FROM Audit WHERE BatchID = a.BatchID) "
+            "AND EXISTS (SELECT Value FROM Audit WHERE BatchID = a.BatchID)"
+        )
+        self.assertEqual(
+            sql(aggregate_correlated_scalar_subqueries, query),
+            sqlglot.parse_one(query, read="postgres").sql("postgres"),
+        )
+
+    def test_unqualified_correlation_is_not_detected(self):
+        query = "SELECT (SELECT Value FROM Audit WHERE BatchID = BatchID2) FROM a"
+        self.assertEqual(
+            sql(aggregate_correlated_scalar_subqueries, query),
+            sqlglot.parse_one(query, read="postgres").sql("postgres"),
+        )
+
+    def test_copy_flag_and_idempotence(self):
+        tree = sqlglot.parse_one("SELECT (SELECT v FROM t WHERE t.k = o.k) FROM o", read="postgres")
+        once = aggregate_correlated_scalar_subqueries(tree)
+        self.assertEqual(tree.sql(), "SELECT (SELECT v FROM t WHERE t.k = o.k) FROM o")
+        self.assertEqual(
+            aggregate_correlated_scalar_subqueries(once).sql(),
+            f"SELECT (SELECT {at_most_one('v')} FROM t WHERE t.k = o.k) FROM o",
+        )
+        aggregate_correlated_scalar_subqueries(tree, copy=False)
+        self.assertEqual(tree.sql(), once.sql())
 
 
 if __name__ == "__main__":
