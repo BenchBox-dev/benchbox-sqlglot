@@ -442,7 +442,6 @@ class PrestoGenerator(DateLiteralPadding, generator.Generator):
         exp.UnixToTimeStr: lambda self, e: f"CAST(FROM_UNIXTIME({self.sql(e, 'this')}) AS VARCHAR)",
         exp.VariancePop: rename_func("VAR_POP"),
         exp.With: transforms.preprocess([transforms.add_recursive_cte_column_names]),
-        exp.WithinGroup: transforms.preprocess([transforms.remove_within_group_for_percentiles]),
         # Note: Presto's TRUNCATE always returns DOUBLE, even with decimals=0, whereas
         # most dialects return INT (SQLite also returns REAL, see sqlite.py). This creates
         # a bidirectional transpilation gap: Presto→Other may change float division to int
@@ -520,6 +519,36 @@ class PrestoGenerator(DateLiteralPadding, generator.Generator):
 
     def preprocess(self, expression: exp.Expr) -> exp.Expr:
         return super().preprocess(lower_pivots(expression, copy=False))
+
+    def withingroup_sql(self, expression: exp.WithinGroup) -> str:
+        percentile = expression.this
+        ordered = expression.find(exp.Ordered)
+        if (
+            not isinstance(percentile, exp.PERCENTILES)
+            or not isinstance(expression.expression, exp.Order)
+            or ordered is None
+        ):
+            return super().withingroup_sql(expression)
+        if ordered.args.get("desc"):
+            self.unsupported(
+                "An exact percentile over a descending order is written as APPROX_PERCENTILE"
+            )
+            return self.sql(transforms.remove_within_group_for_percentiles(expression.copy()))
+
+        values = self.sql(ordered, "this")
+        fraction = self.sql(percentile, "this")
+        size = "CARDINALITY(ordered_values)"
+        if isinstance(percentile, exp.PercentileDisc):
+            value = f"ordered_values[CAST(GREATEST(CEIL({fraction} * {size}), 1) AS BIGINT)]"
+        else:
+            position = f"(1 + {fraction} * ({size} - 1))"
+            low = f"ordered_values[CAST(FLOOR({position}) AS BIGINT)]"
+            high = f"ordered_values[CAST(CEIL({position}) AS BIGINT)]"
+            value = f"{low} + ({position} - FLOOR({position})) * ({high} - {low})"
+        return (
+            f"REDUCE(ARRAY[ARRAY_SORT(FILTER(ARRAY_AGG(CAST({values} AS DOUBLE)), v -> NOT v IS NULL))], "
+            f"CAST(NULL AS DOUBLE), (s, ordered_values) -> IF({size} = 0, NULL, {value}), s -> s)"
+        )
 
     def euclideandistance_sql(self, expression: exp.EuclideanDistance) -> str:
         left = self.sql(expression, "this")
