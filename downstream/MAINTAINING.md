@@ -118,6 +118,23 @@ it cannot publish them. Source-only suite exclusions live in
 `downstream/relocate.py`; SQL fixtures are unchanged. `SKIP_INTEGRATION=1`
 matches upstream's `make unit` contract.
 
+`make check` runs whatever `mypy` the active environment has, so it cannot show
+the errors the other CI interpreter reports. To reproduce CI's style step (the
+pre-commit `mypy` hook, `mypy sqlglot tests`) on both interpreters, run:
+
+```sh
+downstream/check-mypy.sh
+```
+
+It installs the `dev` extras from `setup.py` into a throwaway environment for
+each interpreter, so the mypy version follows `setup.py`: mypy 2.4 or newer on
+Python 3.11 and unpinned mypy (1.x) on Python 3.9. These mirror the
+`run-checks (3.11)` and `run-checks (3.9)` jobs of `Run tests and linter checks`.
+The 3.9 run catches what the 3.11 run misses, such as a `re.sub` callback
+lambda typed against the bytes overload. Pass interpreter versions to run
+others, for example `downstream/check-mypy.sh 3.9`. It exits non-zero if either
+run reports errors.
+
 The assembler rewrites imports, enumerated dynamic import paths and doctests.
 It preserves local bindings, logger names, SQL text and `sqlglot.meta` /
 `sqlglot.anonymous` markers. New module-looking runtime strings fail assembly
