@@ -113,15 +113,10 @@
       "title": "On the first upstream tag after v30.36.0, verify the SQLite hook, the drift report and its routing in a real refresh"
     },
     "fork-maintaining-review-section-after-activation-20261203": {
-      "claim": {
-        "expires_at": "2026-12-06T19:29:11Z",
-        "generation": "89718965dad84ea894343128270cac4f",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637"
-      },
+      "claim": null,
       "needs": [],
       "priority": "low",
-      "status": "active",
+      "status": "done",
       "title": "MAINTAINING.md still describes the review ruleset as future and the local review as the merge rule"
     },
     "fork-review-pull-request-target-startup-failure-20261205": {
