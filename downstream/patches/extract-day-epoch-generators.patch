@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/bigquery.py b/sqlglot/generators/bigquery.py
-index d2bf8f0ba..923ae9fa3 100644
+index 1709d68b8..e1453bec0 100644
 --- a/sqlglot/generators/bigquery.py
 +++ b/sqlglot/generators/bigquery.py
 @@ -7,6 +7,7 @@ from decimal import Decimal
@@ -10,7 +10,7 @@ index d2bf8f0ba..923ae9fa3 100644
  from sqlglot.dialects.dialect import (
      arg_max_or_min_no_count,
      array_sort_order,
-@@ -852,6 +853,18 @@ class BigQueryGenerator(generator.Generator):
+@@ -934,6 +935,18 @@ class BigQueryGenerator(generator.Generator):
          quantiles = exp.func("APPROX_QUANTILES", expression.this, fraction.denominator, copy=False)
          return self.sql(quantiles[fraction.numerator])
  
@@ -30,7 +30,7 @@ index d2bf8f0ba..923ae9fa3 100644
          if expression.this.name.upper() == "SUNDAY":
              # BigQuery specific optimization since WEEK(SUNDAY) == WEEK
 diff --git a/sqlglot/generators/singlestore.py b/sqlglot/generators/singlestore.py
-index f2d73461f..21593775f 100644
+index b251b091d..f83728de2 100644
 --- a/sqlglot/generators/singlestore.py
 +++ b/sqlglot/generators/singlestore.py
 @@ -4,6 +4,7 @@ import re

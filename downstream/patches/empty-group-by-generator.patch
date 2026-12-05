@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index a38403084..474c7eb5c 100644
+index 2012a7c0c..18682694c 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -363,6 +363,9 @@ class Generator:
@@ -12,7 +12,7 @@ index a38403084..474c7eb5c 100644
      # The string used for creating an index on a table
      INDEX_ON = "ON"
  
-@@ -3013,7 +3016,31 @@ class Generator:
+@@ -3016,7 +3019,31 @@ class Generator:
          expressions = self.expressions(expression, indent=False)
          return f"CUBE {self.wrap(expressions)}" if expressions else "WITH CUBE"
  
@@ -45,10 +45,10 @@ index a38403084..474c7eb5c 100644
          if group_by_all is True:
              modifier = " ALL"
 diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
-index 5886e54aa..8652925ea 100644
+index 5c2a97d18..ff5dd9dbd 100644
 --- a/sqlglot/generators/doris.py
 +++ b/sqlglot/generators/doris.py
-@@ -42,6 +42,7 @@ class DorisGenerator(MySQLGenerator):
+@@ -43,6 +43,7 @@ class DorisGenerator(MySQLGenerator):
      WITH_PROPERTIES_PREFIX = "PROPERTIES"
      RENAME_TABLE_WITH_DB = False
      UPDATE_STATEMENT_SUPPORTS_FROM = True
@@ -69,7 +69,7 @@ index dc12d31b0..5586e9417 100644
      DAYOFWEEK_ZERO_BASED = True
      BYTE_STRING_FUNCTION = "HEX_DECODE_BINARY"
 diff --git a/sqlglot/generators/spark2.py b/sqlglot/generators/spark2.py
-index da4e1bae7..e8768b393 100644
+index 2cfdf78a0..be74702b5 100644
 --- a/sqlglot/generators/spark2.py
 +++ b/sqlglot/generators/spark2.py
 @@ -130,6 +130,7 @@ def temporary_storage_provider(expression: exp.Expr) -> exp.Expr:

@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/spark2.py b/sqlglot/generators/spark2.py
-index e8768b393..03953d9e1 100644
+index be74702b5..5ecf8bdf4 100644
 --- a/sqlglot/generators/spark2.py
 +++ b/sqlglot/generators/spark2.py
 @@ -1,5 +1,6 @@
@@ -61,8 +61,8 @@ index e8768b393..03953d9e1 100644
 -            ),
 +            exp.DateTrunc: _date_trunc_sql,
              exp.DayOfMonth: rename_func("DAYOFMONTH"),
-             # (DAY_OF_WEEK(datetime) % 7) + 1 is equivalent to DAYOFWEEK_ISO(datetime)
-             exp.DayOfWeekIso: lambda self, e: f"(({self.func('DAYOFWEEK', e.this)} % 7) + 1)",
+             # DAYOFWEEK starts at Sunday = 1, ISO starts at Monday = 1.
+             exp.DayOfWeekIso: lambda self, e: f"(({self.func('DAYOFWEEK', e.this)} + 5) % 7 + 1)",
 @@ -198,13 +233,7 @@ class Spark2Generator(HiveGenerator):
              exp.Map: _map_sql,
              exp.Pivot: transforms.preprocess([transforms.unqualify_pivot_fields]),
@@ -110,7 +110,7 @@ index d6a427388..43be0fd48 100644
 +                    read={"clickhouse": f"DATE_TRUNC('{unit.lower()}', x)"},
 +                )
 diff --git a/tests/dialects/test_exasol.py b/tests/dialects/test_exasol.py
-index 25afdc5b6..1a147b4fb 100644
+index b265ba8fa..d08f9de60 100644
 --- a/tests/dialects/test_exasol.py
 +++ b/tests/dialects/test_exasol.py
 @@ -570,6 +570,11 @@ class TestExasol(Validator):
@@ -126,10 +126,10 @@ index 25afdc5b6..1a147b4fb 100644
                  )
  
 diff --git a/tests/dialects/test_oracle.py b/tests/dialects/test_oracle.py
-index 5ddf377af..4b8ed0486 100644
+index 74a3f1e42..70496bf99 100644
 --- a/tests/dialects/test_oracle.py
 +++ b/tests/dialects/test_oracle.py
-@@ -1266,6 +1266,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
+@@ -1268,6 +1268,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
                          "bigquery": f"DATE_TRUNC(CAST(x AS DATE), {unit})",
                          "duckdb": f"DATE_TRUNC('{unit}', CAST(x AS DATE))",
                          "tsql": f"DATETRUNC({unit}, CAST(x AS DATE))",
@@ -141,7 +141,7 @@ index 5ddf377af..4b8ed0486 100644
                      },
                  )
  
-@@ -1277,6 +1282,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
+@@ -1279,6 +1284,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
                          "oracle": f"TRUNC(CAST(x AS TIMESTAMP), '{fmt}')",
                          "duckdb": f"DATE_TRUNC('{unit}', CAST(x AS TIMESTAMP))",
                          "tsql": f"DATETRUNC({unit}, CAST(x AS DATETIME2))",

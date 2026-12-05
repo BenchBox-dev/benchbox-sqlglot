@@ -23,10 +23,10 @@ index 0c60cfcf9..c025a0de3 100644
  
  class JarowinklerSimilarity(Expression, Func):
 diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
-index 477d68042..d43fa426a 100644
+index 241599abd..d7fa1a1c3 100644
 --- a/sqlglot/generators/duckdb.py
 +++ b/sqlglot/generators/duckdb.py
-@@ -1770,7 +1770,6 @@ class DuckDBGenerator(generator.Generator):
+@@ -1785,7 +1785,6 @@ class DuckDBGenerator(generator.Generator):
          exp.EqualNull: lambda self, e: self.sql(
              exp.NullSafeEQ(this=e.this, expression=e.expression)
          ),
@@ -34,7 +34,7 @@ index 477d68042..d43fa426a 100644
          exp.GenerateDateArray: _generate_datetime_array_sql,
          exp.GenerateSeries: generate_series_sql("GENERATE_SERIES", "RANGE"),
          exp.GenerateTimestampArray: _generate_datetime_array_sql,
-@@ -2433,6 +2432,16 @@ class DuckDBGenerator(generator.Generator):
+@@ -2447,6 +2446,16 @@ class DuckDBGenerator(generator.Generator):
      _TRYCAST_DATE_SLASH_FMT = "%m/%d/%Y"
      _TRYCAST_DATE_MON_FMT = "%d-%b-%Y"
  
@@ -52,7 +52,7 @@ index 477d68042..d43fa426a 100644
          if expression.is_type(exp.DType.ARRAY):
              return f"{self.expressions(expression, flat=True)}[{self.expressions(expression, key='values', flat=True)}]"
 diff --git a/sqlglot/generators/singlestore.py b/sqlglot/generators/singlestore.py
-index 21593775f..9508ea405 100644
+index f83728de2..050d6a1ef 100644
 --- a/sqlglot/generators/singlestore.py
 +++ b/sqlglot/generators/singlestore.py
 @@ -26,6 +26,10 @@ def _unicode_substitute(m: re.Match[str]) -> str:
@@ -93,7 +93,7 @@ index 21593775f..9508ea405 100644
          return self.sql(
              exp.paren(expression.this.rlike(exp.Literal.string("^[\x00-\x7f]*$")), copy=False)
 diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
-index e7ce32ab0..782521f1e 100644
+index b9c6a8c04..b26386992 100644
 --- a/sqlglot/parsers/duckdb.py
 +++ b/sqlglot/parsers/duckdb.py
 @@ -90,6 +90,15 @@ def _build_generate_series(end_exclusive: bool = False) -> t.Callable[[list], ex
@@ -112,10 +112,10 @@ index e7ce32ab0..782521f1e 100644
  def _build_make_timestamp(args: list) -> exp.Expr:
      if len(args) == 1:
          return exp.UnixToTime(this=seq_get(args, 0), scale=exp.UnixToTime.MICROS)
-@@ -186,6 +195,8 @@ class DuckDBParser(parser.Parser):
-             lambda args: exp.ArrayDistinct(this=seq_get(args, 0), check_null=False),
-         ),
+@@ -188,6 +197,8 @@ class DuckDBParser(parser.Parser):
          "ANY_VALUE": lambda args: exp.IgnoreNulls(this=exp.AnyValue.from_arg_list(args)),
+         "ARG_MAX_NULL": parser.build_arg_max_or_min_with_nulls(exp.ArgMax),
+         "ARG_MIN_NULL": parser.build_arg_max_or_min_with_nulls(exp.ArgMin),
 +        "ARRAY_COSINE_SIMILARITY": _build_array_vector_function(exp.CosineSimilarity),
 +        "ARRAY_DISTANCE": _build_array_vector_function(exp.EuclideanDistance),
          "ARRAY_PREPEND": _build_array_prepend,
