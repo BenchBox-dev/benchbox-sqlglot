@@ -71,7 +71,6 @@ class TestNetezza(Validator):
             "databricks",
             "hive",
             "clickhouse",
-            "bigquery",
             "mysql",
             "doris",
             "starrocks",
@@ -84,6 +83,7 @@ class TestNetezza(Validator):
             read={"netezza": source},
             write={
                 **{dialect: source for dialect in exact_already},
+                "bigquery": f"{source} FROM (SELECT 1)",
                 **{dialect: exact(type_name) for dialect, type_name in truncating.items()},
             },
         )

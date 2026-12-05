@@ -142,7 +142,7 @@ class TestAddRowSourceToFromlessSelects(unittest.TestCase):
     def test_copy(self):
         tree = sqlglot.parse_one("SELECT 1 WHERE FALSE", read="bigquery")
         add_row_source_to_fromless_selects(tree, "UNNEST([1])", "bigquery")
-        self.assertEqual(tree.sql("bigquery"), "SELECT 1 WHERE FALSE")
+        self.assertEqual(tree.sql("bigquery"), "SELECT 1 FROM (SELECT 1) WHERE FALSE")
         add_row_source_to_fromless_selects(tree, "UNNEST([1])", "bigquery", copy=False)
         self.assertEqual(tree.sql("bigquery"), "SELECT 1 FROM UNNEST([1]) WHERE FALSE")
 
