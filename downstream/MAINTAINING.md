@@ -417,6 +417,11 @@ silently keeps its own version. Two gates stand in for the conflict.
   changed line is a change in what BenchBox's SQLite output says. The SQLite-against-DuckDB row
   tests (the `requires_engine` tests in `tests/test_sqlite_generator.py`, with the
   other SQLite-against-DuckDB suites in `benchbox-engines.yml`) are the second gate.
+  The identity gate leaves out inputs where upstream's own code raises a different exception
+  class in the compiled build than in the pure-Python one (a None where a typed operand is
+  expected). `python -m tests.sqlite_differential_corpus run <file>` records every input's
+  result in one build and `diff` compares two builds, so a fork change that opens a new
+  compiled-only exception shows there.
 - **Drift report.** `downstream/drift.py` reads the module's own AST: the members it defines
   (methods and class attributes), the `TRANSFORMS` entries it removes, replaces or wraps (every
   `exp.X` in its `TRANSFORMS` and in `Upstream.TRANSFORMS[exp.X]`), the upstream members it calls

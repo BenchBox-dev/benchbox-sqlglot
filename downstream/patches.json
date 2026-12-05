@@ -412,6 +412,7 @@
         "sqlglot/generators/sqlite_benchbox.py",
         "tests/test_sqlite_generator.py",
         "tests/test_sqlite_identity.py",
+        "tests/sqlite_differential_corpus.py",
         "tests/fixtures/sqlite_identity.jsonl"
       ],
       "tests": [
