@@ -191,7 +191,7 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
     }
 
     @staticmethod
-    def _explicit_integer(node: exp.Expr) -> bool:
+    def _explicit_integer(node: exp.Expr | None) -> bool:
         """
         Whether `node` is integer-valued by its own syntax: an integer literal, a CAST to an
         integer type, or arithmetic over them.
@@ -211,7 +211,7 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
         return False
 
     @staticmethod
-    def _real_valued(node: exp.Expr) -> bool:
+    def _real_valued(node: exp.Expr | None) -> bool:
         """Whether SQLite evaluates `node` to REAL by its own syntax."""
         while isinstance(node, (exp.Paren, exp.Neg)):
             node = node.this
@@ -268,7 +268,14 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
         return super().div_sql(expression)
 
     def _annotated(self, node: exp.Expr) -> exp.Expr:
-        if node.type:
+        if node.type or any(
+            isinstance(inner, exp.Binary)
+            and (inner.args.get("this") is None or inner.args.get("expression") is None)
+            for inner in node.walk()
+        ):
+            # A binary operator missing an operand (a fragment parsed with errors ignored) is
+            # left untyped: the annotator logs it and moves on, but a compiled build raises a
+            # TypeError reading the missing operand.
             return node
         from sqlglot.optimizer.annotate_types import annotate_types
 

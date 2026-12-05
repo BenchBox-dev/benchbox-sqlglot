@@ -31,11 +31,13 @@ rules. `.github/review-guidance.md` holds the fork's review conventions. The
 Theseus pin in both callers, their `theseus_ref` and `.github/theseus-lock.json`
 must stay one commit; `tests/test_review_wiring.py` checks this.
 
-- The required status is `review-gate`, posted only by the App. A ruleset makes
-  it required once the `review` environment holds its secrets. Until then, run
-  the local review on the exact head you will merge and record its exit status
-  and head in the pull request body; merge only on exit 0, with
-  `--match-head-commit` set to that head:
+- The required status is `review-gate`, posted only by the App. Ruleset
+  `review-gate` (id 28570526) requires that App-posted status to be a success
+  on the exact head being merged. `main-protection` (id 25820829) still
+  requires the CI checks. The local review is an optional preflight, never a
+  merge rule: an exit 0 does not allow a merge without the hosted success.
+  Run it on the head you plan to merge to find problems before the hosted
+  review does:
 
   ```bash
   theseus="$(python3 -I -S .github/theseus-bootstrap.py install --repo . --commit "$(git rev-parse origin/main)")"
@@ -44,9 +46,28 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
 
   It needs the TypeSafe key (environment or keychain item `TYPESAFE_API_KEY`),
   the local gateway client token and git 2.40 or newer.
+- To get a review retried, use one of three ways:
+  - Run a sweep, which retries pending and failed reviews and checks the gate's
+    health: `gh workflow run review-verdict.yml -R BenchBox-dev/benchbox-sqlglot --ref main -f sweep=true -f reason="<why>"`.
+  - Have the owner comment `/review` on the pull request.
+  - Push a commit to the pull request branch, which reviews the new head.
+
+  `review-verdict.yml` schedules a sweep every hour (cron `23 * * * *`), but
+  GitHub starts scheduled runs late and skips many of them: from 2026-12-03 to
+  2026-12-05 only a few ran each day. Do not wait for one; use a way above.
+- Both callers run on `pull_request_target`, which GitHub blocks by default in
+  public repositories since 2026-12-02. The repository Actions policy
+  `allow-pull-request-target-review-gate` (id 24394, the same rule BenchBox uses)
+  allows that event for `review-verdict.yml` and `review-gate.yml` only; every
+  other workflow keeps GitHub's default. If pull request runs of either workflow
+  end in `startup_failure` with "GitHub restricts `pull_request_target` on public
+  repositories by default", check the policy
+  (`gh api repos/BenchBox-dev/benchbox-sqlglot/actions/policies`). Until it is
+  fixed, start a review by hand with
+  `gh workflow run review-verdict.yml -R BenchBox-dev/benchbox-sqlglot --ref main -f pr=<number> -f head=<sha> -f reason="<why>"`.
 - Conflict-free refresh pull requests with an empty drift report, opened by the controller App
-  (`benchbox-sqlglot-upstream`) are not reviewed: the review ruleset lets that
-  App bypass it, and the callers skip its pull requests. A hand refresh is
+  (`benchbox-sqlglot-upstream`) are not reviewed: the `review-gate` ruleset's
+  only bypass actor is that App (integration 5650791), and the callers skip its pull requests. A hand refresh is
   reviewed like any other change; the guidance limits it to the fork's own
   changes, not upstream's release.
 - Only the owner posts `Stand-in review: APPROVE`, `Review adjudication:` or
@@ -117,6 +138,23 @@ uninstall directions. The candidate workflow retains artifacts for 30 days;
 it cannot publish them. Source-only suite exclusions live in
 `downstream/relocate.py`; SQL fixtures are unchanged. `SKIP_INTEGRATION=1`
 matches upstream's `make unit` contract.
+
+`make check` runs whatever `mypy` the active environment has, so it cannot show
+the errors the other CI interpreter reports. To reproduce CI's style step (the
+pre-commit `mypy` hook, `mypy sqlglot tests`) on both interpreters, run:
+
+```sh
+downstream/check-mypy.sh
+```
+
+It installs the `dev` extras from `setup.py` into a throwaway environment for
+each interpreter, so the mypy version follows `setup.py`: mypy 2.4 or newer on
+Python 3.11 and unpinned mypy (1.x) on Python 3.9. These mirror the
+`run-checks (3.11)` and `run-checks (3.9)` jobs of `Run tests and linter checks`.
+The 3.9 run catches what the 3.11 run misses, such as a `re.sub` callback
+lambda typed against the bytes overload. Pass interpreter versions to run
+others, for example `downstream/check-mypy.sh 3.9`. It exits non-zero if either
+run reports errors.
 
 The assembler rewrites imports, enumerated dynamic import paths and doctests.
 It preserves local bindings, logger names, SQL text and `sqlglot.meta` /
@@ -417,6 +455,11 @@ silently keeps its own version. Two gates stand in for the conflict.
   changed line is a change in what BenchBox's SQLite output says. The SQLite-against-DuckDB row
   tests (the `requires_engine` tests in `tests/test_sqlite_generator.py`, with the
   other SQLite-against-DuckDB suites in `benchbox-engines.yml`) are the second gate.
+  The identity gate leaves out inputs where upstream's own code raises a different exception
+  class in the compiled build than in the pure-Python one (a None where a typed operand is
+  expected). `python -m tests.sqlite_differential_corpus run <file>` records every input's
+  result in one build and `diff` compares two builds, so a fork change that opens a new
+  compiled-only exception shows there.
 - **Drift report.** `downstream/drift.py` reads the module's own AST: the members it defines
   (methods and class attributes), the `TRANSFORMS` entries it removes, replaces or wraps (every
   `exp.X` in its `TRANSFORMS` and in `Upstream.TRANSFORMS[exp.X]`), the upstream members it calls
@@ -790,10 +833,10 @@ accumulate. To pause everything, set
 2. Create a disposable rebased source candidate. For example:
 
    ```sh
-   git fetch upstream tag v30.37.0
+   git fetch upstream tag v30.38.0
    uv run --no-project -- python -m downstream.refresh candidate \
-     --tag v30.37.0 --path ../sqlglot.refresh-candidate \
-     --branch refresh/candidate-30.37.0
+     --tag v30.38.0 --path ../sqlglot.refresh-candidate \
+     --branch refresh/candidate-30.38.0
    ```
 
    Repeat `--retire PATCH_ID` for reviewed retirements (carried patches only).
@@ -814,8 +857,8 @@ accumulate. To pause everything, set
 
    ```sh
    uv run --no-project -- python -m downstream.refresh integrate \
-     --tag v30.37.0 --candidate refresh/candidate-30.37.0 \
-     --path ../sqlglot.refresh-integration --branch refresh/hand-30.37.0
+     --tag v30.38.0 --candidate refresh/candidate-30.38.0 \
+     --path ../sqlglot.refresh-integration --branch refresh/hand-30.38.0
    ```
 
    For each retired patch, repeat `--retire 'PATCH_ID=reviewed upstream evidence

@@ -2,11 +2,11 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.37.0.2",
+  "version": "30.38.0.2",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
-    "tag": "v30.37.0",
-    "sha": "a7124cf8e695a28cdac946837111949d55ed20d2"
+    "tag": "v30.38.0",
+    "sha": "647920df8d0d0529a05e8b0d308c89bca743a9f7"
   },
   "infrastructure": [
     {
@@ -14,6 +14,7 @@
       "paths": [
         "downstream/__init__.py",
         "downstream/build.py",
+        "downstream/check-mypy.sh",
         "downstream/ci-constraints.txt",
         "downstream/controller.py",
         "downstream/delivery.py",
@@ -412,6 +413,7 @@
         "sqlglot/generators/sqlite_benchbox.py",
         "tests/test_sqlite_generator.py",
         "tests/test_sqlite_identity.py",
+        "tests/sqlite_differential_corpus.py",
         "tests/fixtures/sqlite_identity.jsonl"
       ],
       "tests": [
@@ -709,6 +711,7 @@
         "sqlglot/benchbox/shapes.py",
         "tests/test_benchbox_dialect_rewrites.py",
         "tests/test_benchbox_doris_starrocks_generators.py",
+        "tests/test_benchbox_order_by_alias_engines.py",
         "tests/test_benchbox_shapes.py",
         "tests/test_benchbox_shapes_engines.py"
       ],
@@ -716,7 +719,8 @@
         "tests.test_benchbox_shapes",
         "tests.test_benchbox_dialect_rewrites",
         "tests.test_benchbox_doris_starrocks_generators",
-        "tests.test_benchbox_shapes_engines"
+        "tests.test_benchbox_shapes_engines",
+        "tests.test_benchbox_order_by_alias_engines"
       ],
       "reason": "Query-shape rewrites BenchBox ran locally, moved here with identical output and every gate as an argument. sqlglot/benchbox/shapes.py: drop_empty_group_by, unwrap_single_grouping_set, add_dual_source_to_filtered_selects, inline_sourceless_exists, exists_to_derived_join, drop_correlated_scalar_group_by (columns), fold_scalar_having_into_case (run after the group by is dropped), qualify_aggregated_columns (tables), wrap_order_by_subquery_aliases, alias_order_by_projections, date_column_integer_arithmetic (suffix, the column-name convention BenchBox passed as '_date'), rollup_empty_input_row and hoist_aggregate_subqueries. sqlglot/benchbox/dialect_rewrites.py: alias_outer_table_references (table, alias), alias_derived_tables, coalesce_count_subqueries, trim_char_case_comparisons, in_subquery_or_to_left_join, factor_common_conjuncts, positive_count_subquery_to_exists and hoist_qualify_outer_clauses (logs through the sqlglot logger). Each differs from a near-duplicate in compat, engine_rewrites or grouping_sets in the text it writes, so none replaces one. Tests hold the text BenchBox wrote for each rewrite, port its unit tests, and execute the rewrites on DuckDB, SQLite, DataFusion, chDB, StarRocks and Doris; SingleStore has no engine in CI, so its rewrites are proved by equivalence on the others plus text assertions."
     },
@@ -773,18 +777,22 @@
       "source": "fdf569dec6aafcbee1d1d0585ca8ffa718453929",
       "status": "original",
       "depends": [
-        "real-engine-ci"
+        "real-engine-ci",
+        "benchbox-rewrites",
+        "platform-dialect-modules"
       ],
       "paths": [
         "sqlglot/benchbox/subqueries.py",
         "tests/test_benchbox_subqueries.py",
-        "tests/test_benchbox_subqueries_engines.py"
+        "tests/test_benchbox_subqueries_engines.py",
+        "tests/test_benchbox_tpcdi_engines.py"
       ],
       "tests": [
         "tests.test_benchbox_subqueries",
-        "tests.test_benchbox_subqueries_engines"
+        "tests.test_benchbox_subqueries_engines",
+        "tests.test_benchbox_tpcdi_engines"
       ],
-      "reason": "Subquery rewrites in sqlglot.benchbox.subqueries for engines that plan subqueries badly or wrongly: NOT IN to NOT EXISTS for columns the caller says are never NULL, IN over a grouped subquery to EXISTS, and decorrelation (SQLGlot's unnest_subqueries after column qualification from a caller-passed schema and comma-join to CROSS JOIN conversion, skipping subqueries correlated by anything but equality), with execution tests on Postgres, DuckDB, DataFusion and PySpark."
+      "reason": "Subquery rewrites in sqlglot.benchbox.subqueries for engines that plan subqueries badly or wrongly: NOT IN to NOT EXISTS for columns the caller says are never NULL, IN over a grouped subquery to EXISTS, decorrelation (SQLGlot's unnest_subqueries after column qualification from a caller-passed schema and comma-join to CROSS JOIN conversion, skipping subqueries correlated by anything but equality), and the MAX wrapper that lets DataFusion plan a correlated scalar subquery that returns a value, with execution tests on Postgres, DuckDB, DataFusion and PySpark. test_benchbox_tpcdi_engines also runs the TPC-DI staging and UPDATE-rebuild rewrites (in benchbox-rewrites, which needs no further patch) and the DataFusion dialect's IGNORE NULLS, EXCLUDE, TRY_CAST, strptime/strftime, REGEXP_EXTRACT, ARG_MAX/ARG_MIN and $name constructs on DataFusion against DuckDB's results."
     },
     {
       "id": "benchbox-ddl-engines",

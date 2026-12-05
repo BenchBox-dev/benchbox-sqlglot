@@ -220,8 +220,8 @@ class Spark2Generator(HiveGenerator):
             exp.DateFromParts: rename_func("MAKE_DATE"),
             exp.DateTrunc: _date_trunc_sql,
             exp.DayOfMonth: rename_func("DAYOFMONTH"),
-            # (DAY_OF_WEEK(datetime) % 7) + 1 is equivalent to DAYOFWEEK_ISO(datetime)
-            exp.DayOfWeekIso: lambda self, e: f"(({self.func('DAYOFWEEK', e.this)} % 7) + 1)",
+            # DAYOFWEEK starts at Sunday = 1, ISO starts at Monday = 1.
+            exp.DayOfWeekIso: lambda self, e: f"(({self.func('DAYOFWEEK', e.this)} + 5) % 7 + 1)",
             exp.DayOfYear: rename_func("DAYOFYEAR"),
             exp.From: transforms.preprocess([_unalias_pivot]),
             exp.FromTimeZone: lambda self, e: self.func(

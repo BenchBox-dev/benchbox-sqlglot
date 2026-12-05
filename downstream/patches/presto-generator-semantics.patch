@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/presto.py b/sqlglot/generators/presto.py
-index 8da9bba95..73e150d37 100644
+index 3c07f8e75..46850ad06 100644
 --- a/sqlglot/generators/presto.py
 +++ b/sqlglot/generators/presto.py
 @@ -3,6 +3,8 @@ from __future__ import annotations
@@ -131,10 +131,10 @@ index 163d0c6a1..86d75acf7 100644
          if query := transforms.unnest_with_offset(
              expression, input_columns=("_value", "_ordinality")
 diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
-index 158b6cd4b..93c8f1e19 100644
+index 4db8abef7..3421f762c 100644
 --- a/tests/dialects/test_postgres.py
 +++ b/tests/dialects/test_postgres.py
-@@ -1198,9 +1198,9 @@ FROM json_data, field_ids""",
+@@ -1228,9 +1228,9 @@ FROM json_data, field_ids""",
              write={
                  "databricks": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
                  "postgres": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)",

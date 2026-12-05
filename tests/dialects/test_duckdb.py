@@ -10,6 +10,64 @@ from tests.dialects.test_dialect import Validator
 class TestDuckDB(Validator):
     dialect = "duckdb"
 
+    def test_json_path_bare_keys(self):
+        for key, path in (
+            ("a.b", '$."a.b"'),
+            ("[0]", '$."[0]"'),
+            ("a[0]", '$."a[0]"'),
+            ("a[#-1]", '$."a[#-1]"'),
+            (".a", '$.".a"'),
+            ('"a.b"', r'$."\"a.b\""'),
+            ("*", '$."*"'),
+        ):
+            for template, operator in (
+                ("j -> '{key}'", "->"),
+                ("j ->> '{key}'", "->>"),
+                ("JSON_EXTRACT(j, '{key}')", "->"),
+                ("JSON_EXTRACT_PATH(j, '{key}')", "->"),
+                ("JSON_EXTRACT_STRING(j, '{key}')", "->>"),
+                ("JSON_EXTRACT_PATH_TEXT(j, '{key}')", "->>"),
+            ):
+                with self.subTest(key=key, template=template):
+                    postgres_func = (
+                        "JSON_EXTRACT_PATH_TEXT" if operator == "->>" else "JSON_EXTRACT_PATH"
+                    )
+                    self.validate_all(
+                        f"SELECT {template.format(key=key)} FROM t",
+                        write={
+                            "duckdb": f"SELECT j {operator} '{path}' FROM t",
+                            "postgres": f"SELECT {postgres_func}(j, '{key}') FROM t",
+                        },
+                    )
+
+            self.validate_identity(
+                f"SELECT JSON_KEYS(j, '{key}') FROM t",
+                f"SELECT JSON_KEYS(j, '{path}') FROM t",
+            )
+
+        for path in ("$.a.b", "$[0]", "/a.b", "/a/b", "$[#-1]", ""):
+            self.validate_identity(
+                f"SELECT j ->> '{path}' FROM t",
+                f"SELECT j ->> '{path or '$'}' FROM t",
+            )
+
+    def test_json_path_numeric_keys(self):
+        for key in ("0", "-1", "01", "+0", " 0 "):
+            for operator in ("->", "->>"):
+                sql = f"SELECT j {operator} '{key}' FROM t"
+                self.validate_all(sql, write={"duckdb": sql, "postgres": sql})
+
+    def test_json_path_wildcard_version(self):
+        for operator in ("->", "->>"):
+            self.validate_all(
+                f"SELECT j {operator} '$.*' FROM t",
+                read={"duckdb, version=2.0.0": f"SELECT j {operator} '*' FROM t"},
+            )
+            self.validate_all(
+                f"SELECT j {operator} '$.\"*\"' FROM t",
+                read={"duckdb, version=2.0.1": f"SELECT j {operator} '*' FROM t"},
+            )
+
     def test_order_by_all(self):
         self.validate_identity("SELECT ARRAY_AGG(x ORDER BY ALL) FROM t")
         self.validate_all(
@@ -170,6 +228,11 @@ class TestDuckDB(Validator):
                     "(LEAST(CASE WHEN t.start_pos <= 0 THEN 1 ELSE t.start_pos END, "
                     "COALESCE(OCTET_LENGTH(t.haystack), 0) + 1) - 1), 0) END FROM t",
                 )
+
+    def test_arg_min_max(self):
+        for name in ("MIN", "MAX"):
+            self.validate_identity(f"ARG_{name}_NULL(DISTINCT v, ts)")
+            self.validate_identity(f"{name}_BY(v, ts)", f"ARG_{name}(v, ts)")
 
     def test_min_max(self):
         for name, func in (("MIN", exp.Min), ("MAX", exp.Max)):
@@ -786,7 +849,7 @@ class TestDuckDB(Validator):
         self.validate_all(
             "SELECT SUM(X) OVER (ORDER BY x)",
             write={
-                "bigquery": "SELECT SUM(X) OVER (ORDER BY CASE WHEN x IS NULL THEN 1 ELSE 0 END, x)",
+                "bigquery": "SELECT SUM(X) OVER (ORDER BY CASE WHEN x IS NULL THEN 1 ELSE 0 END, x) FROM (SELECT 1)",
                 "duckdb": "SELECT SUM(X) OVER (ORDER BY x)",
                 "mysql": "SELECT SUM(X) OVER (ORDER BY CASE WHEN x IS NULL THEN 1 ELSE 0 END, x)",
             },
@@ -794,7 +857,7 @@ class TestDuckDB(Validator):
         self.validate_all(
             "SELECT SUM(X) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
             write={
-                "bigquery": "SELECT SUM(X) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
+                "bigquery": "SELECT SUM(X) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM (SELECT 1)",
                 "duckdb": "SELECT SUM(X) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
                 "mysql": "SELECT SUM(X) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)",
             },
@@ -1216,8 +1279,8 @@ class TestDuckDB(Validator):
             "SELECT * FROM t1 WHERE NOT EXISTS(SELECT * FROM t2 WHERE t2.id = t1.id)",
         )
         self.validate_identity("x -> '$.family'")
-        self.validate_identity("SELECT a -> 'it''s' FROM t")
-        self.validate_identity("SELECT a ->> 'it''s' FROM t")
+        self.validate_identity("SELECT a -> 'it''s' FROM t", """SELECT a -> '$."it''s"' FROM t""")
+        self.validate_identity("SELECT a ->> 'it''s' FROM t", """SELECT a ->> '$."it''s"' FROM t""")
         self.validate_identity("CREATE TABLE color (name ENUM('RED', 'GREEN', 'BLUE'))")
         self.validate_identity("SELECT * FROM foo WHERE bar > $baz AND bla = $bob")
         self.validate_identity("SUMMARIZE tbl").assert_is(exp.Summarize)
@@ -2056,7 +2119,7 @@ class TestDuckDB(Validator):
             "SELECT COUNT_IF(x)",
             write={
                 "duckdb": "SELECT COUNT_IF(x)",
-                "bigquery": "SELECT COUNTIF(x)",
+                "bigquery": "SELECT COUNTIF(x) FROM (SELECT 1)",
             },
         )
 
@@ -2536,6 +2599,60 @@ class TestDuckDB(Validator):
                     "INFO:sqlglot:Applying array index offset (1)",
                 ],
             )
+
+    def test_array_slice(self):
+        for sql in (
+            "SELECT arr[:n] FROM t",
+            "SELECT arr[:n - 1] FROM t",
+            'SELECT arr[:"n"] FROM t',
+            "SELECT arr[:t.n] FROM t",
+            "SELECT arr[:n:2] FROM t",
+            "SELECT arr[$n], arr[:$n] FROM t",
+            "SELECT arr[$1], arr[:$1] FROM t",
+            "SELECT arr[?], arr[:?] FROM t",
+        ):
+            with self.subTest(sql=sql):
+                self.validate_identity(sql)
+
+        self.validate_identity(
+            "SELECT arr[:len(arr) - 1] FROM t",
+            "SELECT arr[:LENGTH(arr) - 1] FROM t",
+        )
+        self.validate_identity(
+            "SELECT list_transform(arr, lambda v, i: arr[:i]) FROM t",
+            "SELECT LIST_TRANSFORM(arr, LAMBDA v, i : arr[:i]) FROM t",
+        )
+
+    def test_array_slice_with_placeholders(self):
+        expression = self.validate_identity(
+            "SELECT COALESCE(:n, 0), arr[:n] FROM t",
+            "SELECT COALESCE($n, 0), arr[:n] FROM t",
+        )
+        self.assertEqual(
+            exp.replace_placeholders(expression, n=2).sql("duckdb"),
+            "SELECT COALESCE(2, 0), arr[:n] FROM t",
+        )
+
+    def test_array_constructor_with_placeholders(self):
+        for sql, expected in (
+            ("SELECT [:n]", "SELECT [2]"),
+            ("SELECT [1, :n]", "SELECT [1, 2]"),
+            ("SELECT ARRAY[:n]", "SELECT [2]"),
+            ("SELECT ARRAY[1, :n]", "SELECT [1, 2]"),
+            ("SELECT [[1, :n], [:n]]", "SELECT [[1, 2], [2]]"),
+            ("SELECT [:n][:n] FROM t", "SELECT [2][:n] FROM t"),
+            ("SELECT [arr[:n], [:n]] FROM t", "SELECT [arr[:n], [2]] FROM t"),
+            ("SELECT arr[:LENGTH([:n])] FROM t", "SELECT arr[:LENGTH([2])] FROM t"),
+        ):
+            with self.subTest(sql=sql):
+                expression = self.parse_one(sql)
+                self.assertEqual(exp.replace_placeholders(expression, n=2).sql("duckdb"), expected)
+
+        expression = self.parse_one("SELECT * FROM READ_PARQUET([:path])")
+        self.assertEqual(
+            exp.replace_placeholders(expression, path="f.parquet").sql("duckdb"),
+            "SELECT * FROM READ_PARQUET(['f.parquet'])",
+        )
 
     def test_spark_array_slice(self):
         source = "SELECT SLICE(SPLIT('abcdef', ''), 2, 4) AS chars"

@@ -220,3 +220,123 @@ def decorrelate_subqueries(
         elif scope.scope_type == ScopeType.SUBQUERY:
             unnest(inner, parent, next_alias_name)
     return expression
+
+
+_NOT_SCALAR_PARENTS = (
+    exp.From,
+    exp.Join,
+    exp.Exists,
+    exp.Any,
+    exp.All,
+    exp.CTE,
+    exp.Lateral,
+    exp.Table,
+    exp.SetOperation,
+    exp.Create,
+    exp.Insert,
+    exp.Unnest,
+    exp.Subquery,
+    exp.With,
+)
+_NOT_AGGREGATABLE = (*_NOT_PLAIN_SELECT, "distinct", "kind", "into", "locks", "operation_modifiers")
+
+
+def _is_scalar_position(node: exp.Subquery) -> bool:
+    parent = node.parent
+    if parent is None or isinstance(parent, _NOT_SCALAR_PARENTS):
+        return False
+    return not (isinstance(parent, exp.In) and node.arg_key == "query")
+
+
+def _at_most_one_row(value: exp.Expr) -> exp.Expr:
+    """``MAX(value)`` that raises when the group has more than one row (see the callers)."""
+
+    def count() -> exp.Count:
+        return exp.Count(this=exp.Star())
+
+    message = exp.Case(
+        ifs=[
+            exp.If(
+                this=exp.GT(this=count(), expression=exp.Literal.number(1)),
+                true=exp.Concat(
+                    expressions=[
+                        exp.Literal.string("scalar subquery returned "),
+                        exp.cast(count(), exp.DType.TEXT),
+                        exp.Literal.string(" rows"),
+                    ]
+                ),
+            )
+        ],
+        default=exp.Literal.string("0"),
+    )
+    target = exp.DataType.build("INT")
+    target.set("nullable", False)
+    checked = exp.Cast(this=message, to=target)
+    return exp.Case(
+        ifs=[
+            exp.If(
+                this=exp.EQ(this=checked, expression=exp.Literal.number(0)),
+                true=exp.Max(this=value.copy()),
+            )
+        ]
+    )
+
+
+def aggregate_correlated_scalar_subqueries(expression: E, copy: bool = True) -> E:
+    """Make every correlated scalar subquery that is not an aggregate an aggregate that fails on several rows.
+
+    ``(SELECT Value FROM Audit WHERE DataSet = 'x' AND BatchID = a.BatchID)`` becomes
+    ``(SELECT CASE WHEN CAST(CASE WHEN COUNT(*) > 1 THEN CONCAT('scalar subquery returned ',
+    CAST(COUNT(*) AS TEXT), ' rows') ELSE '0' END AS INT) = 0 THEN MAX(Value) END FROM Audit WHERE
+    DataSet = 'x' AND BatchID = a.BatchID)``, which engines that refuse a correlated scalar
+    subquery unless it is aggregated (DataFusion) can plan. Over no rows the result is NULL, as the
+    bare subquery is, and over one row it is that row's value, of the same type. Over several rows the
+    original is an error, and so is this: the string cast of ``'scalar subquery returned 2 rows'`` to
+    an integer raises when the group has more than one row and succeeds on ``'0'`` otherwise, so the
+    error never depends on how an engine orders or short-circuits a ``CASE`` or ``AND``, and the
+    count keeps it from being folded at plan time. The cast target is not nullable, because ClickHouse
+    turns a failed cast to ``Nullable`` into NULL. The result never silently picks one of several rows.
+
+    A subquery qualifies when it sits where a value is expected (not in ``FROM``, ``IN``,
+    ``EXISTS`` or a set operation), is a plain ``SELECT <one expression> FROM ... [WHERE ...]`` with
+    no aggregate, window function, ``DISTINCT``, ``GROUP BY``, ``HAVING``, ``LIMIT`` or nested
+    subquery, and a column of its ``WHERE``, ``JOIN`` or projection is qualified by a source
+    that its own ``FROM`` does not define (the outer query). An unqualified column is never
+    taken for an outer reference, so a correlation written without a qualifier is not rewritten.
+    Every other subquery is left alone, aggregate and uncorrelated ones included.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for subquery in list(expression.find_all(exp.Subquery)):
+        select = subquery.this
+        if (
+            not _is_scalar_position(subquery)
+            or subquery.args.get("alias")
+            or not isinstance(select, exp.Select)
+            or not select.args.get("from_")
+            or len(select.expressions) != 1
+            or any(select.args.get(key) for key in _NOT_AGGREGATABLE)
+        ):
+            continue
+        projection = select.expressions[0]
+        value = projection.this if isinstance(projection, exp.Alias) else projection
+        if isinstance(value, exp.Star) or value.find(exp.AggFunc, exp.Window, exp.Query):
+            continue
+        if any(node is not select for node in select.find_all(exp.Query)):
+            continue
+        sources = {select.args["from_"].this.alias_or_name.lower()}
+        sources.update(join.this.alias_or_name.lower() for join in select.args.get("joins") or [])
+        if not any(
+            column.table and column.table.lower() not in sources
+            for column in select.find_all(exp.Column)
+        ):
+            continue
+        value.replace(_at_most_one_row(value))
+    return expression
