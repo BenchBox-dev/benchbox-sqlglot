@@ -157,6 +157,7 @@ rewrite quoted, ANSI `SUBSTRING ... FROM ... FOR` and double-quoted identifiers 
 four engines and DuckDB also run the Netezza `+ N days` durations. ClickHouse server-only behavior is not
 covered (see below); the chDB engine runs the same planner and analyzer.
 
+`tests/test_benchbox_order_by_alias_engines.py` runs in the `doris` job: a TPC-DS Q36-shaped query (`ROLLUP`, `GROUPING(i) + GROUPING(j) AS lochierarchy`, a `RANK` window, and `ORDER BY` a `CASE` on the `lochierarchy` projection alias) is read as Netezza, written for Doris and executed there, and its rows must equal DuckDB's rows for the same source query. The Doris generator keeps the alias inside the `ORDER BY` expression, as the Spark and ClickHouse generators do.
 `tests/test_benchbox_shapes_engines.py` runs in the `in-process`, `starrocks` and `doris` jobs. On DuckDB it executes
 the original and the rewritten text of each query-shape rewrite and compares rows (`IN` under `OR` as a `LEFT JOIN`, the
 Q41 count/conjunct/`IN` chain, `EXISTS` as a derived-table join, padded `CHAR` comparison, `QUALIFY` order and `LIMIT`
