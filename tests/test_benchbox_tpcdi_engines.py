@@ -585,6 +585,25 @@ class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
         )
         self.assertEqual(sorted(rows), [(1, "some"), (2, "some")])
 
+    def test_several_rows_still_raise_after_decorrelation(self):
+        query = "SELECT o.k, (SELECT v FROM dup WHERE dup.k = o.k) FROM o"
+        tree = decorrelate_aggregate_scalar_subqueries(
+            aggregate_correlated_scalar_subqueries(sqlglot.parse_one(query, read="postgres"))
+        )
+        self.assertNotIn("SELECT v FROM dup", tree.sql("postgres"))
+        setup = (
+            "CREATE TABLE o AS SELECT * FROM (VALUES (1), (2)) AS v(k)",
+            "CREATE TABLE dup AS SELECT * FROM (VALUES (1, 10), (2, 5), (2, 6)) AS v(k, v)",
+        )
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in setup:
+                duck.execute(statement)
+                fusion.execute(statement)
+            for engine, dialect in ((duck, "duckdb"), (fusion, "datafusion")):
+                with self.subTest(engine=dialect), self.assertRaises(Exception) as raised:
+                    engine.execute(tree.sql(dialect))
+                self.assertIn("scalar subquery returned 2 rows", str(raised.exception))
+
     def test_unsupported_shapes_are_left_alone(self):
         query = (
             "SELECT (SELECT SUM(v) FROM t WHERE t.k = o.k GROUP BY t.k), "
