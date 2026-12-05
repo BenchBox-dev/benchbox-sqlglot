@@ -1004,6 +1004,21 @@
       "reason": "DateLiteralPadding, a generator base that writes a string literal cast to DATE or TIMESTAMP, or compared with, IN-listed against or BETWEEN-bounded by a known DATE, in zero-padded YYYY-MM-DD form for the targets that read only padded text. dsqgen writes [YEAR]-[MONTH]-01 (1999-5-01), which QuestDB reads as NULL (TPC-DS Q16, Q94 and Q95 filtered on NULL bounds). The QuestDB generator and, for TIMESTAMP casts only, the DataFusion generator (a CAST of an unpadded string to TIMESTAMP is an error there) use it; both are original files, so no carried patch is needed. With CAST_TEMPORAL_LITERALS it instead casts such a literal, beside a known DATE or TIMESTAMP, to that type in canonical form; the Presto generator (carried patch presto-generator-semantics) turns that on. unpadded_date_literals_engines executes the same literals on every engine in CI and prints the value each engine returns."
     },
     {
+      "id": "presto-exact-percentile-tests",
+      "source": "2c87928966a66e785ab725c3657f16bc89995ad4",
+      "status": "original",
+      "depends": [
+        "real-engine-ci"
+      ],
+      "paths": [
+        "tests/test_benchbox_presto_percentiles.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_presto_percentiles"
+      ],
+      "reason": "Tests for the exact PERCENTILE_CONT and PERCENTILE_DISC that presto-generator-semantics writes for Presto, Trino and Athena: no APPROX_PERCENTILE for an ascending order, a descending order reported as unsupported, and rows equal to DuckDB on Trino, including NULL inputs and an all-NULL group."
+    },
+    {
       "id": "presto-generator-semantics",
       "source": "2c87928966a66e785ab725c3657f16bc89995ad4",
       "status": "carried",
