@@ -89,6 +89,9 @@ class TrinoGenerator(PrestoGenerator):
         exp.JSONPathSubscript,
     }
 
+    def euclideandistance_sql(self, expression: exp.EuclideanDistance) -> str:
+        return self.func("EUCLIDEAN_DISTANCE", expression.this, expression.expression)
+
     def unnest_sql(self, expression: exp.Unnest) -> str:
         if query := transforms.unnest_with_offset(
             expression, input_columns=("_value", "_ordinality")

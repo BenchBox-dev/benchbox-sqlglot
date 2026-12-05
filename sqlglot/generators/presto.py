@@ -521,6 +521,14 @@ class PrestoGenerator(DateLiteralPadding, generator.Generator):
     def preprocess(self, expression: exp.Expr) -> exp.Expr:
         return super().preprocess(lower_pivots(expression, copy=False))
 
+    def euclideandistance_sql(self, expression: exp.EuclideanDistance) -> str:
+        left = self.sql(expression, "this")
+        right = self.sql(expression, "expression")
+        return (
+            f"SQRT(REDUCE(ZIP_WITH({left}, {right}, (x, y) -> (x - y) * (x - y)), "
+            "CAST(0 AS DOUBLE), (s, x) -> s + x, s -> s))"
+        )
+
     def datatype_sql(self, expression: exp.DataType) -> str:
         if not self.SUPPORTS_TEMPORAL_PRECISION and expression.this in exp.DataType.TEMPORAL_TYPES:
             if expression.expressions and expression.expressions[0].name != "3":
