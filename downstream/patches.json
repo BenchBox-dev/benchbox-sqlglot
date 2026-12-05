@@ -1005,7 +1005,7 @@
     },
     {
       "id": "presto-temporal-literal-casts",
-      "source": "HEAD",
+      "source": "556593f87042ff7576ac4b8313cc224759a6b0b8",
       "status": "carried",
       "upstream_state": "declined",
       "upstream": [],
