@@ -74,12 +74,17 @@
       "title": "Reconcile the fork's simulated NULL placement with upstream #9361, which makes Doris write NULLS FIRST/LAST natively"
     },
     "doris-order-by-projection-alias-engine-check-20261203": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-06T17:42:18Z",
+        "generation": "0bb1864593774af29e490db1a31dc57f",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637"
+      },
       "needs": [
         "hand-refresh-v30-37-0-20261203"
       ],
       "priority": "low",
-      "status": "open",
+      "status": "active",
       "title": "Doris: prove a projection alias inside an ORDER BY expression executes (TPC-DS Q36 shape)"
     },
     "drift-probe-knock-on-failures-as-blocked-20261201": {
