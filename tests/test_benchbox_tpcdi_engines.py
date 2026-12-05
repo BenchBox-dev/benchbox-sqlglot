@@ -14,6 +14,16 @@ from pathlib import Path
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.benchbox.engine_rewrites import (
+    arg_extremes_to_array_agg,
+    expand_star_exclude,
+    ignore_nulls_to_array_agg,
+    lowercase_identifiers,
+    range_windows_to_self_join,
+    try_cast_to_input_check,
+    type_placeholders,
+    wide_date_types,
+)
 from sqlglot.benchbox.rewrites import (
     flag_comparisons_to_boolean,
     replace_cte,
@@ -510,6 +520,164 @@ class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
         )
         tree = sqlglot.parse_one(query, read="postgres")
         self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+
+@requires_engine("chdb")
+@requires_engine("duckdb")
+class TestClickHouseTpcdiRewritesOnChdb(unittest.TestCase):
+    def test_interval_frame_self_join_equals_the_window(self):
+        import datetime
+        import random
+
+        from chdb import session
+
+        random.seed(7)
+        rows = []
+        for symbol in ("A", "B", None):
+            day = datetime.date(1999, 1, 1)
+            while day < datetime.date(2003, 1, 1):
+                if random.random() < 0.8:
+                    for _ in range(random.choice([1, 1, 2])):
+                        rows.append(
+                            (symbol, day, random.randint(100, 9000), random.randint(100, 9000))
+                        )
+                day += datetime.timedelta(days=1)
+        rows += [
+            ("A", datetime.date(2000, 2, 29), 5000, 5000),
+            ("A", datetime.date(2001, 3, 1), 5100, 4900),
+        ]
+        query = (
+            "SELECT s, d, h, max(h) OVER w AS hi, min(l) OVER w AS lo, count(*) OVER w AS c, "
+            "arg_max(d, h * 100000 - date_diff('day', DATE '1800-01-01', d)) OVER w AS hd, "
+            "arg_min(d, l * 100000 + date_diff('day', DATE '1800-01-01', d)) OVER w AS ld FROM t "
+            "WINDOW w AS (PARTITION BY s ORDER BY d RANGE BETWEEN INTERVAL '1 year -1 day' "
+            "PRECEDING AND CURRENT ROW)"
+        )
+        tree = sqlglot.parse_one(query, read="duckdb")
+        rewritten = range_windows_to_self_join(tree)
+        with engines.connect("duckdb") as duck:
+            duck.execute("CREATE TABLE t (s VARCHAR, d DATE, h BIGINT, l BIGINT)")
+            for symbol, day, high, low in rows:
+                literal = "NULL" if symbol is None else f"'{symbol}'"
+                duck.execute(f"INSERT INTO t VALUES ({literal}, DATE '{day}', {high}, {low})")
+
+            def canonical(result):
+                return sorted(tuple("None" if v is None else str(v) for v in row) for row in result)
+
+            expected = canonical(duck.execute(query))
+            self.assertEqual(canonical(duck.execute(rewritten.sql("duckdb"))), expected)
+        chdb_session = session.Session()
+        chdb_session.query(
+            "CREATE TABLE t (s Nullable(String), d Date32, h Int64, l Int64) ENGINE = Memory"
+        )
+        values = ", ".join(
+            f"({'NULL' if s is None else repr(s)}, '{d}', {h}, {l})" for s, d, h, l in rows
+        )
+        chdb_session.query(f"INSERT INTO t VALUES {values}")
+        out = str(
+            chdb_session.query(wide_date_types(rewritten).sql("clickhouse"), "TabSeparated")
+        ).rstrip("\n")
+        actual = sorted(
+            tuple("None" if v == "\\N" else v for v in line.split("\t")) for line in out.split("\n")
+        )
+        self.assertEqual(actual, expected)
+
+    def test_dates_and_placeholders_keep_their_values(self):
+        tree = sqlglot.parse_one(
+            "SELECT CAST(strptime($s, '%Y%m%d-%H%M%S') AS TIMESTAMP), DATE '1800-01-01', "
+            "DATE '9999-12-31', CAST(strptime($d, '%Y%m%d') AS DATE), $n + 1",
+            read="duckdb",
+        )
+        sql = type_placeholders(wide_date_types(tree), {"s": "VARCHAR", "d": "VARCHAR", "n": "INT"})
+        text = sql.sql("clickhouse")
+        self.assertIn("{n: Int32}", text)
+        bound = (
+            text.replace("{s: String}", "'20200102-030405'")
+            .replace("{d: String}", "'20200229'")
+            .replace("{n: Int32}", "41")
+        )
+        (row,) = engines.execute("chdb", bound)
+        self.assertEqual(
+            row,
+            ("2020-01-02 03:04:05.000000", "1800-01-01", "9999-12-31", "2020-02-29", "42"),
+        )
+
+    def test_lowercase_identifiers_find_tables_created_in_lowercase(self):
+        tree = sqlglot.parse_one(
+            "SELECT A.BatchID FROM Audit AS A WHERE A.Value > 1", read="duckdb"
+        )
+        sql = lowercase_identifiers(tree, [".*"]).sql("clickhouse")
+        from chdb import session
+
+        chdb_session = session.Session()
+        chdb_session.query("CREATE TABLE audit (batchid Int64, value Int64) ENGINE = Memory")
+        chdb_session.query("INSERT INTO audit VALUES (1, 5), (2, 0)")
+        self.assertEqual(str(chdb_session.query(sql, "TabSeparated")).strip(), "1")
+
+
+@requires_engine("duckdb")
+class TestPostgresTpcdiRewritesOnDuckDB(unittest.TestCase):
+    """The PostgreSQL text of each rewrite, run on DuckDB, must give the original's rows.
+
+    PostgreSQL itself runs these only where a server exists; ``regexp_match`` and ``pg_input_is_valid`` have
+    no DuckDB counterpart and are covered by their rendering tests.
+    """
+
+    SETUP = (
+        "CREATE TABLE t AS SELECT * FROM (VALUES (1, 'a', 10, 'p', 3), (1, 'a', NULL, 'q', NULL), "
+        "(1, 'a', 30, NULL, 1), (1, 'b', NULL, NULL, 2), (2, 'a', NULL, NULL, 5), (2, 'b', 7, 'z', 5), "
+        "(3, 'c', NULL, NULL, NULL)) AS v(g, h, x, s, k)",
+    )
+
+    def same_rows(self, query, rewrite):
+        rewritten = rewrite(sqlglot.parse_one(query, read="duckdb")).sql("postgres")
+        with engines.connect("duckdb") as duck:
+            for statement in self.SETUP:
+                duck.execute(statement)
+            expected = sorted(map(str, duck.execute(query)))
+            self.assertEqual(sorted(map(str, duck.execute(rewritten))), expected)
+        return expected
+
+    def test_ignore_nulls_windows(self):
+        rows = self.same_rows(
+            "SELECT g, i, last_value(x IGNORE NULLS) OVER w, first_value(x IGNORE NULLS) OVER w, "
+            "last_value(s IGNORE NULLS) OVER (PARTITION BY g ORDER BY i) "
+            "FROM (SELECT *, row_number() OVER () AS i FROM t) "
+            "WINDOW w AS (PARTITION BY g ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+            ignore_nulls_to_array_agg,
+        )
+        self.assertEqual(len(rows), 7)
+
+    def test_arg_extremes_with_null_keys_values_and_filter(self):
+        rows = self.same_rows(
+            "SELECT g, arg_max(h, k), arg_min(h, k), arg_max(x, k) FILTER (WHERE g < 3), arg_max(s, k) "
+            "FROM t GROUP BY g",
+            arg_extremes_to_array_agg,
+        )
+        self.assertEqual(len(rows), 3)
+
+    def test_star_exclude(self):
+        self.same_rows(
+            "SELECT * EXCLUDE (s, k), t.* EXCLUDE (g, h, x) FROM t",
+            lambda tree: expand_star_exclude(tree, {"t": ["g", "h", "x", "s", "k"]}),
+        )
+
+    def test_try_cast_with_a_stand_in_for_the_input_check(self):
+        with engines.connect("duckdb") as duck:
+            duck.execute(
+                "CREATE MACRO pg_input_is_valid(s, ty) AS CASE WHEN ty = 'BIGINT' THEN "
+                "TRY_CAST(s AS BIGINT) IS NOT NULL END"
+            )
+            duck.execute(
+                "CREATE TABLE u AS SELECT * FROM (VALUES ('12'), ('x'), (NULL), (' 7 '), ('1e3'), "
+                "('99999999999999999999')) AS v(x)"
+            )
+            query = "SELECT x, TRY_CAST(x AS BIGINT) FROM u"
+            rewritten = try_cast_to_input_check(sqlglot.parse_one(query, read="duckdb"))
+            self.assertEqual(
+                sorted(map(str, duck.execute(rewritten.sql("postgres")))),
+                sorted(map(str, duck.execute(query))),
+            )
 
 
 if __name__ == "__main__":

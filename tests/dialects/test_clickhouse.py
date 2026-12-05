@@ -2156,6 +2156,13 @@ LIFETIME(MIN 0 MAX 0)""",
             "CAST('2020-01-01 00:00:01.000001' AS DateTime64(6, 'UTC'))",
         )
 
+    def test_str_to_time_is_parse_date_time(self):
+        # STR_TO_TIME is not a ClickHouse function; its parser is parseDateTime, with %i for minutes
+        self.validate_all(
+            "SELECT parseDateTime(x, '%Y%m%d-%H%i%S')",
+            read={"duckdb": "SELECT strptime(x, '%Y%m%d-%H%M%S')"},
+        )
+
     def test_timestr_to_time(self):
         # no fractional seconds
         time_strings = [

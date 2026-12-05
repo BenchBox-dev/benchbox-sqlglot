@@ -1,0 +1,32 @@
+diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
+index a2b241566..03a41c986 100644
+--- a/sqlglot/generators/clickhouse.py
++++ b/sqlglot/generators/clickhouse.py
+@@ -411,6 +411,9 @@ class ClickHouseGenerator(generator.Generator):
+         exp.ParseDatetime: lambda self, e: self.func(
+             "parseDateTime", e.this, self.format_time(e), e.args.get("zone")
+         ),
++        exp.StrToTime: lambda self, e: self.func(
++            "parseDateTime", e.this, self.format_time(e), e.args.get("zone")
++        ),
+     }
+ 
+     PROPERTIES_LOCATION = {
+diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
+index 75897205c..0a8ec8db9 100644
+--- a/tests/dialects/test_clickhouse.py
++++ b/tests/dialects/test_clickhouse.py
+@@ -2156,6 +2156,13 @@ LIFETIME(MIN 0 MAX 0)""",
+             "CAST('2020-01-01 00:00:01.000001' AS DateTime64(6, 'UTC'))",
+         )
+ 
++    def test_str_to_time_is_parse_date_time(self):
++        # STR_TO_TIME is not a ClickHouse function; its parser is parseDateTime, with %i for minutes
++        self.validate_all(
++            "SELECT parseDateTime(x, '%Y%m%d-%H%i%S')",
++            read={"duckdb": "SELECT strptime(x, '%Y%m%d-%H%M%S')"},
++        )
++
+     def test_timestr_to_time(self):
+         # no fractional seconds
+         time_strings = [

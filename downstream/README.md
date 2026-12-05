@@ -184,6 +184,40 @@ takes an expression and options (every name or number it matches is an argument)
   read `0.07 - 0.01` as a double, so TPC-H Q6 (`l_discount BETWEEN 0.07 - 0.01 AND 0.07 + 0.01`) and its Data Vault form
   (`sat_lineitem`) drop the rows at the bounds without it. An expression whose double result already equals the exact value is
   left alone.
+- `type_placeholders(expression, types, default=None)` gives each `$name` placeholder the type ClickHouse's `{name:Type}` form
+  needs (`{batch_id: Int32}`; the generator wrote `{batch_id: }`); an unnamed type raises `ValueError` unless `default` is set.
+  The ClickHouse generator also writes `strptime` as `parseDateTime(s, fmt)` (minutes are `%i`), not the nonexistent `STR_TO_TIME`.
+- `wide_date_types(expression)` casts to `Date32` and `DateTime64(6)` where a `CAST`, `TRY_CAST` or typed literal names `DATE` or
+  `TIMESTAMP`. `Date` is 1970-01-01 to 2149-06-06 and `DateTime` 1970 to 2106 in whole seconds, so `CAST('1800-01-01' AS Date)` is
+  silently 1970-01-01 and `'9999-12-31'` is 2149-06-06; ClickHouse 26.11 holds 1800-01-01 and 9999-12-31 in `Date32`
+  (older releases do not: check the range). Column types in DDL are a `type_map` matter. `DateTime` values follow the
+  session time zone: set `session_timezone` to a fixed zone.
+- `cast_compared_columns(expression, columns)` casts a named text column (`messageData`) that a comparison reads against a number
+  (a literal, a numeric `CAST`, `SUM`, `COUNT`, `AVG`, arithmetic, also as a scalar subquery's value) to the type given. DuckDB
+  compares `VARCHAR = BIGINT` by casting the text; ClickHouse has no common type for `String` and `Int64`.
+- `range_windows_to_self_join(expression)` rewrites a `SELECT` over one table or CTE whose window functions (`AVG`, `COUNT`, `MAX`,
+  `MIN`, `SUM`, `ARG_MAX`, `ARG_MIN`) share one `PARTITION BY ... ORDER BY key RANGE BETWEEN <offset> PRECEDING AND CURRENT ROW`
+  frame as a self-join with `GROUP BY` over a `ROW_NUMBER()` id. ClickHouse accepts only constant numeric offsets, and the TPC-DI
+  52-week frame `INTERVAL '1 year -1 day'` is 365 or 366 days. The frame start is computed as DuckDB does (months first, a
+  29 February start clamps to 28 February), peers are included and the row always matches itself. The key and partition columns
+  must not be NULL where the window runs; a `SELECT` with joins, `GROUP BY`, `DISTINCT`, `ORDER BY`, another frame or another
+  function is left alone. The TPC-DI market-history query (1,282,768 rows) takes 12 s on chDB 26.11 and gives DuckDB's window values.
+- `ignore_nulls_to_array_agg(expression)` rewrites `FIRST_VALUE`/`LAST_VALUE(x IGNORE NULLS) OVER w` for PostgreSQL as the first or
+  last element of `ARRAY_AGG(x) FILTER (WHERE x IS NOT NULL) OVER w`; the array is built per row, so a growing frame is quadratic.
+- `expand_star_exclude(expression, columns)` writes `* EXCLUDE (a)` and `t.* EXCLUDE (a)` as the explicit list for PostgreSQL;
+  `columns` maps a table to its columns in order (like `update_to_rebuild`), and a `WITH` entry or derived table is read from its
+  own select list. `REPLACE`/`RENAME`, an unknown source or an excluded name that is no column raise `ValueError`.
+- `try_cast_to_input_check(expression)` writes `TRY_CAST(x AS T)` for PostgreSQL 16 and later as
+  `CASE WHEN pg_input_is_valid(CAST(x AS TEXT), 'T') THEN CAST(x AS T) END`; exact for a text `x`, not for a number cast to another
+  numeric type.
+- `create_or_replace_table_to_drop_create(expression, dialect="postgres")` returns `DROP TABLE IF EXISTS t; CREATE TABLE t AS ...`
+  as one `Command` (apply it last; run the pair in one transaction when readers must not see the table missing).
+- `arg_extremes_to_array_agg(expression)` writes aggregate `ARG_MAX(v, k)`/`ARG_MIN` for PostgreSQL as
+  `(ARRAY_AGG(v ORDER BY k DESC) FILTER (WHERE v IS NOT NULL AND k IS NOT NULL))[1]` (DuckDB's rule: rows with a NULL key or value
+  are ignored); window forms are `range_windows_to_self_join`'s job.
+- `regexp_extract_to_regexp_match(expression)` writes `REGEXP_EXTRACT(s, p, n)` for PostgreSQL as
+  `CASE WHEN s IS NULL THEN NULL ELSE COALESCE((REGEXP_MATCH(s, p))[n], '') END`, DuckDB's `''` for no match and NULL for a NULL
+  input (group 0 wraps the literal pattern in a group).
 
 StarRocks and Doris need no generator change: both already quote the reserved words that fail as aliases
 (checked unquoted on StarRocks 4.0.16 and Doris 4.1.3), write `SUBSTRING(x FROM a FOR b)` as
