@@ -4,6 +4,7 @@
     "Only owner-approved branches are deleted; `git ls-remote --heads` afterwards shows the expected set, with todo-state, main and every open-PR branch present.",
     "The primary checkout's main equals origin/main, and it has no local branch whose PR merged."
   ],
+  "closing_note": "Done 2026-12-05 under the owner's pre-approval (merged PR or contained in origin/main). Classification before deletion (full table with PR, last commit date, in-main and worktree flags: session artifact fork-branch-classification.md): remote 61 PR merged, 26 special, 10 live (no PR, not contained), 1 closed unmerged; local 49 PR merged, 5 contained without PR, 19 special, 3 live, 1 closed unmerged. 130 fork PRs, none open. Deleted: 61 remote branches (one `git push origin --delete`, all [deleted]) and 51 local branches. Excluded: release/*, upstream/*, main, todo-state, refresh/upstream-* (read by downstream/controller.py BRANCH_PREFIX, refresh.py, benchbox-upstream.yml), branches checked out in worktrees or with commits in the last 48 hours. After: `git ls-remote --heads` shows 37 heads (main, todo-state, 14 release/*, 10 upstream/*, and 11 others); primary checkout on main at origin/main b7512f27 (fast-forward), 26 local branches. Left for the owner (not pre-approved): closed-unmerged chore/record-bigquery-duckdb-offers (PR #136); remote live branches api-docs, fix-qualified-star-except, fix/postgres-extract-return-types, fix/pushdown-projections-setop-branch-width, fix/singlestore-percentile-null-ordering, fix/sqlite-date-extraction, fix/sqlite-date-interval-arithmetic, trey/db-union, trey/sf-join-using, trey/sf-using-join; local refresh/candidate-30.25.0, refresh/upstream-30.25.0, refresh/upstream-30.35.0.",
   "context": "Noted during worktree cleanup on 2026-12-02.\n\n2026-12-05 owner decision (choice dialog): pre-approved deletion, remote and local, of branches whose PR merged or which are fully contained in origin/main, excluding release/*, upstream/*, todo-state, main, any branch with an open PR, any branch checked out in a worktree, and any branch with a commit in the last 48 hours; fast-forward the primary checkout's main. Everything else (closed-unmerged, live, special) is listed for the owner, not deleted.",
   "description": "## Problem\nOn 2026-12-03 the fork had 96 remote branches besides main and todo-state (mostly fix/, feat/, release/ and upstream/), many from merged or abandoned work, and the primary checkout `/Users/joe/Developer/sqlglot` held 74 local branches and sat 453 commits behind origin/main. Measure again at work time. Stale branches slow fetches (every delivery checkout fetches them all), confuse `refresh` tooling searches, and hide live work.\n\n## Change\n1. Classify every remote and local branch: PR merged; PR closed unmerged; no PR but contained in main; no PR and not contained (live or abandoned); special (todo-state, release/*, upstream/* if any tooling or provenance reads them; check downstream/*.py, workflows and MAINTAINING.md).\n2. Put the list of proposed deletions to the owner in a choice dialog, grouped by class.\n3. Delete only approved branches; fast-forward the primary checkout's main (no other change to the primary checkout).\n\n## Decision gates\n- Changes to the primary checkout (fast-forward main, delete local branches) are the one exception to the worktree rule; they need the owner's approval in the same dialog. Never delete a local branch checked out in any worktree (`git worktree list`).\n- No remote branch deletion without the owner's approval; never delete todo-state, main, or a branch with an open PR.\n- release/* and upstream/* stay until the classification shows no tool or provenance record reads them.\n\n## Guardrails\n- This item opens no PR and changes no tracked file; it changes only branches and the primary checkout's main, as approved.\n- Use read-only commands (`git ls-remote`, `gh pr list --state all --head <branch>`, `git branch --merged`) for the classification; delete with `git push origin --delete <branch>` and `git branch -D <branch>` only for approved names, listing each command's result.\n- Report only what was observed; name anything not run.",
   "sessions": [
@@ -38,6 +39,15 @@
       "generation": "caf16494d8c14d73bb92ada08091ce8f",
       "op": "take",
       "op_id": "e63f9aa0a0b245f89214079025052fe6",
+      "session_id": "25ee5dac85724d9987860a4b253d6512"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637",
+      "at": "2026-12-05T15:08:17Z",
+      "client": "omp-coding-agent",
+      "generation": "caf16494d8c14d73bb92ada08091ce8f",
+      "op": "finish",
+      "op_id": "58198dcd153d4340bf5c02dc9a4236b9",
       "session_id": "25ee5dac85724d9987860a4b253d6512"
     }
   ]

@@ -127,15 +127,10 @@
       "title": "Fork scheduled workflows start hours late or not at all: measure, document the real latency, and decide on another trigger"
     },
     "fork-stale-branch-hygiene-20261203": {
-      "claim": {
-        "expires_at": "2026-12-06T15:08:15Z",
-        "generation": "caf16494d8c14d73bb92ada08091ce8f",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637"
-      },
+      "claim": null,
       "needs": [],
       "priority": "low",
-      "status": "active",
+      "status": "done",
       "title": "Prune stale fork branches and refresh the primary checkout (counts measured at work time)"
     },
     "fork-theseus-pin-client-id-migration-20261203": {
