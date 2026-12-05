@@ -38,7 +38,9 @@ class TestExactPercentiles(unittest.TestCase):
 class TestExactPercentilesOnTrino(unittest.TestCase):
     def test_rows_equal_duckdb(self):
         expected = engines.execute("duckdb", PERCENTILES)
-        actual = engines.execute("trino", sqlglot.transpile(PERCENTILES, read="duckdb", write="trino")[0])
+        actual = engines.execute(
+            "trino", sqlglot.transpile(PERCENTILES, read="duckdb", write="trino")[0]
+        )
         self.assertEqual(len(actual), len(expected))
         for left, right in zip(actual, expected):
             self.assertEqual(left[0], right[0])
