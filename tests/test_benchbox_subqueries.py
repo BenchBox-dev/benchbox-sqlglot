@@ -254,6 +254,16 @@ class TestDecorrelateSubqueries(unittest.TestCase):
         self.assertEqual(tree.sql("postgres"), before)
 
 
+def at_most_one(value, concat=True):
+    """The value of a scalar subquery that raises when the group has several rows."""
+    message = (
+        "CONCAT('scalar subquery returned ', CAST(COUNT(*) AS TEXT), ' rows')"
+        if concat
+        else "'scalar subquery returned ' || CAST(COUNT(*) AS TEXT) || ' rows'"
+    )
+    return f"CASE WHEN CAST(CASE WHEN COUNT(*) > 1 THEN {message} ELSE '0' END AS INT) = 0 THEN MAX({value}) END"
+
+
 class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
     def test_correlated_value_subqueries_are_wrapped_in_max(self):
         self.assertEqual(
@@ -263,9 +273,9 @@ class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
                 "(SELECT Value + 1 AS v FROM Audit AS z JOIN W ON z.k = W.k WHERE W.b = a.b) "
                 "FROM Audit AS a WHERE (SELECT Date FROM Audit WHERE BatchID = a.BatchID) < 3",
             ),
-            "SELECT (SELECT MAX(Value) FROM Audit WHERE DataSet = 'x' AND BatchID = a.BatchID), "
-            "(SELECT MAX(Value + 1) AS v FROM Audit AS z JOIN W ON z.k = W.k WHERE W.b = a.b) "
-            "FROM Audit AS a WHERE (SELECT MAX(Date) FROM Audit WHERE BatchID = a.BatchID) < 3",
+            f"SELECT (SELECT {at_most_one('Value', False)} FROM Audit WHERE DataSet = 'x' AND BatchID = a.BatchID), "
+            f"(SELECT {at_most_one('Value + 1', False)} AS v FROM Audit AS z JOIN W ON z.k = W.k WHERE W.b = a.b) "
+            f"FROM Audit AS a WHERE (SELECT {at_most_one('Date', False)} FROM Audit WHERE BatchID = a.BatchID) < 3",
         )
 
     def test_every_other_subquery_is_left_alone(self):
@@ -303,7 +313,7 @@ class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
         self.assertEqual(tree.sql(), "SELECT (SELECT v FROM t WHERE t.k = o.k) FROM o")
         self.assertEqual(
             aggregate_correlated_scalar_subqueries(once).sql(),
-            "SELECT (SELECT MAX(v) FROM t WHERE t.k = o.k) FROM o",
+            f"SELECT (SELECT {at_most_one('v')} FROM t WHERE t.k = o.k) FROM o",
         )
         aggregate_correlated_scalar_subqueries(tree, copy=False)
         self.assertEqual(tree.sql(), once.sql())
