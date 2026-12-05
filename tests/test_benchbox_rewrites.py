@@ -667,6 +667,17 @@ class TestExpandGroupByAliases(unittest.TestCase):
     def expand(self, sql, columns=()):
         return expand_group_by_aliases(parse_one(sql, read="duckdb"), columns).sql("trino")
 
+    def test_a_sibling_cte_does_not_hide_an_alias(self):
+        self.assertEqual(
+            self.expand(
+                "WITH ss AS (SELECT o.a_c AS c, SUM(x) AS s FROM obt AS o GROUP BY c), "
+                "ws AS (SELECT o.a_c AS c, SUM(x) AS w FROM obt AS o GROUP BY c) SELECT * FROM ss, ws",
+                ["a_c", "x"],
+            ),
+            "WITH ss AS (SELECT o.a_c AS c, SUM(x) AS s FROM obt AS o GROUP BY o.a_c), "
+            "ws AS (SELECT o.a_c AS c, SUM(x) AS w FROM obt AS o GROUP BY o.a_c) SELECT * FROM ss, ws",
+        )
+
     def test_alias_is_replaced_by_its_expression(self):
         self.assertEqual(
             self.expand(

@@ -124,6 +124,28 @@ def presto_family(sql, write, date_columns=(), timestamp_columns=()):
     return tree.sql(write)
 
 
+class TestPrestoFamilyEpochOfTimestampDifference(unittest.TestCase):
+    def test_difference_of_marked_timestamps_is_written_in_milliseconds(self):
+        for write in ("presto", "trino"):
+            with self.subTest(write=write):
+                self.assertEqual(
+                    presto_family(
+                        "SELECT EXTRACT(EPOCH FROM (b - a)) FROM t",
+                        write,
+                        timestamp_columns=["a", "b"],
+                    ),
+                    "SELECT CAST(TO_MILLISECONDS((b - a)) AS DOUBLE) / 1000 FROM t",
+                )
+
+    def test_other_epoch_inputs_keep_to_unixtime(self):
+        for sql, columns in (
+            ("SELECT EXTRACT(EPOCH FROM a) FROM t", ["a"]),
+            ("SELECT EXTRACT(EPOCH FROM (b - a)) FROM t", []),
+        ):
+            with self.subTest(sql=sql):
+                self.assertIn("TO_UNIXTIME", presto_family(sql, "trino", timestamp_columns=columns))
+
+
 class TestPrestoFamilyTemporalLiterals(unittest.TestCase):
     def test_literals_against_a_marked_date_column_are_cast(self):
         for write in ("presto", "trino", "athena"):

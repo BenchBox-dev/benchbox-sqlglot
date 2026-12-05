@@ -4,6 +4,7 @@ import typing as t
 
 from sqlglot import exp, generator, transforms
 from sqlglot.benchbox.date_literals import DateLiteralPadding
+from sqlglot.benchbox.pivot import lower_pivots, reject_pivot_sql
 from sqlglot.dialects.dialect import (
     array_sort_order,
     array_slice_to_slice_sql,
@@ -14,7 +15,6 @@ from sqlglot.dialects.dialect import (
     if_sql,
     left_to_substring_sql,
     no_ilike_sql,
-    no_pivot_sql,
     no_timestamp_sql,
     regexp_extract_sql,
     rename_func,
@@ -393,7 +393,7 @@ class PrestoGenerator(DateLiteralPadding, generator.Generator):
         ),
         exp.LogicalAnd: rename_func("BOOL_AND"),
         exp.LogicalOr: rename_func("BOOL_OR"),
-        exp.Pivot: no_pivot_sql,
+        exp.Pivot: reject_pivot_sql,
         exp.Quantile: _quantile_sql,
         exp.RegexpExtract: regexp_extract_sql,
         exp.RegexpExtractAll: regexp_extract_sql,
@@ -518,6 +518,9 @@ class PrestoGenerator(DateLiteralPadding, generator.Generator):
         "with",
     }
 
+    def preprocess(self, expression: exp.Expr) -> exp.Expr:
+        return super().preprocess(lower_pivots(expression, copy=False))
+
     def datatype_sql(self, expression: exp.DataType) -> str:
         if not self.SUPPORTS_TEMPORAL_PRECISION and expression.this in exp.DataType.TEMPORAL_TYPES:
             if expression.expressions and expression.expressions[0].name != "3":
@@ -551,6 +554,19 @@ class PrestoGenerator(DateLiteralPadding, generator.Generator):
             scale = None
 
         value = expression.expression
+        difference = value.unnest()
+        if (
+            isinstance(difference, exp.Sub)
+            and self._temporal_kind(difference.this) is exp.DType.TIMESTAMP
+            and self._temporal_kind(difference.expression) is exp.DType.TIMESTAMP
+        ):
+            milliseconds = exp.Anonymous(this="TO_MILLISECONDS", expressions=[value])
+            seconds = exp.Div(
+                this=exp.cast(milliseconds, exp.DType.DOUBLE), expression=exp.Literal.number(1000)
+            )
+            return self.sql(
+                exp.Mul(this=seconds, expression=exp.Literal.number(scale)) if scale else seconds
+            )
 
         ts = exp.cast(value, to=exp.DType.TIMESTAMP.into_expr())
         to_unix: exp.Expr = exp.TimeToUnix(this=ts)

@@ -533,7 +533,7 @@ def expand_group_by_aliases(expression: E, input_columns: t.Iterable[str], copy:
         if not aliases:
             continue
         inputs = set(known)
-        for source in scope.sources.values():
+        for _, source in scope.selected_sources.values():
             if isinstance(source, Scope) and isinstance(source.expression, exp.Query):
                 inputs.update(name.lower() for name in source.expression.named_selects)
         for column in list(group.find_all(exp.Column)):

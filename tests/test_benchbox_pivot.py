@@ -136,10 +136,20 @@ class TestPivotLowering(unittest.TestCase):
             "SELECT * FROM (SELECT a, m, q FROM t) UNPIVOT (v FOR n IN (missing))",
         ):
             for level in (ErrorLevel.IGNORE, ErrorLevel.WARN, ErrorLevel.RAISE):
-                for dialect in ("sqlite", "datafusion"):
+                for dialect in ("sqlite", "datafusion", "presto", "trino"):
                     with self.subTest(source=source, level=level, dialect=dialect):
                         with self.assertRaises(UnsupportedError):
                             parse_one(source, read="duckdb").sql(dialect, unsupported_level=level)
+
+    def test_presto_family_is_lowered(self):
+        for write in ("presto", "trino", "athena"):
+            with self.subTest(write=write):
+                sql = parse_one(
+                    "SELECT * FROM (SELECT a, m, q FROM t) PIVOT (SUM(q) FOR m IN ('x'))",
+                    read="duckdb",
+                ).sql(write)
+                self.assertIn("SUM(CASE WHEN m = 'x' THEN q END) AS x", sql)
+                self.assertTrue(sql.endswith("GROUP BY a)"))
 
     def test_dialects_with_a_pivot_keep_theirs(self):
         sql = parse_one(
@@ -275,6 +285,25 @@ class TestDataFusionExecution(_ExecutionCase):
 
     def test_order_by_all_rows_equal_duckdb(self):
         self.run_group(ORDER_BY_ALL_QUERIES[:5])
+
+
+INLINE_PIVOT = (
+    "SELECT * FROM (SELECT region, mode, qty FROM (VALUES ('east', 'AIR', 10), ('east', 'AIR', 5), "
+    "('east', 'RAIL', 7), ('west', 'TRUCK', 9), ('west', 'RAIL', NULL)) AS sales(region, mode, qty)) "
+    "PIVOT (SUM(qty) FOR mode IN ('AIR', 'RAIL', 'TRUCK')) ORDER BY region"
+)
+
+
+@requires_engine("trino")
+@requires_engine("duckdb")
+class TestTrinoExecution(unittest.TestCase):
+    def test_pivot_rows_equal_duckdb(self):
+        expected = engines.execute("duckdb", INLINE_PIVOT)
+        actual = engines.execute("trino", parse_one(INLINE_PIVOT, read="duckdb").sql("trino"))
+        self.assertEqual(
+            [tuple(map(_cell, row)) for row in actual], [tuple(map(_cell, row)) for row in expected]
+        )
+        self.assertEqual(len(expected), 2)
 
 
 if __name__ == "__main__":

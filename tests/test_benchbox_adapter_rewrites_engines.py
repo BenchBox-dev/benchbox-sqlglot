@@ -13,6 +13,7 @@ from decimal import Decimal
 import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.rewrites import (
+    mark_date_columns,
     backslash_group_references_to_dollar,
     deduplicate_output_aliases,
     expand_group_by_aliases,
@@ -407,3 +408,22 @@ class TestGroupReferencesOnTrino(unittest.TestCase):
         )
         rows = engines.execute("trino", tree.sql("trino"))
         self.assertEqual([tuple(row) for row in rows], [("123:abc",)])
+
+
+EPOCH_SQL = (
+    "SELECT EXTRACT(EPOCH FROM (b - a)) AS seconds FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00', "
+    "TIMESTAMP '2024-01-01 00:01:30.500')) AS t(a, b)"
+)
+
+
+@requires_engine("duckdb")
+@requires_engine("trino")
+class TestEpochOfTimestampDifferenceOnTrino(unittest.TestCase):
+    def test_seconds_match_duckdb(self):
+        tree = mark_date_columns(
+            sqlglot.parse_one(EPOCH_SQL, read="duckdb"), [], timestamp_columns=["a", "b"]
+        )
+        self.assertEqual(engines.execute("duckdb", EPOCH_SQL), [(90.5,)])
+        self.assertEqual(
+            [tuple(row) for row in engines.execute("trino", tree.sql("trino"))], [(90.5,)]
+        )
