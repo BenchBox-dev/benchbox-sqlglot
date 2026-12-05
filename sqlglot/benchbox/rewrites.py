@@ -650,7 +650,9 @@ def replace_cte(
         with_ = t.cast(exp.With, cte.parent)
         siblings = {sibling.alias_or_name.lower() for sibling in with_.expressions}
         candidates = _referenced_cte_names(cte.this, siblings - {wanted})
-        projections = [exp.column(column) for column in columns] if columns else [exp.Star()]
+        projections: list[exp.Expression] = (
+            [exp.column(column) for column in columns] if columns else [exp.Star()]
+        )
         cte.set("this", exp.select(*projections).from_(exp.to_table(table)))
         # Drop what only the replaced body read, then what only that read, and so on.
         while candidates:
