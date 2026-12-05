@@ -55,6 +55,16 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
   `review-verdict.yml` schedules a sweep every hour (cron `23 * * * *`), but
   GitHub starts scheduled runs late and skips many of them: from 2026-12-03 to
   2026-12-05 only a few ran each day. Do not wait for one; use a way above.
+- Both callers run on `pull_request_target`, which GitHub blocks by default in
+  public repositories since 2026-12-02. The repository Actions policy
+  `allow-pull-request-target-review-gate` (id 24394, the same rule BenchBox uses)
+  allows that event for `review-verdict.yml` and `review-gate.yml` only; every
+  other workflow keeps GitHub's default. If pull request runs of either workflow
+  end in `startup_failure` with "GitHub restricts `pull_request_target` on public
+  repositories by default", check the policy
+  (`gh api repos/BenchBox-dev/benchbox-sqlglot/actions/policies`). Until it is
+  fixed, start a review by hand with
+  `gh workflow run review-verdict.yml -R BenchBox-dev/benchbox-sqlglot --ref main -f pr=<number> -f head=<sha> -f reason="<why>"`.
 - Conflict-free refresh pull requests with an empty drift report, opened by the controller App
   (`benchbox-sqlglot-upstream`) are not reviewed: the `review-gate` ruleset's
   only bypass actor is that App (integration 5650791), and the callers skip its pull requests. A hand refresh is
