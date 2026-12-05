@@ -8,8 +8,12 @@ from sqlglot.benchbox.rewrites import (
     flag_comparisons_to_boolean,
     fold_between_literal_arithmetic,
     mark_date_columns,
+    replace_cte,
+    replace_table_function,
+    retarget_tables,
     safe_division,
     unqualified_tables,
+    update_to_rebuild,
 )
 from sqlglot.dialects.dialect import Dialect
 from tests import engines
@@ -642,10 +646,28 @@ class TestFlagComparisonsToBoolean(unittest.TestCase):
             "SELECT CASE WHEN IsCurrent IS TRUE THEN 1 END FROM d WHERE HolidayFlag IS FALSE",
         )
 
+    def test_not_equal_form(self):
+        self.assertEqual(
+            self.rewrite(
+                "SELECT * FROM d WHERE IsCurrent <> 1 AND d.HolidayFlag != 0 AND 1 <> iscurrent "
+                "AND IsCurrent <> 0"
+            ),
+            "SELECT * FROM d WHERE IsCurrent <> TRUE AND d.HolidayFlag <> FALSE "
+            "AND iscurrent <> TRUE AND IsCurrent <> FALSE",
+        )
+
+    def test_not_equal_with_is_keeps_null_flags_unmatched(self):
+        # NULL <> 1 is not true, so `<> 1` is IS FALSE (not IS NOT TRUE) and `<> 0` is IS TRUE
+        self.assertEqual(
+            self.rewrite("SELECT * FROM d WHERE IsCurrent <> 1 AND HolidayFlag != 0", use_is=True),
+            "SELECT * FROM d WHERE IsCurrent IS FALSE AND HolidayFlag IS TRUE",
+        )
+
     def test_other_comparisons_are_unchanged(self):
         sql = (
-            "SELECT * FROM d WHERE IsCurrent = 2 AND IsCurrent = 1.5 AND IsCurrent <> 1 "
-            "AND other = 1 AND IsCurrent = flag2 AND IsCurrent IN (0, 1)"
+            "SELECT * FROM d WHERE IsCurrent = 2 AND IsCurrent = 1.5 AND IsCurrent <> 2 "
+            "AND other = 1 AND other <> 1 AND IsCurrent = flag2 AND IsCurrent <> flag2 "
+            "AND IsCurrent IN (0, 1)"
         )
         self.assertEqual(self.rewrite(sql), parse_one(sql, read="sqlite").sql("sqlite"))
 
@@ -659,3 +681,207 @@ class TestFlagComparisonsToBoolean(unittest.TestCase):
         self.assertEqual(tree.sql(), "SELECT * FROM d WHERE IsCurrent = 1")
         flag_comparisons_to_boolean(tree, self.COLUMNS, copy=False)
         self.assertEqual(tree.sql(), "SELECT * FROM d WHERE IsCurrent = TRUE")
+
+
+def duckdb_sql(rewrite, sql, *args, **kwargs):
+    return rewrite(parse_one(sql, read="duckdb"), *args, **kwargs).sql("duckdb")
+
+
+class TestReplaceTableFunction(unittest.TestCase):
+    def test_replaces_a_typed_table_function_and_keeps_the_alias_and_joins(self):
+        self.assertEqual(
+            duckdb_sql(
+                replace_table_function,
+                "INSERT INTO f SELECT a FROM read_csv($p, delim = '|', columns = {'a': 'INT'}) AS r "
+                "JOIN x ON r.a = x.a",
+                "READ_CSV",
+                "staged",
+            ),
+            "INSERT INTO f SELECT a FROM staged AS r JOIN x ON r.a = x.a",
+        )
+
+    def test_replaces_an_anonymous_function_by_name_with_a_qualified_table(self):
+        self.assertEqual(
+            duckdb_sql(
+                replace_table_function,
+                "SELECT * FROM read_xml_objects($p, maximum_file_size => 20)",
+                "READ_XML_OBJECTS",
+                "main.staged",
+            ),
+            "SELECT * FROM main.staged",
+        )
+
+    def test_other_functions_and_tables_are_untouched(self):
+        sql = "SELECT * FROM t JOIN UNNEST([1]) AS u(x) ON TRUE"
+        self.assertEqual(
+            duckdb_sql(replace_table_function, sql, "read_csv", "s"),
+            parse_one(sql, read="duckdb").sql("duckdb"),
+        )
+
+    def test_expected_count_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "Expected 1 call"):
+            replace_table_function(parse_one("SELECT * FROM t"), "read_csv", "s", expected=1)
+        with self.assertRaisesRegex(ValueError, "Expected 1 call"):
+            replace_table_function(
+                parse_one(
+                    "SELECT * FROM read_csv('a') UNION ALL SELECT * FROM read_csv('b')",
+                    read="duckdb",
+                ),
+                "read_csv",
+                "s",
+                expected=1,
+            )
+
+    def test_copy_flag(self):
+        tree = parse_one("SELECT * FROM read_csv('a')", read="duckdb")
+        replace_table_function(tree, "read_csv", "s")
+        self.assertEqual(tree.sql("duckdb"), "SELECT * FROM READ_CSV('a')")
+        replace_table_function(tree, "read_csv", "s", copy=False)
+        self.assertEqual(tree.sql("duckdb"), "SELECT * FROM s")
+
+
+class TestReplaceCte(unittest.TestCase):
+    def test_replaces_the_body_and_drops_ctes_only_it_read(self):
+        self.assertEqual(
+            duckdb_sql(
+                replace_cte,
+                "WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a), c AS (SELECT 2 AS y), "
+                "f AS (SELECT x, y FROM b, c) SELECT * FROM f",
+                "f",
+                "staged",
+            ),
+            "WITH f AS (SELECT * FROM staged) SELECT * FROM f",
+        )
+
+    def test_keeps_ctes_that_something_else_reads(self):
+        self.assertEqual(
+            duckdb_sql(
+                replace_cte,
+                "WITH a AS (SELECT 1 AS x), b AS (SELECT 2 AS y), f AS (SELECT x FROM a), "
+                "g AS (SELECT y FROM b) SELECT * FROM f, a, g",
+                "F",
+                "staged",
+                columns=["x", "y"],
+            ),
+            "WITH a AS (SELECT 1 AS x), b AS (SELECT 2 AS y), f AS (SELECT x, y FROM staged), "
+            "g AS (SELECT y FROM b) SELECT * FROM f, a, g",
+        )
+
+    def test_unknown_cte_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "No CTE named 'nope'"):
+            replace_cte(parse_one("WITH a AS (SELECT 1) SELECT * FROM a"), "nope", "s")
+
+
+class TestRetargetTables(unittest.TestCase):
+    def test_renames_reads_writes_and_creates(self):
+        self.assertEqual(
+            duckdb_sql(
+                retarget_tables,
+                "INSERT INTO Dim SELECT * FROM Dim AS d JOIN Fact ON d.k = Fact.k JOIN Other ON TRUE",
+                {"dim": "Dim__n", "FACT": "Fact__n"},
+            ),
+            "INSERT INTO Dim__n SELECT * FROM Dim__n AS d JOIN Fact__n AS Fact ON d.k = Fact.k "
+            "JOIN Other ON TRUE",
+        )
+        self.assertEqual(
+            duckdb_sql(
+                retarget_tables, "CREATE OR REPLACE TABLE Dim AS SELECT 1", {"Dim": "Dim__n"}
+            ),
+            "CREATE OR REPLACE TABLE Dim__n AS SELECT 1",
+        )
+
+    def test_qualified_references_keep_resolving_through_an_alias(self):
+        self.assertEqual(
+            duckdb_sql(
+                retarget_tables,
+                "UPDATE P SET a = 1 FROM Q WHERE P.k = Q.k",
+                {"P": "P__n", "Q": "Q__n"},
+            ),
+            "UPDATE P__n AS P SET a = 1 FROM Q__n AS Q WHERE P.k = Q.k",
+        )
+
+    def test_cte_names_and_other_tables_are_left_alone(self):
+        self.assertEqual(
+            duckdb_sql(
+                retarget_tables,
+                "WITH T AS (SELECT 1) SELECT * FROM T JOIN V ON TRUE JOIN s.T AS u ON TRUE",
+                {"T": "T__n", "V": "V__n"},
+            ),
+            "WITH T AS (SELECT 1) SELECT * FROM T JOIN V__n ON TRUE JOIN s.T__n AS u ON TRUE",
+        )
+
+    def test_empty_mapping_is_a_no_op(self):
+        tree = parse_one("SELECT * FROM t")
+        self.assertEqual(retarget_tables(tree, {}).sql(), "SELECT * FROM t")
+
+
+class TestUpdateToRebuild(unittest.TestCase):
+    def rebuild(self, sql, columns, **kwargs):
+        return duckdb_sql(update_to_rebuild, sql, columns, **kwargs)
+
+    def test_unconditional_update(self):
+        self.assertEqual(
+            self.rebuild("UPDATE T SET v = 'z'", {"t": ["k", "v"]}),
+            "CREATE OR REPLACE TABLE T AS SELECT T.k, 'z' AS v FROM T",
+        )
+
+    def test_where_case_and_typed_cast(self):
+        self.assertEqual(
+            self.rebuild(
+                "UPDATE T AS a SET v = 'z' WHERE k = 1", {"T": {"k": "INT", "v": "VARCHAR(5)"}}
+            ),
+            "CREATE OR REPLACE TABLE T AS SELECT a.k, "
+            "CAST(CASE WHEN a.k = 1 THEN 'z' ELSE a.v END AS TEXT(5)) AS v FROM T AS a",
+        )
+
+    def test_in_subquery_becomes_a_left_join_of_distinct_keys(self):
+        self.assertEqual(
+            self.rebuild(
+                "UPDATE D SET cur = false, e = (SELECT m FROM B WHERE id = $b) "
+                "WHERE cur AND k IN (SELECT c FROM X)",
+                {"D": ["k", "cur", "e", "n"]},
+            ),
+            "CREATE OR REPLACE TABLE D AS SELECT D.k, "
+            "CASE WHEN D.cur AND __in0.__m THEN FALSE ELSE D.cur END AS cur, "
+            "CASE WHEN D.cur AND __in0.__m THEN (SELECT m FROM B WHERE id = $b) ELSE D.e END AS e, "
+            "D.n FROM D LEFT JOIN (SELECT DISTINCT TRUE AS __m, __k FROM (SELECT c FROM X) AS "
+            "__s(__k) WHERE NOT __k IS NULL) AS __in0 ON D.k = __in0.__k",
+        )
+
+    def test_from_source_with_joins_becomes_a_marked_derived_table(self):
+        self.assertEqual(
+            self.rebuild(
+                "UPDATE T AS t SET v = c.v, w = coalesce(x.w, t.w) FROM C AS c "
+                "LEFT JOIN X AS x ON x.k = c.k WHERE t.k = c.k AND c.kind = 'n'",
+                {"T": ["k", "v", "w", "u"]},
+            ),
+            "CREATE OR REPLACE TABLE T AS SELECT t.k, "
+            "CASE WHEN __u.__m THEN __u.c__v ELSE t.v END AS v, "
+            "CASE WHEN __u.__m THEN COALESCE(__u.x__w, t.w) ELSE t.w END AS w, t.u FROM T AS t "
+            "LEFT JOIN (SELECT TRUE AS __m, c.k AS c__k, c.kind AS c__kind, c.v AS c__v, "
+            "x.w AS x__w FROM C AS c LEFT JOIN X AS x ON x.k = c.k) AS __u "
+            "ON t.k = __u.c__k AND __u.c__kind = 'n'",
+        )
+
+    def test_other_statements_are_returned_unchanged(self):
+        self.assertEqual(self.rebuild("DELETE FROM t WHERE k = 1", {}), "DELETE FROM t WHERE k = 1")
+        tree = parse_one("SELECT 1")
+        self.assertIs(update_to_rebuild(tree, {}, copy=False), tree)
+
+    def test_statements_outside_the_preconditions_are_refused(self):
+        for sql, message in (
+            ("UPDATE T SET v = 1 RETURNING k", "returning"),
+            ("UPDATE T SET (a, b) = (1, 2)", "plain col = value"),
+            ("UPDATE T SET z = 1", "not a column"),
+            ("UPDATE U SET v = 1", "No columns given"),
+            ("UPDATE T SET v = 1 FROM C AS c WHERE c.k IN (SELECT 1)", "target columns only"),
+            ("UPDATE T SET v = 1 WHERE k IN (SELECT T.k, 2 FROM C)", "one column"),
+            ("UPDATE T SET v = 1 WHERE k IN (SELECT 1 FROM C WHERE C.k = T.k)", "correlated"),
+        ):
+            with self.subTest(sql=sql), self.assertRaisesRegex(ValueError, message):
+                self.rebuild(sql, {"T": ["k", "v"]})
+
+    def test_input_is_not_mutated(self):
+        tree = parse_one("UPDATE T SET v = 1", read="duckdb")
+        update_to_rebuild(tree, {"T": ["k", "v"]})
+        self.assertEqual(tree.sql(), "UPDATE T SET v = 1")

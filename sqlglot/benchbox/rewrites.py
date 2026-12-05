@@ -443,13 +443,15 @@ def flag_comparisons_to_boolean(
     use_is: bool = False,
     copy: bool = True,
 ) -> E:
-    """Rewrite ``flag = 1`` and ``flag = 0`` into boolean comparisons for the named columns.
+    """Rewrite ``flag = 1``, ``flag = 0`` and their inequalities into boolean comparisons.
 
     Schemas that store flags as ``BOOLEAN`` can arrive with query text that
     compares them with ``1`` and ``0``, which engines with a strict boolean type reject.
     ``flag = 1`` becomes ``flag = TRUE`` (or ``flag IS TRUE`` with ``use_is``) and
-    ``flag = 0`` becomes ``flag = FALSE`` (``flag IS FALSE``). The literal may be on
-    either side; only the integers 0 and 1 are rewritten.
+    ``flag = 0`` becomes ``flag = FALSE`` (``flag IS FALSE``). ``flag <> 1`` (or ``!=``)
+    becomes ``flag <> TRUE`` (``flag IS FALSE``) and ``flag <> 0`` becomes ``flag <> FALSE``
+    (``flag IS TRUE``): a NULL flag stays unmatched, as in the integer comparison.
+    The literal may be on either side; only the integers 0 and 1 are rewritten.
 
     Args:
         expression: the expression to rewrite.
@@ -466,7 +468,7 @@ def flag_comparisons_to_boolean(
     if not column_names:
         return expression
 
-    for node in list(expression.find_all(exp.EQ)):
+    for node in list(expression.find_all(exp.EQ, exp.NEQ)):
         column, literal = node.this, node.expression
         if isinstance(literal, exp.Column):
             column, literal = literal, column
@@ -479,11 +481,18 @@ def flag_comparisons_to_boolean(
         ):
             value = exp.Boolean(this=literal.name == "1")
             column = column.copy()
-            node.replace(
-                exp.Is(this=column, expression=value)
-                if use_is
-                else exp.EQ(this=column, expression=value)
-            )
+            if isinstance(node, exp.NEQ):
+                node.replace(
+                    exp.Is(this=column, expression=exp.Boolean(this=not value.this))
+                    if use_is
+                    else exp.NEQ(this=column, expression=value)
+                )
+            else:
+                node.replace(
+                    exp.Is(this=column, expression=value)
+                    if use_is
+                    else exp.EQ(this=column, expression=value)
+                )
     return expression
 
 
@@ -520,3 +529,391 @@ def round_inputs_to_decimal(expression: E, copy: bool = True) -> E:
             continue
         node.set("this", exp.cast(operand, exp.DType.DECIMAL, copy=False))
     return expression
+
+
+def _table_function_name(node: exp.Table) -> str | None:
+    this = node.this
+    if isinstance(this, exp.Anonymous):
+        return this.name.lower()
+    if isinstance(this, exp.Func):
+        return this.sql_name().lower()
+    return None
+
+
+def replace_table_function(
+    expression: E,
+    function: str,
+    table: str,
+    expected: int | None = None,
+    copy: bool = True,
+) -> E:
+    """Replace every call of a table function in a ``FROM`` or ``JOIN`` with a named table.
+
+    ``FROM read_csv($path, delim = '|', columns = {...}) AS r`` becomes ``FROM staged AS r``:
+    the caller loads the file into ``staged`` by other means (an engine whose reader differs,
+    or a client that parses the file) and the query reads the table. The call's alias is kept;
+    its arguments are dropped, so the table must carry the columns the call would have
+    produced. ``function`` is matched by name, case-insensitively, whether the dialect parses
+    it to a typed node (``READ_CSV``) or leaves it anonymous (``read_xml_objects``).
+
+    Args:
+        expression: the expression to rewrite.
+        function: name of the table function.
+        table: replacement table name; ``schema.table`` and ``catalog.schema.table`` are allowed.
+        expected: when set, raise ``ValueError`` unless exactly this many calls were replaced.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    wanted = function.lower()
+    replaced = 0
+    for node in list(expression.find_all(exp.Table)):
+        if _table_function_name(node) != wanted:
+            continue
+        replacement = exp.to_table(table)
+        alias = node.args.get("alias")
+        if alias:
+            replacement.set("alias", alias.copy())
+        for key in ("joins", "pivots", "sample"):
+            if node.args.get(key):
+                replacement.set(key, node.args[key])
+        if node.parent is None:
+            expression = replacement  # type: ignore[assignment]
+        else:
+            node.replace(replacement)
+        replaced += 1
+    if expected is not None and replaced != expected:
+        raise ValueError(f"Expected {expected} call(s) of {function}, replaced {replaced}")
+    return expression
+
+
+def _referenced_cte_names(node: exp.Expr, names: set[str]) -> set[str]:
+    return {
+        table.name.lower()
+        for table in node.find_all(exp.Table)
+        if not table.db and table.name.lower() in names
+    }
+
+
+def _cte_is_read(with_: exp.With, name: str) -> bool:
+    """Whether a sibling CTE or the query that owns the ``WITH`` reads the CTE ``name``."""
+    for other in with_.expressions:
+        if other.alias_or_name.lower() != name and _referenced_cte_names(other.this, {name}):
+            return True
+    owner = with_.parent
+    if owner is None:
+        return False
+    for key, child in owner.args.items():
+        if key == "with_":
+            continue
+        for node in child if isinstance(child, list) else [child]:
+            if isinstance(node, exp.Expr) and _referenced_cte_names(node, {name}):
+                return True
+    return False
+
+
+def replace_cte(
+    expression: E,
+    name: str,
+    table: str,
+    columns: t.Iterable[str] | None = None,
+    copy: bool = True,
+) -> E:
+    """Replace the body of a named CTE with ``SELECT * FROM <table>``.
+
+    The CTE keeps its name and position, so later CTEs and the main query read it unchanged.
+    CTEs that only the old body read are removed, since the replacement reads none of them
+    (a ``WITH actions AS (... read_xml_objects(...)), fields AS (... FROM actions)`` becomes
+    ``WITH fields AS (SELECT * FROM staged)``). Use it when the caller supplies the rows of
+    a CTE, for example parsed outside the engine.
+
+    Args:
+        expression: the expression to rewrite.
+        name: CTE name, matched case-insensitively. Raises ``ValueError`` if no CTE has it.
+        table: table to read in its place.
+        columns: when set, project these columns in this order instead of ``*``.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    wanted = name.lower()
+    found = [cte for cte in expression.find_all(exp.CTE) if cte.alias_or_name.lower() == wanted]
+    if not found:
+        raise ValueError(f"No CTE named {name!r}")
+    for cte in found:
+        with_ = t.cast(exp.With, cte.parent)
+        siblings = {sibling.alias_or_name.lower() for sibling in with_.expressions}
+        candidates = _referenced_cte_names(cte.this, siblings - {wanted})
+        projections = [exp.column(column) for column in columns] if columns else [exp.Star()]
+        cte.set("this", exp.select(*projections).from_(exp.to_table(table)))
+        # Drop what only the replaced body read, then what only that read, and so on.
+        while candidates:
+            orphans = {candidate for candidate in candidates if not _cte_is_read(with_, candidate)}
+            candidates = set()
+            for orphan in orphans:
+                dropped = next(c for c in with_.expressions if c.alias_or_name.lower() == orphan)
+                candidates |= _referenced_cte_names(dropped.this, siblings - {orphan, wanted})
+                dropped.pop()
+    return expression
+
+
+_DEFINING_PARENTS = (exp.Create, exp.Insert, exp.Drop, exp.Alter, exp.TruncateTable, exp.Describe)
+
+
+def retarget_tables(expression: E, tables: t.Mapping[str, str], copy: bool = True) -> E:
+    """Rename tables, wherever the statement names them, to the tables of a mapping.
+
+    Every ``Table`` node whose name is a key of ``tables`` (case-insensitive; a schema or
+    catalog qualifier is kept) is renamed, whether it is read, written or created: the
+    statements of a step then run against copies of the tables they touch. A name that a CTE
+    of the statement defines is left alone. A table read, updated or deleted from without an
+    alias that the statement's columns qualify by the old name (``Prospect.AgencyID``) gets that
+    old name as its alias, so those references keep resolving.
+
+    Args:
+        expression: the expression to rewrite.
+        tables: old table name to new table name.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    mapping = {old.lower(): new for old, new in tables.items()}
+    if not mapping:
+        return expression
+    qualifiers = {
+        column.table.lower() for column in expression.find_all(exp.Column) if column.table
+    }
+    for node in list(expression.find_all(exp.Table)):
+        old = node.this
+        if not isinstance(old, exp.Identifier) or old.name.lower() not in mapping:
+            continue
+        if not node.db and _is_cte_reference(node):
+            continue
+        keeps_name = (
+            not node.args.get("alias")
+            and old.name.lower() in qualifiers
+            and not isinstance(node.parent, _DEFINING_PARENTS)
+        )
+        node.set("this", exp.Identifier(this=mapping[old.name.lower()], quoted=old.quoted))
+        if keeps_name:
+            node.set("alias", exp.TableAlias(this=old.copy()))
+    return expression
+
+
+def _conjuncts(node: exp.Expr) -> list[exp.Expr]:
+    if isinstance(node, exp.And):
+        return _conjuncts(node.this) + _conjuncts(node.expression)
+    if isinstance(node, exp.Paren) and isinstance(node.this, exp.And):
+        return _conjuncts(node.this)
+    return [node]
+
+
+def _rebuild_columns(
+    spec: t.Mapping[str, str | None] | t.Sequence[str],
+) -> list[tuple[str, str | None]]:
+    if isinstance(spec, t.Mapping):
+        return list(spec.items())
+    return [(name, None) for name in spec]
+
+
+def update_to_rebuild(
+    expression: E,
+    columns: t.Mapping[str, t.Mapping[str, str | None] | t.Sequence[str]],
+    copy: bool = True,
+) -> E:
+    """Rewrite an ``UPDATE`` into ``CREATE OR REPLACE TABLE ... AS SELECT`` of the whole table.
+
+    For engines whose ``UPDATE`` is missing, unsafe or cannot plan its subqueries. The table is
+    rebuilt: every row is selected, and a row the ``UPDATE`` matches takes the new value of each
+    column it sets (``CASE WHEN <matched> THEN <value> ELSE <column> END``). With ``FROM``, the
+    source (its joins included) becomes a ``LEFT JOIN`` of a derived table that carries the
+    referenced source columns and a ``TRUE`` marker; each ``col IN (subquery)`` conjunct of the
+    ``WHERE`` becomes a ``LEFT JOIN`` of the subquery's distinct non-NULL values, so no subquery
+    is left in the select list. Any other statement is returned unchanged.
+
+    The rebuilt table is a new table: its constraints, defaults and column types are not
+    inherited. Columns the statement does not set are selected as they are; ``columns`` maps
+    each table to its columns in table order, either a list of names or a mapping of name to
+    a type, which casts the rebuilt value of a column the statement sets.
+
+    Preconditions, checked where the statement shows them and otherwise the caller's:
+
+    * ``WHERE`` is a conjunction. Its ``IN (subquery)`` conjuncts must be uncorrelated, test
+      only target columns and select one column; other conjuncts may mention the target and
+      the ``FROM`` sources.
+    * Columns of a ``FROM`` source are qualified by its alias; an unqualified column is a
+      column of the target.
+    * Each target row matches at most one source row, as an ``UPDATE ... FROM`` requires to be
+      well defined; more would repeat the row.
+    * ``SET`` has plain ``col = value`` assignments; no ``RETURNING``, ``ORDER BY`` or ``LIMIT``.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: table name (case-insensitive) to its columns, in table order.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The ``CREATE OR REPLACE TABLE`` statement, or ``expression`` for any other statement.
+
+    Raises:
+        ValueError: when the statement or the column mapping is outside the preconditions.
+    """
+    if not isinstance(expression, exp.Update):
+        return expression.copy() if copy else expression
+    update = expression.copy()
+    for key in ("returning", "order", "limit", "joins", "with_"):
+        if update.args.get(key):
+            raise ValueError(f"UPDATE with {key} cannot be rebuilt")
+    target = update.this
+    if not isinstance(target, exp.Table) or not isinstance(target.this, exp.Identifier):
+        raise ValueError("UPDATE target must be a table")
+    target_alias = target.alias_or_name
+    spec = None
+    for table_name, table_columns in columns.items():
+        if table_name.lower() == target.name.lower():
+            spec = _rebuild_columns(table_columns)
+    if spec is None:
+        raise ValueError(f"No columns given for table {target.name!r}")
+    known = {name.lower() for name, _ in spec}
+
+    assigned: dict[str, exp.Expr] = {}
+    for item in update.expressions:
+        if not isinstance(item, exp.EQ) or not isinstance(item.this, exp.Column):
+            raise ValueError("UPDATE SET must be plain col = value assignments")
+        name = item.this.name.lower()
+        if name not in known:
+            raise ValueError(f"Column {item.this.name!r} is not a column of {target.name!r}")
+        assigned[name] = item.expression
+
+    source_aliases: set[str] = set()
+    from_ = update.args.get("from_")
+    derived_select: exp.Select | None = None
+    if from_ is not None:
+        source = from_.this.copy()
+        joins = source.args.pop("joins", None) or []
+        source_aliases = {source.alias_or_name.lower()} | {
+            join.this.alias_or_name.lower() for join in joins
+        }
+        derived_select = exp.select(exp.alias_(exp.true(), "__m")).from_(source)
+        if joins:
+            derived_select.set("joins", joins)
+
+    projected: dict[tuple[str, str], str] = {}
+
+    def map_sources(node: exp.Expr) -> exp.Expr:
+        def visit(inner: exp.Expr) -> exp.Expr:
+            if isinstance(inner, exp.Column) and inner.table.lower() in source_aliases:
+                key = (inner.table.lower(), inner.name.lower())
+                if key not in projected:
+                    projected[key] = f"{inner.table}__{inner.name}"
+                    derived_select.select(  # type: ignore[union-attr]
+                        exp.alias_(exp.column(inner.name, table=inner.table), projected[key]),
+                        copy=False,
+                    )
+                return exp.column(projected[key], table="__u")
+            if (
+                isinstance(inner, exp.Column)
+                and not inner.table
+                and not inner.find_ancestor(exp.Select)
+            ):
+                return exp.column(inner.this.copy(), table=target_alias)
+            return inner
+
+        return node.transform(visit, copy=False)
+
+    matched: list[exp.Expr] = []
+    main: list[exp.Expr] = []
+    in_joins: list[exp.Join] = []
+    where = update.args.get("where")
+    for conjunct in _conjuncts(where.this) if where is not None else []:
+        query = conjunct.args.get("query") if isinstance(conjunct, exp.In) else None
+        if query is None:
+            main.append(conjunct)
+            continue
+        inner = query.this
+        if not isinstance(inner, exp.Select) or len(inner.expressions) != 1:
+            raise ValueError("IN subquery must be a SELECT of one column")
+        for column in conjunct.this.find_all(exp.Column):
+            if column.table.lower() in source_aliases:
+                raise ValueError("IN subquery must test target columns only")
+        for column in inner.find_all(exp.Column):
+            if column.table and column.table.lower() == target_alias.lower():
+                raise ValueError("IN subquery must not be correlated with the target")
+        alias = f"__in{len(in_joins)}"
+        values = (
+            exp.select(exp.alias_(exp.true(), "__m"), "__k")
+            .distinct()
+            .from_(
+                exp.Subquery(
+                    this=inner.copy(),
+                    alias=exp.TableAlias(
+                        this=exp.to_identifier("__s"), columns=[exp.to_identifier("__k")]
+                    ),
+                )
+            )
+            .where(exp.column("__k").is_(exp.null()).not_())
+        )
+        in_joins.append(
+            exp.Join(
+                this=exp.Subquery(this=values, alias=exp.TableAlias(this=exp.to_identifier(alias))),
+                side="LEFT",
+                on=exp.EQ(
+                    this=map_sources(conjunct.this.copy()),
+                    expression=exp.column("__k", table=alias),
+                ),
+            )
+        )
+        matched.append(exp.column("__m", table=alias))
+
+    joins_out: list[exp.Join] = []
+    if derived_select is not None:
+        condition = exp.and_(*[map_sources(c) for c in main]) if main else exp.true()
+        joins_out.append(
+            exp.Join(
+                this=exp.Subquery(
+                    this=derived_select, alias=exp.TableAlias(this=exp.to_identifier("__u"))
+                ),
+                side="LEFT",
+                on=condition,
+            )
+        )
+        matched.insert(0, exp.column("__m", table="__u"))
+    else:
+        matched = [map_sources(c) for c in main] + matched
+    joins_out.extend(in_joins)
+
+    matched_condition = exp.and_(*matched) if matched else None
+    values_out = {name: map_sources(value) for name, value in assigned.items()}
+    projections: list[exp.Expr] = []
+    for name, type_ in spec:
+        current = exp.column(name, table=target_alias)
+        if name.lower() not in values_out:
+            projections.append(current)
+            continue
+        value = values_out[name.lower()]
+        if matched_condition is not None:
+            value = exp.Case(
+                ifs=[exp.If(this=matched_condition.copy(), true=value)], default=current
+            )
+        if type_ is not None:
+            value = exp.cast(value, exp.DataType.build(type_), copy=False)
+        projections.append(exp.alias_(value, name))
+
+    rebuilt = exp.select(*projections).from_(target.copy())
+    if joins_out:
+        rebuilt.set("joins", joins_out)
+    plain_target = target.copy()
+    plain_target.set("alias", None)
+    result = exp.Create(this=plain_target, kind="TABLE", replace=True, expression=rebuilt)
+    if not copy and expression.parent is not None:
+        expression.replace(result)
+    return result  # type: ignore[return-value]

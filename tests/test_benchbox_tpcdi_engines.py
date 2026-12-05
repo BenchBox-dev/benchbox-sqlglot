@@ -1,0 +1,447 @@
+"""Execute the TPC-DI rewrites and the DataFusion dialect fixes on real engines.
+
+DuckDB is the reference: every statement is written in DuckDB SQL, run there as written, and its
+rewritten or translated form is compared with that result on DataFusion (and on DuckDB for
+rewrites that stay inside it). Run by the ``in-process`` job of ``benchbox-engines.yml``;
+locally each class skips when its engine is not available.
+"""
+
+import datetime
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.benchbox.rewrites import (
+    flag_comparisons_to_boolean,
+    replace_cte,
+    replace_table_function,
+    retarget_tables,
+    update_to_rebuild,
+)
+from sqlglot.benchbox.subqueries import aggregate_correlated_scalar_subqueries
+from tests import engines
+from tests.engines import requires_engine
+
+
+def normalized(rows):
+    """Compare dates whether the engine returned a DATE or a midnight TIMESTAMP, and floats loosely."""
+    out = []
+    for row in rows:
+        values = []
+        for value in row:
+            if isinstance(value, datetime.datetime) and value.time() == datetime.time(0):
+                value = value.date()
+            elif isinstance(value, Decimal):
+                value = float(value)
+            values.append(value)
+        out.append(tuple(values))
+    return out
+
+
+def sort_key(row):
+    return tuple((value is None, str(value)) for value in row)
+
+
+def run(connection, sql, dialect):
+    statements = sqlglot.parse(sql, read="duckdb")
+    rows = []
+    for statement in statements:
+        rows = connection.execute(statement.sql(dialect))
+    return normalized(rows)
+
+
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestDataFusionDialectAgainstDuckDB(unittest.TestCase):
+    """Each query is DuckDB SQL; DataFusion runs its translation and must return the same rows."""
+
+    SETUP = (
+        "CREATE TABLE t AS SELECT * FROM (VALUES "
+        "(1, 'a', 10, 'x1', 1), (2, 'a', NULL, 'x2', 2), (3, 'a', 30, 'x3', NULL), "
+        "(4, 'b', NULL, 'y1', 3), (5, 'b', NULL, 'y2', 4), (6, 'b', 60, NULL, 5)) "
+        "AS v(i, g, x, s, k)",
+    )
+
+    def both(self, sql):
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in self.SETUP:
+                duck.execute(statement)
+                fusion.execute(statement)
+            expected = sorted(run(duck, sql, "duckdb"), key=sort_key)
+            actual = sorted(run(fusion, sql, "datafusion"), key=sort_key)
+        return expected, actual
+
+    def assertSameRows(self, sql, expected_rows=None):
+        expected, actual = self.both(sql)
+        self.assertEqual(actual, expected)
+        if expected_rows is not None:
+            self.assertEqual(expected, sorted(expected_rows, key=sort_key))
+
+    def test_ignore_nulls_window(self):
+        self.assertSameRows(
+            "SELECT i, last_value(x IGNORE NULLS) OVER (PARTITION BY g ORDER BY i), "
+            "first_value(x IGNORE NULLS) OVER (PARTITION BY g ORDER BY i DESC) FROM t",
+            [
+                (1, 10, 30),
+                (2, 10, 30),
+                (3, 30, 30),
+                (4, None, 60),
+                (5, None, 60),
+                (6, 60, 60),
+            ],
+        )
+
+    def test_star_exclude(self):
+        self.assertSameRows("SELECT * EXCLUDE (g, x, s, k) FROM t WHERE i < 3", [(1,), (2,)])
+
+    def test_try_cast_returns_null(self):
+        self.assertSameRows(
+            "SELECT i, TRY_CAST(s AS INTEGER), TRY_CAST(CAST(x AS VARCHAR) AS INTEGER) FROM t "
+            "WHERE i IN (1, 4)",
+            [(1, None, 10), (4, None, None)],
+        )
+
+    def test_strptime_and_strftime_formats(self):
+        self.assertSameRows(
+            "SELECT CAST(strptime(substring(l, 1, 8), '%Y%m%d') AS DATE), "
+            "CAST(strptime(substring(l, 1, 15), '%Y%m%d-%H%M%S') AS TIMESTAMP), "
+            "strftime(DATE '2020-03-04', '%Y%m%d') "
+            "FROM (SELECT '20200102-030405|x' AS l) AS q",
+            [
+                (
+                    datetime.date(2020, 1, 2),
+                    datetime.datetime(2020, 1, 2, 3, 4, 5),
+                    "20200304",
+                )
+            ],
+        )
+
+    def test_regexp_extract(self):
+        self.assertSameRows(
+            "SELECT i, regexp_extract(s, '([a-z])([0-9])', 2), regexp_extract(s, '[0-9]'), "
+            "regexp_extract(s, '(q)', 1) FROM t",
+            [
+                (1, "1", "1", ""),
+                (2, "2", "2", ""),
+                (3, "3", "3", ""),
+                (4, "1", "1", ""),
+                (5, "2", "2", ""),
+                (6, None, None, None),
+            ],
+        )
+
+    def test_batch_number_from_a_windows_or_posix_path(self):
+        self.assertSameRows(
+            "SELECT CAST(regexp_extract(p, '[/\\\\]Batch([0-9]+)[/\\\\][^/\\\\]+$', 1) AS INTEGER) "
+            "FROM (VALUES ('C:\\data\\Batch2\\Trade.txt'), ('/x/Batch13/Trade.txt'), "
+            "(CAST(NULL AS VARCHAR))) AS v(p)",
+            [(2,), (13,), (None,)],
+        )
+
+    def test_arg_max_and_arg_min_aggregate(self):
+        self.assertSameRows(
+            "SELECT g, arg_max(s, k), arg_min(s, k), arg_max(i, x), "
+            "arg_max(s, k) FILTER (WHERE i > 1) FROM t GROUP BY g",
+            [("a", "x2", "x1", 3, "x2"), ("b", "y2", "y1", 6, "y2")],
+        )
+
+    def test_arg_max_over_a_range_frame(self):
+        self.assertSameRows(
+            "SELECT i, arg_max(s, k) OVER (ORDER BY i RANGE BETWEEN 2 PRECEDING AND CURRENT ROW) FROM t"
+        )
+
+    def test_temporary_table_is_a_plain_table(self):
+        expected, actual = self.both(
+            "CREATE TEMPORARY TABLE tmp AS SELECT i FROM t WHERE i < 3; SELECT i FROM tmp"
+        )
+        self.assertEqual(actual, expected)
+        self.assertEqual(expected, [(1,), (2,)])
+
+    def test_named_placeholders_bind_by_name(self):
+        import datafusion
+
+        sql = sqlglot.parse_one("SELECT $batch_id AS b, $name AS n", read="duckdb").sql(
+            "datafusion"
+        )
+        self.assertEqual(sql, "SELECT $batch_id AS b, $name AS n")
+        rows = (
+            datafusion.SessionContext()
+            .sql(sql, param_values={"batch_id": 3, "name": "x"})
+            .to_pylist()
+        )
+        self.assertEqual(rows, [{"b": 3, "n": "x"}])
+
+
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestUpdateToRebuild(unittest.TestCase):
+    """The rebuilt table equals the table DuckDB's own ``UPDATE`` leaves."""
+
+    def check(self, setup, update, table, columns, order, extra=()):
+        columns_map = {table: columns}
+        update = update.replace("$batch_id", "7")
+        select = f"SELECT * FROM {table} ORDER BY {order}"
+        rebuilt = update_to_rebuild(sqlglot.parse_one(update, read="duckdb"), columns_map)
+        self.assertIsInstance(rebuilt, exp.Create)
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in setup:
+                duck.execute(statement)
+                fusion.execute(statement)
+            duck.execute(update)
+            expected = normalized(duck.execute(select))
+            fusion.execute(rebuilt.sql("datafusion"))
+            actual = normalized(fusion.execute(select))
+            for statement in extra:
+                fusion.execute(statement)
+        self.assertEqual(actual, expected)
+        return expected
+
+    def test_in_subquery_and_scalar_subquery_value(self):
+        expected = self.check(
+            setup=(
+                "CREATE TABLE DimCustomer AS SELECT * FROM (VALUES "
+                "(1, 'a', true, DATE '9999-12-31'), (1, 'a0', false, DATE '2020-01-01'), "
+                "(2, 'b', true, DATE '9999-12-31'), (3, 'c', true, DATE '9999-12-31'), "
+                "(NULL, 'n', true, DATE '9999-12-31')) AS v(CustomerID, Name, IsCurrent, EndDate)",
+                "CREATE TABLE customer_changes AS SELECT * FROM (VALUES (1), (1), (3), (NULL)) AS v(customerid)",
+                "CREATE TABLE BatchDate AS SELECT * FROM (VALUES (7, DATE '2021-03-04')) AS v(batchid, batchdate)",
+            ),
+            update=(
+                "UPDATE DimCustomer SET IsCurrent = false, "
+                "EndDate = (SELECT batchdate FROM BatchDate WHERE batchid = $batch_id) "
+                "WHERE IsCurrent AND CustomerID IN (SELECT customerid FROM customer_changes)"
+            ),
+            table="DimCustomer",
+            columns={
+                "CustomerID": "BIGINT",
+                "Name": "VARCHAR",
+                "IsCurrent": "BOOLEAN",
+                "EndDate": "DATE",
+            },
+            order="Name",
+        )
+        self.assertEqual(
+            expected,
+            [
+                (1, "a", False, datetime.date(2021, 3, 4)),
+                (1, "a0", False, datetime.date(2020, 1, 1)),
+                (2, "b", True, datetime.date(9999, 12, 31)),
+                (3, "c", False, datetime.date(2021, 3, 4)),
+                (None, "n", True, datetime.date(9999, 12, 31)),
+            ],
+        )
+
+    def test_from_with_inner_and_left_joins_and_aliased_target(self):
+        expected = self.check(
+            setup=(
+                "CREATE TABLE DimTrade AS SELECT * FROM (VALUES "
+                "(1, 'ACTV', 5, 10, NULL), (2, 'ACTV', 6, 11, 20), (3, 'ACTV', 7, 12, 30)) "
+                "AS v(TradeID, Status, Quantity, SK_CloseDateID, BatchID)",
+                "CREATE TABLE trade_changes AS SELECT * FROM (VALUES "
+                "(1, 'CMPT', 8, TIMESTAMP '2020-01-02 00:00:00'), "
+                "(2, 'CMPT', 9, NULL), (4, 'CMPT', 1, NULL)) AS v(t_id, t_st_id, quantity, close_ts)",
+                "CREATE TABLE StatusType AS SELECT * FROM (VALUES ('CMPT', 'Completed')) AS v(ST_ID, ST_NAME)",
+                "CREATE TABLE DimDate AS SELECT * FROM (VALUES (DATE '2020-01-02', 99)) AS v(DateValue, SK_DateID)",
+            ),
+            update=(
+                "UPDATE DimTrade AS t SET Status = st.ST_NAME, Quantity = c.quantity, "
+                "SK_CloseDateID = coalesce(xd.SK_DateID, t.SK_CloseDateID), BatchID = $batch_id "
+                "FROM trade_changes AS c JOIN StatusType AS st ON st.ST_ID = c.t_st_id "
+                "LEFT JOIN DimDate AS xd ON xd.DateValue = CAST(c.close_ts AS DATE) "
+                "WHERE t.TradeID = c.t_id"
+            ),
+            table="DimTrade",
+            columns={
+                "TradeID": "BIGINT",
+                "Status": "VARCHAR",
+                "Quantity": "INTEGER",
+                "SK_CloseDateID": "BIGINT",
+                "BatchID": "INTEGER",
+            },
+            order="TradeID",
+        )
+        self.assertEqual(
+            expected,
+            [(1, "Completed", 8, 99, 7), (2, "Completed", 9, 11, 7), (3, "ACTV", 7, 12, 30)],
+        )
+
+    def test_unaliased_target_qualified_in_where_and_not_equal_predicate(self):
+        setup = (
+            "CREATE TABLE Prospect AS SELECT * FROM (VALUES "
+            "(1, 'a', false, 1), (2, 'b', true, 1), (3, 'c', false, 1)) "
+            "AS v(AgencyID, LastName, IsCustomer, BatchID)",
+            "CREATE TABLE flags AS SELECT * FROM (VALUES (1, true), (2, true), (9, true)) "
+            "AS v(agencyid, is_customer)",
+        )
+        expected = self.check(
+            setup=setup,
+            update=(
+                "UPDATE Prospect SET IsCustomer = f.is_customer FROM flags AS f "
+                "WHERE Prospect.AgencyID = f.agencyid AND Prospect.IsCustomer <> f.is_customer"
+            ),
+            table="Prospect",
+            columns=["AgencyID", "LastName", "IsCustomer", "BatchID"],
+            order="AgencyID",
+        )
+        self.assertEqual(expected, [(1, "a", True, 1), (2, "b", True, 1), (3, "c", False, 1)])
+
+    def test_source_predicates_and_null_target_values(self):
+        expected = self.check(
+            setup=(
+                "CREATE TABLE FactWatches AS SELECT * FROM (VALUES "
+                "(1, 10, NULL, 0), (1, 11, NULL, 0), (2, 10, 5, 0), (3, 10, NULL, 0)) "
+                "AS v(SK_CustomerID, SK_SecurityID, SK_DateID_DateRemoved, BatchID)",
+                "CREATE TABLE watch_changes AS SELECT * FROM (VALUES "
+                "('S1', 100, NULL, DATE '2020-05-05'), ('S2', 100, DATE '2020-01-01', DATE '2020-05-05'), "
+                "('S1', 300, NULL, DATE '2020-05-05')) AS v(symbol, customerid, dateplaced, dateremoved)",
+                "CREATE TABLE DimDate AS SELECT * FROM (VALUES (DATE '2020-05-05', 77)) AS v(DateValue, SK_DateID)",
+                "CREATE TABLE DimCustomer AS SELECT * FROM (VALUES (100, 1), (300, 3)) AS v(CustomerID, SK_CustomerID)",
+                "CREATE TABLE DimSecurity AS SELECT * FROM (VALUES ('S1', 10), ('S2', 11)) AS v(Symbol, SK_SecurityID)",
+            ),
+            update=(
+                "UPDATE FactWatches AS f SET SK_DateID_DateRemoved = removed.SK_DateID, BatchID = $batch_id "
+                "FROM watch_changes AS w JOIN DimDate AS removed ON removed.DateValue = w.dateremoved "
+                "JOIN DimCustomer AS c ON c.CustomerID = w.customerid "
+                "JOIN DimSecurity AS s ON s.Symbol = w.symbol "
+                "WHERE w.dateplaced IS NULL AND f.SK_CustomerID = c.SK_CustomerID "
+                "AND f.SK_SecurityID = s.SK_SecurityID AND f.SK_DateID_DateRemoved IS NULL"
+            ),
+            table="FactWatches",
+            columns=["SK_CustomerID", "SK_SecurityID", "SK_DateID_DateRemoved", "BatchID"],
+            order="SK_CustomerID, SK_SecurityID",
+        )
+        self.assertEqual(
+            expected, [(1, 10, 77, 7), (1, 11, None, 0), (2, 10, 5, 0), (3, 10, 77, 7)]
+        )
+
+    def test_update_without_where_sets_every_row(self):
+        expected = self.check(
+            setup=("CREATE TABLE T AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v(k, v)",),
+            update="UPDATE T SET v = 'z'",
+            table="T",
+            columns=["k", "v"],
+            order="k",
+        )
+        self.assertEqual(expected, [(1, "z"), (2, "z")])
+
+    def test_retargeted_rebuild_runs_against_the_copy(self):
+        update = (
+            "UPDATE Prospect SET IsCustomer = f.is_customer FROM flags AS f "
+            "WHERE Prospect.AgencyID = f.agencyid"
+        )
+        rebuilt = retarget_tables(
+            update_to_rebuild(
+                sqlglot.parse_one(update, read="duckdb"), {"Prospect": ["AgencyID", "IsCustomer"]}
+            ),
+            {"Prospect": "Prospect__new"},
+        )
+        with engines.connect("datafusion") as fusion:
+            fusion.execute(
+                "CREATE TABLE Prospect__new AS SELECT * FROM (VALUES (1, false), (2, false)) AS v(AgencyID, IsCustomer)"
+            )
+            fusion.execute("CREATE TABLE Prospect AS SELECT * FROM Prospect__new")
+            fusion.execute(
+                "CREATE TABLE flags AS SELECT * FROM (VALUES (2, true)) AS v(agencyid, is_customer)"
+            )
+            fusion.execute(rebuilt.sql("datafusion"))
+            self.assertEqual(
+                sorted(fusion.execute("SELECT * FROM Prospect__new")), [(1, False), (2, True)]
+            )
+            self.assertEqual(
+                sorted(fusion.execute("SELECT * FROM Prospect")), [(1, False), (2, False)]
+            )
+
+
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
+    SETUP = (
+        "CREATE TABLE Audit AS SELECT * FROM (VALUES "
+        "('A', 1, 'n', 10), ('A', 2, 'n', 20), ('B', 1, 'n', 30)) AS v(DataSet, BatchID, Attribute, Value)",
+        "CREATE TABLE Msg AS SELECT * FROM (VALUES (1, 'x'), (2, 'y'), (3, 'z')) AS v(BatchID, Text)",
+    )
+    QUERY = (
+        "SELECT a.BatchID, "
+        "(SELECT Value FROM Audit WHERE DataSet = 'A' AND Attribute = 'n' AND BatchID = a.BatchID), "
+        "(SELECT Value + 1 FROM Audit WHERE DataSet = 'B' AND BatchID = a.BatchID) "
+        "FROM Msg a WHERE (SELECT Value FROM Audit WHERE DataSet = 'A' AND BatchID = a.BatchID) < 15 "
+        "OR a.BatchID = 3 ORDER BY 1"
+    )
+
+    def test_original_is_refused_and_rewrite_equals_duckdb(self):
+        tree = sqlglot.parse_one(self.QUERY, read="postgres")
+        rewritten = aggregate_correlated_scalar_subqueries(tree)
+        self.assertEqual(rewritten.sql("postgres").count("MAX("), 3)
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in self.SETUP:
+                duck.execute(statement)
+                fusion.execute(statement)
+            expected = duck.execute(self.QUERY)
+            with self.assertRaises(Exception) as raised:
+                fusion.execute(tree.sql("datafusion"))
+            self.assertIn("aggregated", str(raised.exception))
+            self.assertEqual(duck.execute(rewritten.sql("duckdb")), expected)
+            self.assertEqual(fusion.execute(rewritten.sql("datafusion")), expected)
+        self.assertEqual(expected, [(1, 10, 31), (3, None, None)])
+
+
+@requires_engine("datafusion")
+class TestFlagInequalityOnDataFusion(unittest.TestCase):
+    def test_rewritten_comparisons_run_on_boolean_flags(self):
+        sql = "SELECT k FROM f WHERE IsCurrent <> 1 AND IsCurrent != 1 OR IsCurrent = 1 AND k = 3 ORDER BY k"
+        rewritten = flag_comparisons_to_boolean(
+            sqlglot.parse_one(sql, read="postgres"), ["IsCurrent"]
+        )
+        with engines.connect("datafusion") as fusion:
+            fusion.execute(
+                "CREATE TABLE f AS SELECT * FROM (VALUES (1, false), (2, NULL), (3, true), (4, true)) AS v(k, IsCurrent)"
+            )
+            with self.assertRaises(Exception):
+                fusion.execute(sqlglot.parse_one(sql, read="postgres").sql("datafusion"))
+            self.assertEqual(fusion.execute(rewritten.sql("datafusion")), [(1,), (3,)])
+
+
+@requires_engine("duckdb")
+class TestStagingRewritesOnDuckDB(unittest.TestCase):
+    def test_table_function_and_cte_replacement_read_the_staged_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rows.csv"
+            path.write_text("1|a\n2|b\n")
+            source = (
+                "CREATE OR REPLACE TABLE out AS SELECT * EXCLUDE (filename), 1 AS flag "
+                f"FROM read_csv('{path.as_posix()}', delim = '|', header = false, filename = true, "
+                "columns = {'k': 'BIGINT', 'v': 'VARCHAR'})"
+            )
+            replaced = replace_table_function(
+                sqlglot.parse_one(source, read="duckdb"), "read_csv", "staged", expected=1
+            ).sql("duckdb")
+            with engines.connect("duckdb") as duck:
+                duck.execute(source)
+                expected = duck.execute("SELECT k, v, flag FROM out ORDER BY k")
+                duck.execute("CREATE TABLE staged AS SELECT k, v, 'f' AS filename FROM out")
+                duck.execute("DROP TABLE out")
+                duck.execute(replaced)
+                self.assertEqual(duck.execute("SELECT k, v, flag FROM out ORDER BY k"), expected)
+
+    def test_replaced_cte_feeds_the_main_query(self):
+        source = (
+            "CREATE OR REPLACE TABLE out AS WITH actions AS (SELECT unnest([1, 2]) AS node), "
+            "fields AS (SELECT node * 10 AS a FROM actions) SELECT a + 1 AS r FROM fields"
+        )
+        replaced = replace_cte(sqlglot.parse_one(source, read="duckdb"), "fields", "staged")
+        self.assertEqual(
+            replaced.sql("duckdb"),
+            "CREATE OR REPLACE TABLE out AS WITH fields AS (SELECT * FROM staged) "
+            "SELECT a + 1 AS r FROM fields",
+        )
+        with engines.connect("duckdb") as duck:
+            duck.execute("CREATE TABLE staged AS SELECT * FROM (VALUES (10), (20)) AS v(a)")
+            duck.execute(replaced.sql("duckdb"))
+            self.assertEqual(duck.execute("SELECT r FROM out ORDER BY r"), [(11,), (21,)])
+
+
+if __name__ == "__main__":
+    unittest.main()

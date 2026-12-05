@@ -220,3 +220,86 @@ def decorrelate_subqueries(
         elif scope.scope_type == ScopeType.SUBQUERY:
             unnest(inner, parent, next_alias_name)
     return expression
+
+
+_NOT_SCALAR_PARENTS = (
+    exp.From,
+    exp.Join,
+    exp.Exists,
+    exp.Any,
+    exp.All,
+    exp.CTE,
+    exp.Lateral,
+    exp.Table,
+    exp.SetOperation,
+    exp.Create,
+    exp.Insert,
+    exp.Unnest,
+    exp.Subquery,
+    exp.With,
+)
+_NOT_AGGREGATABLE = (*_NOT_PLAIN_SELECT, "distinct", "kind", "into", "locks", "operation_modifiers")
+
+
+def _is_scalar_position(node: exp.Subquery) -> bool:
+    parent = node.parent
+    if parent is None or isinstance(parent, _NOT_SCALAR_PARENTS):
+        return False
+    return not (isinstance(parent, exp.In) and node.arg_key == "query")
+
+
+def aggregate_correlated_scalar_subqueries(expression: E, copy: bool = True) -> E:
+    """Wrap the value of every correlated scalar subquery that is not an aggregate in ``MAX``.
+
+    ``(SELECT Value FROM Audit WHERE DataSet = 'x' AND BatchID = a.BatchID)`` becomes
+    ``(SELECT MAX(Value) FROM Audit WHERE DataSet = 'x' AND BatchID = a.BatchID)``, which engines
+    that refuse a correlated scalar subquery unless it is aggregated (DataFusion) can plan. It is
+    a syntax-only change for a subquery that returns at most one row, which is the only
+    case a scalar subquery is defined for: over no rows the aggregate is NULL, as the bare subquery
+    is, and over one row ``MAX`` is that row's value, of the same type. Over several rows the
+    original is an error (or an arbitrary row, on engines that do not check), and this returns the
+    largest value instead; the caller asserts the subquery selects a unique row.
+
+    A subquery qualifies when it sits where a value is expected (not in ``FROM``, ``IN``,
+    ``EXISTS`` or a set operation), is a plain ``SELECT <one expression> FROM ... [WHERE ...]`` with
+    no aggregate, window function, ``DISTINCT``, ``GROUP BY``, ``HAVING``, ``LIMIT`` or nested
+    subquery, and a column of its ``WHERE``, ``JOIN`` or projection is qualified by a source
+    that its own ``FROM`` does not define (the outer query). An unqualified column is never
+    taken for an outer reference, so a correlation written without a qualifier is not rewritten.
+    Every other subquery is left alone, aggregate and uncorrelated ones included.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for subquery in list(expression.find_all(exp.Subquery)):
+        select = subquery.this
+        if (
+            not _is_scalar_position(subquery)
+            or subquery.args.get("alias")
+            or not isinstance(select, exp.Select)
+            or not select.args.get("from_")
+            or len(select.expressions) != 1
+            or any(select.args.get(key) for key in _NOT_AGGREGATABLE)
+        ):
+            continue
+        projection = select.expressions[0]
+        value = projection.this if isinstance(projection, exp.Alias) else projection
+        if isinstance(value, exp.Star) or value.find(exp.AggFunc, exp.Window, exp.Query):
+            continue
+        if any(node is not select for node in select.find_all(exp.Query)):
+            continue
+        sources = {select.args["from_"].this.alias_or_name.lower()}
+        sources.update(join.this.alias_or_name.lower() for join in select.args.get("joins") or [])
+        if not any(
+            column.table and column.table.lower() not in sources
+            for column in select.find_all(exp.Column)
+        ):
+            continue
+        value.replace(exp.Max(this=value.copy()))
+    return expression

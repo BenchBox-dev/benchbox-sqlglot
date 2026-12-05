@@ -97,7 +97,27 @@ The adapter rewrites in the same module are:
 - `unqualified_tables(expression)` returns the `Table` nodes with no schema or catalog that are
   not CTE references, so a caller holding a dataset can set `db` on them.
 - `flag_comparisons_to_boolean(expression, columns, use_is=False)` rewrites `flag = 1` and
-  `flag = 0` for the named columns into `= TRUE`/`= FALSE` (or `IS TRUE`/`IS FALSE`).
+  `flag = 0` for the named columns into `= TRUE`/`= FALSE` (or `IS TRUE`/`IS FALSE`), and `flag <> 1` (or `!=`)
+  into `<> TRUE` (`IS FALSE`) and `flag <> 0` into `<> FALSE` (`IS TRUE`), so a NULL flag stays unmatched.
+- `replace_table_function(expression, function, table, expected=None)` replaces every call of a table function
+  (`read_csv(...)`, `read_xml_objects(...)`; typed or anonymous, matched by name) in `FROM`/`JOIN` with a named
+  table, keeping the alias, for engines whose own reader differs or whose rows a client parses: the caller loads
+  the table. `expected` raises `ValueError` unless exactly that many calls were replaced.
+- `replace_cte(expression, name, table, columns=None)` replaces the body of the named CTE with
+  `SELECT * FROM table` (or the listed columns) and drops the CTEs only the old body read.
+- `retarget_tables(expression, tables)` renames the tables a statement reads, writes or creates to the tables of
+  a mapping (so a step can run against copies), leaving CTE names alone and aliasing a renamed table with its old
+  name when the statement qualifies columns by it.
+- `update_to_rebuild(expression, columns)` rewrites an `UPDATE` (with or without `FROM`) into
+  `CREATE OR REPLACE TABLE ... AS SELECT` of the whole table: every column is selected, and the columns the
+  `UPDATE` sets take their new value (`CASE WHEN matched THEN value ELSE column END`, cast to the type `columns`
+  gives) in the rows it matches. A `FROM` source with its joins becomes a `LEFT JOIN` of a derived table with a
+  `TRUE` marker, and each `col IN (subquery)` conjunct of the `WHERE` a `LEFT JOIN` of the subquery's distinct
+  non-NULL values, so no subquery is left in the select list (DataFusion cannot plan one there). `columns` maps
+  each table to its columns in order. Each target row must match at most one source row (as an `UPDATE ... FROM`
+  requires), `FROM`-source columns must be qualified by their alias, and the rebuilt table carries no constraints
+  or defaults; `RETURNING`, `ORDER BY`, `LIMIT`, tuple assignments, a correlated `IN` subquery or one that tests
+  source columns raise `ValueError`. Other statements are returned unchanged.
 - `nullif_zero_divisors(expression, columns)` turns `a / CAST(pmc AS DECIMAL(15, 4))` into
   `a / NULLIF(CAST(pmc AS DECIMAL(15, 4)), 0)` for every division whose divisor is, once parentheses and casts are
   removed, a column named in `columns` (TPC-DS Q90 passes `["pmc"]`). PostgreSQL, ClickHouse and SQL Server fail on a
@@ -274,10 +294,30 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   become `CROSS JOIN` (a left join added after `FROM a, b` binds to `b` only), and a correlated subquery that
   correlates through anything but equality is left in place instead of becoming array functions. Scalar,
   correlated and `IN` subqueries become cross or left joins against derived tables.
+- `aggregate_correlated_scalar_subqueries(expression)` wraps the value of a correlated scalar subquery that is not
+  an aggregate in `MAX` (`(SELECT Value FROM Audit WHERE BatchID = a.BatchID)` becomes
+  `(SELECT MAX(Value) FROM Audit WHERE BatchID = a.BatchID)`), which DataFusion requires. It is
+  syntax-only for a subquery that returns at most one row (the only case a scalar subquery is defined for: no
+  row gives NULL either way, one row gives that value, with its type); over several rows the original is an
+  error and this returns the largest. A subquery qualifies when it is in a value position, a plain `SELECT` of one
+  expression with no aggregate, window, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or nested subquery, and a
+  qualified column of it names a source its own `FROM` does not define; an unqualified correlation is not
+  detected. It does not make DataFusion plan every correlated subquery: one in a join condition, one nested
+  inside another correlated subquery and one correlated through an inequality still fail there.
 
 Generator behavior needs no rewrite call: `GROUP BY ()` is dropped from a global aggregate (one with an
 aggregate or `HAVING`) for `snowflake`, `spark`, `databricks` and `datafusion`, which reject it; any other
 `GROUP BY ()` for those dialects warns as unsupported.
+
+The DataFusion generator keeps what DataFusion runs and PostgreSQL's does not: `IGNORE NULLS`
+(`LAST_VALUE(x) IGNORE NULLS OVER (...)`), `* EXCLUDE (...)`, `TRY_CAST`, and `$name` placeholders (bound with
+`param_values`); it writes `strptime`/`strftime` formats as the `strftime` patterns DataFusion reads
+(`TO_TIMESTAMP(s, '%Y%m%d')`, not `'YYYYMMDD'`), drops `TEMPORARY` from `CREATE TEMPORARY TABLE` (DataFusion has
+none), writes `regexp_extract(s, p, n)` as `CASE WHEN s IS NULL THEN NULL ELSE COALESCE(REGEXP_MATCH(s, p)[n], '')
+END` (group 0 captures the whole pattern; flags, position and a non-literal group are unsupported) and
+`arg_max(v, k)` / `arg_min(v, k)` as `GET_FIELD(MAX(CASE WHEN k IS NOT NULL AND v IS NOT NULL THEN NAMED_STRUCT('k',
+k, 'v', v) END), 'v')` (`MIN` for `arg_min`; DuckDB's rule that a NULL key or value row is ignored; with `OVER` and
+`FILTER` kept inside `GET_FIELD`; a row count is unsupported).
 
 The Databricks generator also drops ordering (`ASC`, `DESC`, `NULLS FIRST`, `NULLS LAST`) from
 `PRIMARY KEY` columns, which Databricks rejects, and its parser accepts that ordering.
