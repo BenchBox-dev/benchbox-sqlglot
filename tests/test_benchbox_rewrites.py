@@ -5,6 +5,7 @@ from sqlglot import exp, parse_one
 from sqlglot.benchbox.rewrites import (
     date_integer_arithmetic_to_interval,
     deduplicate_output_aliases,
+    expand_group_by_aliases,
     flag_comparisons_to_boolean,
     fold_between_literal_arithmetic,
     mark_date_columns,
@@ -659,3 +660,68 @@ class TestFlagComparisonsToBoolean(unittest.TestCase):
         self.assertEqual(tree.sql(), "SELECT * FROM d WHERE IsCurrent = 1")
         flag_comparisons_to_boolean(tree, self.COLUMNS, copy=False)
         self.assertEqual(tree.sql(), "SELECT * FROM d WHERE IsCurrent = TRUE")
+
+
+class TestExpandGroupByAliases(unittest.TestCase):
+    def expand(self, sql, columns=()):
+        return expand_group_by_aliases(parse_one(sql, read="duckdb"), columns).sql("trino")
+
+    def test_alias_is_replaced_by_its_expression(self):
+        self.assertEqual(
+            self.expand(
+                "SELECT CASE WHEN h < 12 THEN 'am' ELSE 'pm' END AS day_part, COUNT(*) FROM t "
+                "GROUP BY day_part",
+                ["h"],
+            ),
+            "SELECT CASE WHEN h < 12 THEN 'am' ELSE 'pm' END AS day_part, COUNT(*) FROM t "
+            "GROUP BY CASE WHEN h < 12 THEN 'am' ELSE 'pm' END",
+        )
+
+    def test_only_alias_keys_change(self):
+        self.assertEqual(
+            self.expand(
+                "SELECT EXTRACT(MINUTE FROM e) AS m, s, COUNT(*) FROM hits GROUP BY u, m, s",
+                ["u", "e", "s"],
+            ),
+            "SELECT EXTRACT(MINUTE FROM e) AS m, s, COUNT(*) FROM hits "
+            "GROUP BY u, EXTRACT(MINUTE FROM e), s",
+        )
+
+    def test_input_columns_win_over_aliases(self):
+        for sql, columns in (
+            ("SELECT x + 1 AS x, COUNT(*) FROM t GROUP BY x", ["x"]),
+            (
+                "WITH c AS (SELECT a AS y FROM t) SELECT y * 2 AS y, COUNT(*) FROM c GROUP BY y",
+                ["a"],
+            ),
+            ("SELECT s.y + 1 AS y FROM (SELECT a AS y FROM t) AS s GROUP BY y", ["a"]),
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.expand(sql, columns), sql)
+
+    def test_aggregates_windows_and_qualified_names_are_unchanged(self):
+        for sql in (
+            "SELECT SUM(a) AS s FROM t GROUP BY s",
+            "SELECT ROW_NUMBER() OVER (ORDER BY a) AS r FROM t GROUP BY r",
+            "SELECT a + 1 AS k FROM t GROUP BY t.k",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.expand(sql, ["a"]), sql)
+
+    def test_nested_selects_use_their_own_aliases(self):
+        self.assertEqual(
+            self.expand(
+                "SELECT y FROM (SELECT EXTRACT(YEAR FROM d) AS year, COUNT(*) AS y FROM t "
+                "GROUP BY year) AS s",
+                ["d"],
+            ),
+            "SELECT y FROM (SELECT EXTRACT(YEAR FROM d) AS year, COUNT(*) AS y FROM t "
+            "GROUP BY EXTRACT(YEAR FROM d)) AS s",
+        )
+
+    def test_copy(self):
+        tree = parse_one("SELECT a + 1 AS k FROM t GROUP BY k")
+        expand_group_by_aliases(tree, ["a"])
+        self.assertEqual(tree.sql(), "SELECT a + 1 AS k FROM t GROUP BY k")
+        expand_group_by_aliases(tree, ["a"], copy=False)
+        self.assertEqual(tree.sql(), "SELECT a + 1 AS k FROM t GROUP BY a + 1")

@@ -494,6 +494,61 @@ def flag_comparisons_to_boolean(
     return expression
 
 
+def expand_group_by_aliases(expression: E, input_columns: t.Iterable[str], copy: bool = True) -> E:
+    """Replace a ``GROUP BY`` reference to a ``SELECT`` alias with the aliased expression.
+
+    DuckDB, ClickHouse and others let ``GROUP BY day_part`` name an output alias; Presto and
+    Trino resolve ``GROUP BY`` names against input columns only and reject the query. An
+    unqualified ``GROUP BY`` column is expanded only when it is not an input column and an
+    alias of the same ``SELECT`` names it, so a name that is both an input column and an
+    alias keeps meaning the column, as it does in DuckDB. Input columns are the output names
+    of derived tables and CTEs in scope, plus ``input_columns`` for base tables, whose
+    columns are unknown without a schema. Aliases of aggregates and window functions are never
+    expanded.
+
+    Args:
+        expression: the expression to rewrite.
+        input_columns: names (case-insensitive) of the base-table columns the query reads.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    from sqlglot.optimizer.scope import Scope, traverse_scope
+
+    known = {name.lower() for name in input_columns}
+    if copy:
+        expression = expression.copy()
+    for scope in traverse_scope(expression):
+        select = scope.expression
+        group = select.args.get("group") if isinstance(select, exp.Select) else None
+        if not group:
+            continue
+        aliases: dict[str, exp.Expr] = {}
+        for projection in select.expressions:
+            if isinstance(projection, exp.Alias) and not projection.this.find(
+                exp.AggFunc, exp.Window
+            ):
+                aliases.setdefault(projection.alias.lower(), projection.this)
+        if not aliases:
+            continue
+        inputs = set(known)
+        for source in scope.sources.values():
+            if isinstance(source, Scope) and isinstance(source.expression, exp.Query):
+                inputs.update(name.lower() for name in source.expression.named_selects)
+        for column in list(group.find_all(exp.Column)):
+            name = column.name.lower()
+            if (
+                column.table
+                or name in inputs
+                or name not in aliases
+                or column.find_ancestor(exp.Select) is not select
+            ):
+                continue
+            column.replace(aliases[name].copy())
+    return expression
+
+
 def round_inputs_to_decimal(expression: E, copy: bool = True) -> E:
     """Cast the input of every ``ROUND`` to an unconstrained ``DECIMAL``.
 

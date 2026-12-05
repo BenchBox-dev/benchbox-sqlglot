@@ -14,6 +14,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.rewrites import (
     deduplicate_output_aliases,
+    expand_group_by_aliases,
     flag_comparisons_to_boolean,
     safe_division,
     unqualified_tables,
@@ -354,3 +355,35 @@ class TestDatabricksPrimaryKeyOnSpark(unittest.TestCase):
         spark = self.create("spark", uuid.uuid4().hex[:8])
         self.assertIn("NULLS LAST", spark)
         self.assertTrue(self.parse_error(spark))
+
+
+GROUP_BY_ALIAS_SQL = (
+    "SELECT CASE WHEN h < 12 THEN 'am' ELSE 'pm' END AS day_part, COUNT(*) AS n "
+    "FROM (SELECT 9 AS h UNION ALL SELECT 10 UNION ALL SELECT 15) AS t "
+    "GROUP BY day_part ORDER BY day_part"
+)
+
+
+class GroupByAliases:
+    engine = ""
+
+    def test_expanded_alias_groups_the_rows(self):
+        tree = expand_group_by_aliases(sqlglot.parse_one(GROUP_BY_ALIAS_SQL, read="duckdb"), ["h"])
+        rows = engines.execute(self.engine, tree.sql(engines.ENGINES[self.engine].dialect))
+        self.assertEqual([tuple(row) for row in rows], [("am", 2), ("pm", 1)])
+
+
+@requires_engine("duckdb")
+class TestGroupByAliasesOnDuckDB(GroupByAliases, unittest.TestCase):
+    engine = "duckdb"
+
+
+@requires_engine("trino")
+class TestGroupByAliasesOnTrino(GroupByAliases, unittest.TestCase):
+    engine = "trino"
+
+    def test_unexpanded_alias_is_rejected(self):
+        sql = sqlglot.transpile(GROUP_BY_ALIAS_SQL, read="duckdb", write="trino")[0]
+        with self.assertRaises(Exception) as raised:
+            engines.execute(self.engine, sql)
+        self.assertIn("day_part", str(raised.exception))
