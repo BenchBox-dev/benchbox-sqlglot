@@ -5,8 +5,11 @@ Identity gate for the fork's SQLite generator.
 unsupported messages it raised, for every statement of a differential corpus (the sqlglot
 identity and optimizer fixtures plus the SQL of the fork's SQLite tests) read as eight dialects,
 limited to the cases where the fork's output differs from upstream's own SQLite generator or warns.
-Cases whose result differs between the compiled and the pure-Python build before the change
-(inputs that make the generator raise) are left out, so the test holds in both. The first recording came from the generator as it was patched into upstream's `sqlite.py`, before
+Inputs that make upstream's own code raise a different exception class in the compiled build
+than in the pure-Python one (a None where a typed operand is expected) are left out, so the test
+holds in both builds; `tests/sqlite_differential_corpus.py` lists them. Inputs the fork's own code
+handled differently in the two builds are recorded, so each build must write the same result.
+The first recording came from the generator as it was patched into upstream's `sqlite.py`, before
 the logic moved into `sqlglot/generators/sqlite_benchbox.py`, so this test proves the move changed
 no output. It then keeps guarding the module: a refresh that changes what the fork writes fails
 here and the change is read, not absorbed.
@@ -66,6 +69,13 @@ class TestSQLiteIdentity(unittest.TestCase):
         self.assertEqual(
             differences[:5], [], f"{len(differences)} of the recorded cases changed their output"
         )
+
+    def test_operator_missing_an_operand_does_not_raise(self):
+        # Fragments such as a strftime format parse to a `%` or `//` with an operand missing. The
+        # pure-Python build wrote them; the compiled build used to raise TypeError.
+        for sql, read in [("%Y-%m-%d %H:00:00", None), ("SELECT 7 // NULLIF(0, 0)", "postgres")]:
+            with self.subTest(sql=sql, read=read):
+                self.assertFalse(generate(sql, read, 0)["sql"].startswith("EXC"))
 
 
 def record() -> None:
