@@ -310,12 +310,16 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   covers the rest.
 - `decorrelate_aggregate_scalar_subqueries(expression)` turns a correlated aggregate scalar subquery into a column
   of a `LEFT JOIN` of a grouped derived table. The subquery's value depends only on the outer columns it reads,
-  so it is computed once per distinct combination of them (taken unfiltered from the outer block's own sources,
-  a superset of those that occur): `SELECT DISTINCT <outer columns>` left-joined to the subquery's rows on its
+  so it is computed once per distinct combination of them (taken from the outer block's own sources restricted by
+  the joins and the subquery-free `WHERE` conjuncts the outer query applies, so a value that raises is not evaluated
+  for rows it filters out; a filter that cannot be applied, such as one on a later join or on a column of an
+  enclosing query, makes the rewrite decline when
+  the value holds a cast, division or function call): `SELECT DISTINCT <outer columns>` left-joined to the subquery's rows on its
   correlated predicates (any comparison, `OR` included) and grouped by that combination; the outer row joins it
   with `IS NOT DISTINCT FROM`. A combination with no matching row would reach the aggregate as one all-NULL row, so every
   aggregate argument is wrapped in `CASE WHEN marker IS NULL THEN NULL ELSE arg END` (`SUM`, `MAX`, `COUNT(1)`,
   `COUNT(DISTINCT x)`) and `COUNT(*)` counts the marker: NULL, or 0 for a count, as the original gives over no rows.
+  Aggregates that keep NULL inputs (`ARRAY_AGG`, `JSON_ARRAYAGG`) are not gated, so such a subquery is left alone.
   ClickHouse needs `join_use_nulls = 1` for that marker. Each outer row meets exactly one
   result row, so its row count is unchanged. It handles a subquery in a `JOIN ... ON` (joined before that join, over
   the sources before it), a subquery nested inside another correlated one (innermost first) and correlation through

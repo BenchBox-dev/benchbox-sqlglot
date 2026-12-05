@@ -341,7 +341,7 @@ class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
             ),
             "SELECT a.k FROM a LEFT JOIN (SELECT __k.k0, "
             "MAX(CASE WHEN __s.__m IS NULL THEN NULL ELSE __s.c1 END) AS v FROM "
-            "(SELECT DISTINCT a.k AS k0 FROM a) AS __k LEFT JOIN "
+            "(SELECT DISTINCT a.k AS k0 FROM a JOIN c ON c.k = a.k) AS __k LEFT JOIN "
             "(SELECT TRUE AS __m, x.k AS c0, x.d AS c1 FROM x) AS __s ON __s.c0 = __k.k0 "
             "GROUP BY __k.k0) AS __d0 ON (a.k IS NOT DISTINCT FROM __d0.k0) "
             "JOIN c ON c.k = a.k AND c.d <= __d0.v",
