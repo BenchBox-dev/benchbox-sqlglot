@@ -1001,17 +1001,18 @@
         "tests.test_benchbox_date_literals",
         "tests.test_unpadded_date_literals_engines"
       ],
-      "reason": "DateLiteralPadding, a generator base that writes a string literal cast to DATE or TIMESTAMP, or compared with, IN-listed against or BETWEEN-bounded by a known DATE, in zero-padded YYYY-MM-DD form for the targets that read only padded text. dsqgen writes [YEAR]-[MONTH]-01 (1999-5-01), which QuestDB reads as NULL (TPC-DS Q16, Q94 and Q95 filtered on NULL bounds). The QuestDB generator and, for TIMESTAMP casts only, the DataFusion generator (a CAST of an unpadded string to TIMESTAMP is an error there) use it; both are original files, so no carried patch is needed. With CAST_TEMPORAL_LITERALS it instead casts such a literal, beside a known DATE or TIMESTAMP, to that type in canonical form; the Presto generator (carried patch presto-temporal-literal-casts) turns that on. unpadded_date_literals_engines executes the same literals on every engine in CI and prints the value each engine returns."
+      "reason": "DateLiteralPadding, a generator base that writes a string literal cast to DATE or TIMESTAMP, or compared with, IN-listed against or BETWEEN-bounded by a known DATE, in zero-padded YYYY-MM-DD form for the targets that read only padded text. dsqgen writes [YEAR]-[MONTH]-01 (1999-5-01), which QuestDB reads as NULL (TPC-DS Q16, Q94 and Q95 filtered on NULL bounds). The QuestDB generator and, for TIMESTAMP casts only, the DataFusion generator (a CAST of an unpadded string to TIMESTAMP is an error there) use it; both are original files, so no carried patch is needed. With CAST_TEMPORAL_LITERALS it instead casts such a literal, beside a known DATE or TIMESTAMP, to that type in canonical form; the Presto generator (carried patch presto-generator-semantics) turns that on. unpadded_date_literals_engines executes the same literals on every engine in CI and prints the value each engine returns."
     },
     {
-      "id": "presto-temporal-literal-casts",
-      "source": "556593f87042ff7576ac4b8313cc224759a6b0b8",
+      "id": "presto-generator-semantics",
+      "source": "39b8e204347929d0afb526237d70afeb7a6bc11f",
       "status": "carried",
       "upstream_state": "declined",
       "upstream": [],
-      "upstream_reason": "The fork keeps this by design and does not offer it: upstream types operands through qualify and annotate_types with a schema, and on that path the comparison already has types. BenchBox translates without annotating types and supplies the DATE and TIMESTAMP columns itself through mark_date_columns, so only the fork needs the generator to act on those marks.",
+      "upstream_reason": "The fork keeps this by design and does not offer it: upstream types operands through qualify and annotate_types with a schema, and on that path comparisons and differences already have types. BenchBox translates without annotating types and supplies DATE and TIMESTAMP columns itself through mark_date_columns, so only the fork needs the generator to act on those marks; pivot lowering wires in the fork's sqlglot.benchbox.pivot module, which upstream does not have.",
       "depends": [
-        "date-literal-padding"
+        "date-literal-padding",
+        "pivot-lowering"
       ],
       "paths": [
         "sqlglot/generators/presto.py"
@@ -1019,11 +1020,13 @@
       "tests": [
         "tests.test_benchbox_date_literals",
         "tests.test_unpadded_date_literals_engines",
+        "tests.test_benchbox_pivot",
+        "tests.test_benchbox_adapter_rewrites_engines",
         "tests.dialects.test_presto",
         "tests.dialects.test_trino"
       ],
-      "reason": "Presto and Trino do not convert a string literal compared with, IN-listed against or BETWEEN-bounded by a DATE or TIMESTAMP (Trino 484: 'Cannot check if date is BETWEEN varchar(9) and date'; 'Cannot apply operator: timestamp(3) <= varchar(19)'). The Presto generator, which Trino and Athena inherit, mixes in DateLiteralPadding with CAST_TEMPORAL_LITERALS on and padding off, so such a literal beside an operand known to be a DATE or TIMESTAMP becomes CAST('<canonical>' AS DATE|TIMESTAMP); literals beside untyped operands and text that is not a date or timestamp are unchanged.",
-      "patch": "downstream/patches/presto-temporal-literal-casts.patch"
+      "reason": "Three Presto generator changes that Trino and Athena inherit. (1) Presto and Trino do not convert a string literal compared with, IN-listed against or BETWEEN-bounded by a DATE or TIMESTAMP (Trino 484: 'Cannot check if date is BETWEEN varchar(9) and date'; 'Cannot apply operator: timestamp(3) <= varchar(19)'). The generator mixes in DateLiteralPadding with CAST_TEMPORAL_LITERALS on and padding off, so such a literal beside an operand known to be a DATE or TIMESTAMP becomes CAST('<canonical>' AS DATE|TIMESTAMP); literals beside untyped operands and text that is not a date or timestamp are unchanged. (2) EXTRACT(EPOCH FROM a - b) of two known TIMESTAMP operands is written CAST(TO_MILLISECONDS(a - b) AS DOUBLE) / 1000; upstream casts the interval to TIMESTAMP, which both engines reject. (3) PIVOT and UNPIVOT are lowered through lower_pivots, and a pivot that cannot be lowered raises UnsupportedError; upstream warned and wrote the query without its pivot, so Read Primitives pivot_basic returned the unpivoted rows.",
+      "patch": "downstream/patches/presto-generator-semantics.patch"
     },
     {
       "id": "benchbox-native-dialects",
