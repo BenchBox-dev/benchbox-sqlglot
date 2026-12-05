@@ -472,6 +472,71 @@ def _gate_aggregate(aggregate: exp.AggFunc, marker: exp.Expr) -> bool:
     return True
 
 
+def _semijoin_on_enclosing_rows(
+    block: exp.Select, conjunct: exp.Expr, reachable: set[str], single_source: bool
+) -> exp.Expr | None:
+    """``own = enclosing.col`` as ``own IN (SELECT DISTINCT enclosing.col FROM enclosing WHERE ...)``.
+
+    A conjunct of ``block`` that compares its own columns with a column of the query enclosing it
+    keeps exactly the rows with a matching enclosing row, so the key query can apply it as a semi-join
+    on those rows when the enclosing source is a plain table whose filters are subquery-free (or only
+    compare correlated scalar values, a superset). ``None`` when the conjunct has another shape.
+    """
+    if not isinstance(conjunct, exp.EQ):
+        return None
+    for own_side, outer_side in (
+        (conjunct.this, conjunct.expression),
+        (conjunct.expression, conjunct.this),
+    ):
+        if not isinstance(outer_side, exp.Column) or not outer_side.table:
+            continue
+        alias = outer_side.table.lower()
+        columns = list(own_side.find_all(exp.Column))
+        if alias in _select_sources(block) or not columns:
+            continue
+        if not all(
+            (column.table.lower() in reachable) if column.table else single_source
+            for column in columns
+        ):
+            continue
+        enclosing: exp.Expr = block
+        while enclosing.parent is not None:
+            enclosing = enclosing.parent
+            if isinstance(enclosing, exp.Select) and alias in _select_sources(enclosing):
+                break
+        else:
+            return None
+        source = enclosing.args["from_"].this
+        if not isinstance(source, exp.Table) or source.alias_or_name.lower() != alias:
+            return None
+        if any(
+            not (
+                join.this.alias_or_name.lower().startswith("__d")
+                and join.this.alias_or_name[3:].isdigit()
+            )
+            for join in enclosing.args.get("joins") or []
+        ):
+            return None
+        filters = []
+        where = enclosing.args.get("where")
+        for part in _split_and(where.this) if where is not None else []:
+            if part.find(exp.Query):
+                if not _filters_on_correlated_values(part):
+                    return None
+            elif all(
+                column.table.lower() == alias if column.table else True
+                for column in part.find_all(exp.Column)
+            ):
+                filters.append(part.copy())
+            else:
+                return None
+        rows = exp.select(outer_side.copy()).distinct().from_(source.copy())
+        if filters:
+            rows = rows.where(exp.and_(*filters, copy=False), copy=False)
+        return exp.In(this=own_side.copy(), query=exp.Subquery(this=rows))
+    return None
+
+
 def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
     if not _candidate_shape(subquery):
         return False
@@ -571,8 +636,12 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
             for column in conjunct.find_all(exp.Column)
         ):
             key_filters.append(conjunct.copy())
-        else:
+            continue
+        semijoin = _semijoin_on_enclosing_rows(block, conjunct, reachable, single_source)
+        if semijoin is None:
             unapplied = True
+        else:
+            key_filters.append(semijoin)
     if unapplied and value.find(exp.Cast, exp.Div, exp.IntDiv, exp.Mod, exp.Anonymous):
         return False
     on_conjuncts: list[exp.Expr] = []
@@ -766,9 +835,10 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     The result equals the original. A scalar subquery is a function of the values of the outer
     columns it reads, so it is computed once for every distinct combination of them (taken from the
     outer block's own sources restricted by the joins and the subquery-free ``WHERE`` conjuncts the
-    outer query applies, so a value that raises is not evaluated for rows it filters out; a filter
-    the key query cannot apply, such as one on a later join or on a column of an enclosing query, makes
-    the rewrite decline when the value
+    outer query applies, and an equality with a column of the enclosing query as a semi-join on that
+    query's rows, so a value that raises is not evaluated for rows it filters out; a filter the key
+    query cannot apply, such as one on a later join or another comparison with an enclosing column,
+    makes the rewrite decline when the value
     holds a cast, division or function call) by joining the
     subquery's rows on its correlated predicates and aggregating per combination. A combination
     with no matching row would reach the aggregate as one all-NULL row, so every aggregate argument is
