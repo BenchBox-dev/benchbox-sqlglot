@@ -16,15 +16,10 @@
       "title": "Carried patches are first tested against upstream only when a release is tagged"
     },
     "compiled-vs-python-exception-divergence-20261203": {
-      "claim": {
-        "expires_at": "2026-12-06T17:42:29Z",
-        "generation": "a5777bbd6df44643b15e1a406325a343",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637"
-      },
+      "claim": null,
       "needs": [],
       "priority": "low",
-      "status": "active",
+      "status": "done",
       "title": "129 corpus inputs raise different exception types in the compiled and pure-Python builds"
     },
     "controller-conflict-outcome-reports-success-20261112": {
