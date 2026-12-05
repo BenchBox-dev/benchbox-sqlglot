@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from sqlglot import exp, parse_one
 from sqlglot.benchbox.rewrites import (
+    backslash_group_references_to_dollar,
     date_integer_arithmetic_to_interval,
     deduplicate_output_aliases,
     expand_group_by_aliases,
@@ -725,3 +726,35 @@ class TestExpandGroupByAliases(unittest.TestCase):
         self.assertEqual(tree.sql(), "SELECT a + 1 AS k FROM t GROUP BY k")
         expand_group_by_aliases(tree, ["a"], copy=False)
         self.assertEqual(tree.sql(), "SELECT a + 1 AS k FROM t GROUP BY a + 1")
+
+
+class TestBackslashGroupReferencesToDollar(unittest.TestCase):
+    def rewrite(self, sql, read="duckdb"):
+        return backslash_group_references_to_dollar(parse_one(sql, read=read)).sql("trino")
+
+    def test_group_references_become_dollar_references(self):
+        self.assertEqual(
+            self.rewrite(
+                r"SELECT REGEXP_REPLACE(r, '^https?://([^/]+)/.*$', '\\1') FROM t",
+                read="clickhouse",
+            ),
+            "SELECT REGEXP_REPLACE(r, '^https?://([^/]+)/.*$', '$1') FROM t",
+        )
+        self.assertEqual(
+            self.rewrite(r"SELECT regexp_replace(a, '(x)(y)', '\2-\1') FROM t"),
+            "SELECT REGEXP_REPLACE(a, '(x)(y)', '$2-$1') FROM t",
+        )
+
+    def test_literal_dollars_are_escaped_and_escaped_backslashes_kept(self):
+        self.assertEqual(
+            self.rewrite(r"SELECT regexp_replace(a, 'x', 'cost $ \\x') FROM t"),
+            r"SELECT REGEXP_REPLACE(a, 'x', 'cost \$ \\x') FROM t",
+        )
+
+    def test_non_literal_replacements_and_other_functions_are_unchanged(self):
+        for sql in (
+            "SELECT REGEXP_REPLACE(a, 'x', b) FROM t",
+            r"SELECT REGEXP_EXTRACT(a, '(x)', 1) FROM t",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.rewrite(sql), sql)

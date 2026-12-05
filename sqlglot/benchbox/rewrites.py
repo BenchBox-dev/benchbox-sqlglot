@@ -549,6 +549,49 @@ def expand_group_by_aliases(expression: E, input_columns: t.Iterable[str], copy:
     return expression
 
 
+def backslash_group_references_to_dollar(expression: E, copy: bool = True) -> E:
+    """Rewrite ``\\N`` group references in ``REGEXP_REPLACE`` replacements as ``$N``.
+
+    ClickHouse, DuckDB and PostgreSQL write a group reference in the replacement as
+    ``\\1``; Presto and Trino (Java regular expressions) write ``$1`` and read ``\\1`` as
+    a literal ``1``, so the translated query returns different strings without an error.
+    In each string-literal replacement, ``\\N`` becomes ``$N``, an escaped backslash stays
+    escaped and a literal ``$`` is escaped as ``\\$``. Other replacements are unchanged, so
+    the caller applies this only when the source dialect uses backslash references.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for node in expression.find_all(exp.RegexpReplace):
+        replacement = node.args.get("replacement")
+        if not (isinstance(replacement, exp.Literal) and replacement.is_string):
+            continue
+        text, out, index = replacement.this, [], 0
+        while index < len(text):
+            char = text[index]
+            following = text[index + 1] if index + 1 < len(text) else ""
+            if char == "\\" and following.isdigit():
+                out.append(f"${following}")
+                index += 2
+            elif char == "\\" and following:
+                out.append(char + following)
+                index += 2
+            elif char == "$":
+                out.append("\\$")
+                index += 1
+            else:
+                out.append(char)
+                index += 1
+        node.set("replacement", exp.Literal.string("".join(out)))
+    return expression
+
+
 def round_inputs_to_decimal(expression: E, copy: bool = True) -> E:
     """Cast the input of every ``ROUND`` to an unconstrained ``DECIMAL``.
 

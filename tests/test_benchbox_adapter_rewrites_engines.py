@@ -13,6 +13,7 @@ from decimal import Decimal
 import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.rewrites import (
+    backslash_group_references_to_dollar,
     deduplicate_output_aliases,
     expand_group_by_aliases,
     flag_comparisons_to_boolean,
@@ -387,3 +388,22 @@ class TestGroupByAliasesOnTrino(GroupByAliases, unittest.TestCase):
         with self.assertRaises(Exception) as raised:
             engines.execute(self.engine, sql)
         self.assertIn("day_part", str(raised.exception))
+
+
+GROUP_REFERENCE_SQL = r"SELECT REGEXP_REPLACE('abc-123', '([a-z]+)-([0-9]+)', '\2:\1') AS r"
+
+
+@requires_engine("duckdb")
+class TestGroupReferencesOnDuckDB(unittest.TestCase):
+    def test_source_form_swaps_the_groups(self):
+        self.assertEqual(engines.execute("duckdb", GROUP_REFERENCE_SQL), [("123:abc",)])
+
+
+@requires_engine("trino")
+class TestGroupReferencesOnTrino(unittest.TestCase):
+    def test_dollar_references_match_the_source_result(self):
+        tree = backslash_group_references_to_dollar(
+            sqlglot.parse_one(GROUP_REFERENCE_SQL, read="duckdb")
+        )
+        rows = engines.execute("trino", tree.sql("trino"))
+        self.assertEqual([tuple(row) for row in rows], [("123:abc",)])
