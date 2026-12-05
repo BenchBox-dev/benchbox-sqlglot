@@ -734,9 +734,31 @@ class TestDecorrelationOnThreeEngines(unittest.TestCase):
         tree = sqlglot.parse_one(query, read="postgres")
         self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
 
-    def test_a_filter_on_an_enclosing_querys_column_is_declined_when_the_value_can_raise(self):
+    def test_a_filter_on_an_enclosing_querys_column_restricts_the_keys(self):
+        def chain(tree):
+            return decorrelate_aggregate_scalar_subqueries(
+                aggregate_correlated_scalar_subqueries(tree)
+            )
+
         query = (
-            "SELECT (SELECT COUNT(*) FROM p WHERE p.b = a.b AND "
+            "SELECT a.b, (SELECT COUNT(*) FROM p WHERE p.b = a.b AND "
+            "(SELECT v FROM d WHERE d.k = p.k) > 1) FROM a WHERE a.b = 1"
+        )
+        data = {
+            "a": ("b", "(1), (2)"),
+            "p": ("b, k", "(1, 1), (2, 2)"),
+            "d": ("k, v", "(1, 5), (2, 6), (2, 7)"),
+        }
+        results, rewritten = self.run_all(data, query, chain)
+        self.assertIn("__d", rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+
+    def test_an_enclosing_filter_that_is_not_an_equality_is_declined_when_the_value_can_raise(self):
+        query = (
+            "SELECT (SELECT COUNT(*) FROM p WHERE p.b <= a.b AND "
             "(SELECT v FROM d WHERE d.k = p.k) > 1) FROM a"
         )
         tree = aggregate_correlated_scalar_subqueries(sqlglot.parse_one(query, read="postgres"))
