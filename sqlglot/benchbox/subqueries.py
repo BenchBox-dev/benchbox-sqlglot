@@ -359,6 +359,23 @@ def _select_sources(select: exp.Select) -> dict[str, exp.Expr]:
     return sources
 
 
+def _filters_on_correlated_values(conjunct: exp.Expr) -> bool:
+    """Whether every outermost subquery in ``conjunct`` is a correlated scalar subquery, so it only compares values."""
+    stack = [conjunct]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, exp.Query):
+            if (
+                not isinstance(node, exp.Subquery)
+                or isinstance(node.parent, (exp.In, exp.Exists, exp.Any, exp.All))
+                or not _external_columns(node)
+            ):
+                return False
+            continue
+        stack.extend(node.iter_expressions())
+    return True
+
+
 def _external_columns(query: exp.Expr) -> list[exp.Column]:
     """Qualified columns of ``query`` that no ``SELECT`` between the column and ``query`` defines."""
     external = []
@@ -401,14 +418,36 @@ def _candidate_shape(subquery: exp.Subquery) -> bool:
     )
 
 
+_NULL_SKIPPING_AGGREGATES = (
+    exp.Max,
+    exp.Min,
+    exp.Sum,
+    exp.Avg,
+    exp.Count,
+    exp.Stddev,
+    exp.StddevPop,
+    exp.StddevSamp,
+    exp.Variance,
+    exp.VariancePop,
+    exp.ArgMax,
+    exp.ArgMin,
+    exp.ApproxDistinct,
+)
+
+
 def _gate_aggregate(aggregate: exp.AggFunc, marker: exp.Expr) -> bool:
     """Make an aggregate ignore the single all-NULL row a key without matching rows is joined to.
 
     Every argument becomes ``CASE WHEN marker IS NULL THEN NULL ELSE arg END``, so ``SUM``, ``MAX``,
     ``COUNT(1)`` and the like see no row for such a key (NULL, or 0 for ``COUNT``) as they do over no
-    rows. ``FILTER`` is not used because not every engine accepts it. Returns ``False`` for an aggregate
-    whose arguments cannot be wrapped (``ORDER BY`` or ``IGNORE NULLS`` inside, extra non-literal arguments).
+    rows. That holds only for aggregates that skip NULL inputs; one that keeps them (``ARRAY_AGG``,
+    ``JSON_ARRAYAGG``) would return ``[NULL]`` instead of NULL, so only the aggregates of
+    ``_NULL_SKIPPING_AGGREGATES`` are gated and any other makes this return ``False``. ``FILTER`` is
+    not used because not every engine accepts it. Also ``False`` for an aggregate whose arguments
+    cannot be wrapped (``ORDER BY`` or ``IGNORE NULLS`` inside, extra non-literal arguments).
     """
+    if not isinstance(aggregate, _NULL_SKIPPING_AGGREGATES):
+        return False
 
     def gated(argument: exp.Expr) -> exp.Expr:
         return exp.Case(
@@ -496,14 +535,72 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         *[exp.alias_(exp.column(name, table=table), key) for (table, name), key in keys.items()]
     ).distinct()
     key_select = key_select.from_(key_source)
+    # Only keys the outer query can reach are computed, so a value that raises (the single-row check, a
+    # cast) is not evaluated for rows the outer query filters out. Joins that filter rows stay in the key
+    # query, the join the subquery sits in joins it with the conjuncts that hold no subquery, and the
+    # block's WHERE is applied where its columns are available.
+    reachable = {block.args["from_"].this.alias_or_name.lower()} | {
+        join.this.alias_or_name.lower() for join in earlier
+    }
+    if isinstance(child, exp.Join) and not child.args.get("side"):
+        reachable.add(child.this.alias_or_name.lower())
+    unapplied = isinstance(child, exp.Join) and (
+        bool(child.args.get("side"))
+        or any(not join.args.get("side") for join in joins[position + 1 :])
+    )
+    if isinstance(child, exp.Join) and child.args.get("on") is not None:
+        for conjunct in _split_and(child.args["on"]):
+            if conjunct.find(exp.Query) and not _filters_on_correlated_values(conjunct):
+                unapplied = True
+    # An unqualified column belongs to the FROM source when it is the only one (the derived tables this
+    # rewrite added for earlier subqueries have their own names and do not count).
+    single_source = all(
+        join.this.alias_or_name.lower().startswith("__d") and join.this.alias_or_name[3:].isdigit()
+        for join in joins
+    )
+    where = block.args.get("where")
+    key_filters = []
+    for conjunct in _split_and(where.this) if where is not None else []:
+        if conjunct.find(exp.Query):
+            # A conjunct comparing correlated scalar subquery values (this very subquery included) is
+            # not a row filter the key query could apply; any other subquery conjunct is a filter lost.
+            unapplied = unapplied or not _filters_on_correlated_values(conjunct)
+            continue
+        if all(
+            (column.table.lower() in reachable) if column.table else single_source
+            for column in conjunct.find_all(exp.Column)
+        ):
+            key_filters.append(conjunct.copy())
+        else:
+            unapplied = True
+    if unapplied and value.find(exp.Cast, exp.Div, exp.IntDiv, exp.Mod, exp.Anonymous):
+        return False
+    on_conjuncts: list[exp.Expr] = []
+    if isinstance(child, exp.Join) and not child.args.get("side") and child.args.get("on"):
+        on_conjuncts = [c for c in _split_and(child.args["on"]) if not c.find(exp.Query)]
     needed = set(outer_aliases)
+    for conjunct in [*key_filters, *on_conjuncts]:
+        needed |= {c.table.lower() for c in conjunct.find_all(exp.Column) if c.table}
     kept = []
     for join in reversed(earlier):
-        if join.this.alias_or_name.lower() in needed:
+        if join.this.alias_or_name.lower() in needed or not join.args.get("side"):
             kept.append(join)
             needed |= {c.table.lower() for c in join.find_all(exp.Column) if c.table}
-    if kept:
-        key_select.set("joins", [join.copy() for join in reversed(kept)])
+    chain = [join.copy() for join in reversed(kept)]
+    if isinstance(child, exp.Join) and not child.args.get("side"):
+        chain.append(
+            exp.Join(
+                this=child.this.copy(),
+                on=exp.and_(*[c.copy() for c in on_conjuncts], copy=False)
+                if on_conjuncts
+                else None,
+                kind=None if on_conjuncts else "CROSS",
+            )
+        )
+    if chain:
+        key_select.set("joins", chain)
+    if key_filters:
+        key_select = key_select.where(exp.and_(*key_filters, copy=False), copy=False)
     if _external_columns(key_select):
         return False
 
@@ -668,12 +765,18 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
 
     The result equals the original. A scalar subquery is a function of the values of the outer
     columns it reads, so it is computed once for every distinct combination of them (taken from the
-    outer block's own sources, unfiltered, a superset of the combinations that occur) by joining the
+    outer block's own sources restricted by the joins and the subquery-free ``WHERE`` conjuncts the
+    outer query applies, so a value that raises is not evaluated for rows it filters out; a filter
+    the key query cannot apply, such as one on a later join or on a column of an enclosing query, makes
+    the rewrite decline when the value
+    holds a cast, division or function call) by joining the
     subquery's rows on its correlated predicates and aggregating per combination. A combination
     with no matching row would reach the aggregate as one all-NULL row, so every aggregate argument is
     wrapped in ``CASE WHEN marker IS NULL THEN NULL ELSE arg END`` (``SUM``, ``MAX``, ``COUNT(1)`` and
     ``COUNT(DISTINCT x)`` then see no row) and ``COUNT(*)`` counts the marker; the combination
-    aggregates to NULL, or 0 for a count, as the original does over no rows. ClickHouse needs
+    aggregates to NULL, or 0 for a count, as the original does over no rows. Aggregates that keep NULL
+    inputs (``ARRAY_AGG``, ``JSON_ARRAYAGG``) are not gated, so a subquery using one is left alone.
+    ClickHouse needs
     ``join_use_nulls = 1`` for the unmatched marker to be NULL. Outer rows join to their combination
     with ``IS NOT DISTINCT FROM``, so a NULL outer value reaches the (empty) NULL combination, and
     each outer row meets exactly one result row, so the outer row count is unchanged. Subqueries it

@@ -864,6 +864,59 @@ class TestDecorrelationOnThreeEngines(unittest.TestCase):
                 self.assertIsInstance(results[name], Exception)
                 self.assertIn("scalar subquery returned 2 rows", str(results[name]))
 
+    def test_keys_the_outer_query_filters_out_are_not_evaluated(self):
+        def chain(tree):
+            return decorrelate_aggregate_scalar_subqueries(
+                aggregate_correlated_scalar_subqueries(tree)
+            )
+
+        data = {
+            "o": ("k, f", "(1, 1), (2, 1), (3, 0)"),
+            "p": ("k, f", "(1, 1), (2, 0), (3, 1)"),
+            "dup": ("k, v", "(1, 10), (2, 20), (2, 21), (3, 30), (3, 31)"),
+        }
+        queries = {
+            "where": "SELECT o.k, (SELECT v FROM dup WHERE dup.k = o.k) FROM o WHERE o.k = 1",
+            "join where": (
+                "SELECT o.k, (SELECT v FROM dup WHERE dup.k = o.k) FROM o JOIN p ON p.k = o.k "
+                "WHERE p.f = 1 AND o.k < 2"
+            ),
+            "join on": (
+                "SELECT o.k FROM o JOIN p ON p.k = o.k AND p.f = 1 AND o.k = 1 "
+                "AND p.k = (SELECT v - 9 FROM dup WHERE dup.k = o.k)"
+            ),
+        }
+        for case, query in queries.items():
+            results, rewritten = self.run_all(data, query, chain)
+            self.assertIn("__d0", rewritten.sql("postgres"), case)
+            self.assertNotIsInstance(results["original"], Exception, case)
+            for name in ("duckdb", "datafusion", "chdb"):
+                with self.subTest(engine=name, case=case):
+                    self.assertEqual(results[name], results["original"])
+
+    def test_a_filter_the_key_query_cannot_apply_is_declined_when_the_value_can_raise(self):
+        query = (
+            "SELECT o.k FROM o JOIN p ON p.k = (SELECT CAST(MAX(t.v) AS INT) FROM t WHERE t.k = o.k) "
+            "JOIN q ON q.k = o.k WHERE q.f = 1"
+        )
+        tree = sqlglot.parse_one(query, read="postgres")
+        self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+    def test_a_filter_on_an_enclosing_querys_column_is_declined_when_the_value_can_raise(self):
+        query = (
+            "SELECT (SELECT COUNT(*) FROM p WHERE p.b = a.b AND "
+            "(SELECT v FROM d WHERE d.k = p.k) > 1) FROM a"
+        )
+        tree = aggregate_correlated_scalar_subqueries(sqlglot.parse_one(query, read="postgres"))
+        self.assertNotIn("__d", decorrelate_aggregate_scalar_subqueries(tree).sql())
+
+    def test_aggregates_that_keep_nulls_are_left_alone(self):
+        for value in ("ARRAY_AGG(t.v)", "JSON_ARRAYAGG(t.v)"):
+            tree = sqlglot.parse_one(
+                f"SELECT (SELECT {value} FROM t WHERE t.k <= o.k) FROM o", read="postgres"
+            )
+            self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
     def test_a_subquery_the_decorrelation_leaves_alone_keeps_its_uncorrelated_subqueries(self):
         for tail in ("GROUP BY t.k", "LIMIT 1"):
             query = (
