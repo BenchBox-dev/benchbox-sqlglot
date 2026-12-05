@@ -52,9 +52,9 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
   - Have the owner comment `/review` on the pull request.
   - Push a commit to the pull request branch, which reviews the new head.
 
-  Scheduled sweeps run only a few times a day, because GitHub starts scheduled
-  runs late (see the **Timing** paragraph under "Upstream refresh"), so do not
-  wait for one.
+  `review-verdict.yml` schedules a sweep every hour (cron `23 * * * *`), but
+  GitHub starts scheduled runs late and skips many of them: from 2026-12-03 to
+  2026-12-05 only a few ran each day. Do not wait for one; use a way above.
 - Conflict-free refresh pull requests with an empty drift report, opened by the controller App
   (`benchbox-sqlglot-upstream`) are not reviewed: the `review-gate` ruleset's
   only bypass actor is that App (integration 5650791), and the callers skip its pull requests. A hand refresh is
