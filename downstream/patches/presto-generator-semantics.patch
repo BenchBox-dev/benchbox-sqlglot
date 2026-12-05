@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/presto.py b/sqlglot/generators/presto.py
-index 8da9bba95..691e4678c 100644
+index 8da9bba95..73e150d37 100644
 --- a/sqlglot/generators/presto.py
 +++ b/sqlglot/generators/presto.py
 @@ -3,6 +3,8 @@ from __future__ import annotations
@@ -40,12 +40,50 @@ index 8da9bba95..691e4678c 100644
          exp.Quantile: _quantile_sql,
          exp.RegexpExtract: regexp_extract_sql,
          exp.RegexpExtractAll: regexp_extract_sql,
-@@ -514,6 +518,17 @@ class PrestoGenerator(generator.Generator):
+@@ -438,7 +442,6 @@ class PrestoGenerator(generator.Generator):
+         exp.UnixToTimeStr: lambda self, e: f"CAST(FROM_UNIXTIME({self.sql(e, 'this')}) AS VARCHAR)",
+         exp.VariancePop: rename_func("VAR_POP"),
+         exp.With: transforms.preprocess([transforms.add_recursive_cte_column_names]),
+-        exp.WithinGroup: transforms.preprocess([transforms.remove_within_group_for_percentiles]),
+         # Note: Presto's TRUNCATE always returns DOUBLE, even with decimals=0, whereas
+         # most dialects return INT (SQLite also returns REAL, see sqlite.py). This creates
+         # a bidirectional transpilation gap: Presto→Other may change float division to int
+@@ -514,6 +517,47 @@ class PrestoGenerator(generator.Generator):
          "with",
      }
  
 +    def preprocess(self, expression: exp.Expr) -> exp.Expr:
 +        return super().preprocess(lower_pivots(expression, copy=False))
++
++    def withingroup_sql(self, expression: exp.WithinGroup) -> str:
++        percentile = expression.this
++        ordered = expression.find(exp.Ordered)
++        if (
++            not isinstance(percentile, exp.PERCENTILES)
++            or not isinstance(expression.expression, exp.Order)
++            or ordered is None
++        ):
++            return super().withingroup_sql(expression)
++        if ordered.args.get("desc"):
++            self.unsupported(
++                "An exact percentile over a descending order is written as APPROX_PERCENTILE"
++            )
++            return self.sql(transforms.remove_within_group_for_percentiles(expression.copy()))
++
++        values = self.sql(ordered, "this")
++        fraction = self.sql(percentile, "this")
++        size = "CARDINALITY(ordered_values)"
++        if isinstance(percentile, exp.PercentileDisc):
++            value = f"ordered_values[CAST(GREATEST(CEIL({fraction} * {size}), 1) AS BIGINT)]"
++        else:
++            position = f"(1 + {fraction} * ({size} - 1))"
++            low = f"ordered_values[CAST(FLOOR({position}) AS BIGINT)]"
++            high = f"ordered_values[CAST(CEIL({position}) AS BIGINT)]"
++            value = f"{low} + ({position} - FLOOR({position})) * ({high} - {low})"
++        return (
++            f"REDUCE(ARRAY[ARRAY_SORT(FILTER(ARRAY_AGG(CAST({values} AS DOUBLE)), v -> NOT v IS NULL))], "
++            f"CAST(NULL AS DOUBLE), (s, ordered_values) -> IF({size} = 0, NULL, {value}), s -> s)"
++        )
 +
 +    def euclideandistance_sql(self, expression: exp.EuclideanDistance) -> str:
 +        left = self.sql(expression, "this")
@@ -58,7 +96,7 @@ index 8da9bba95..691e4678c 100644
      def datatype_sql(self, expression: exp.DataType) -> str:
          if not self.SUPPORTS_TEMPORAL_PRECISION and expression.this in exp.DataType.TEMPORAL_TYPES:
              if expression.expressions and expression.expressions[0].name != "3":
-@@ -547,6 +562,19 @@ class PrestoGenerator(generator.Generator):
+@@ -547,6 +591,19 @@ class PrestoGenerator(generator.Generator):
              scale = None
  
          value = expression.expression
@@ -92,3 +130,19 @@ index 163d0c6a1..86d75acf7 100644
      def unnest_sql(self, expression: exp.Unnest) -> str:
          if query := transforms.unnest_with_offset(
              expression, input_columns=("_value", "_ordinality")
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 158b6cd4b..93c8f1e19 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -1198,9 +1198,9 @@ FROM json_data, field_ids""",
+             write={
+                 "databricks": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
+                 "postgres": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)",
+-                "presto": "SELECT APPROX_PERCENTILE(amount, 0.5)",
++                "presto": "SELECT REDUCE(ARRAY[ARRAY_SORT(FILTER(ARRAY_AGG(CAST(amount AS DOUBLE)), v -> NOT v IS NULL))], CAST(NULL AS DOUBLE), (s, ordered_values) -> IF(CARDINALITY(ordered_values) = 0, NULL, ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] + ((1 + 0.5 * (CARDINALITY(ordered_values) - 1)) - FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1)))) * (ordered_values[CAST(CEIL((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] - ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)])), s -> s)",
+                 "spark": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
+-                "trino": "SELECT APPROX_PERCENTILE(amount, 0.5)",
++                "trino": "SELECT REDUCE(ARRAY[ARRAY_SORT(FILTER(ARRAY_AGG(CAST(amount AS DOUBLE)), v -> NOT v IS NULL))], CAST(NULL AS DOUBLE), (s, ordered_values) -> IF(CARDINALITY(ordered_values) = 0, NULL, ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] + ((1 + 0.5 * (CARDINALITY(ordered_values) - 1)) - FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1)))) * (ordered_values[CAST(CEIL((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] - ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)])), s -> s)",
+             },
+         )
+         self.validate_all(
