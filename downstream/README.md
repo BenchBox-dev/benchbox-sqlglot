@@ -194,7 +194,8 @@ takes an expression and options (every name or number it matches is an argument)
   session time zone: set `session_timezone` to a fixed zone.
 - `cast_compared_columns(expression, columns)` casts a named text column (`messageData`) that a comparison reads against a number
   (a literal, a numeric `CAST`, `SUM`, `COUNT`, `AVG`, arithmetic, also as a scalar subquery's value) to the type given. DuckDB
-  compares `VARCHAR = BIGINT` by casting the text; ClickHouse has no common type for `String` and `Int64`.
+  compares `VARCHAR = BIGINT` by casting the text; ClickHouse has no common type for `String` and `Int64`. Under `MIN`/`MAX` the
+  aggregate is cast (`CAST(MAX(col) AS BIGINT)`), as DuckDB takes the text's maximum first (`'9'` > `'10'`).
 - `range_windows_to_self_join(expression)` rewrites a `SELECT` over one table or CTE whose window functions (`AVG`, `COUNT`, `MAX`,
   `MIN`, `SUM`, `ARG_MAX`, `ARG_MIN`) share one `PARTITION BY ... ORDER BY key RANGE BETWEEN <offset> PRECEDING AND CURRENT ROW`
   frame as a self-join with `GROUP BY` over a `ROW_NUMBER()` id. ClickHouse accepts only constant numeric offsets, and the TPC-DI
@@ -208,8 +209,10 @@ takes an expression and options (every name or number it matches is an argument)
   `columns` maps a table to its columns in order (like `update_to_rebuild`), and a `WITH` entry or derived table is read from its
   own select list. `REPLACE`/`RENAME`, an unknown source or an excluded name that is no column raise `ValueError`.
 - `try_cast_to_input_check(expression)` writes `TRY_CAST(x AS T)` for PostgreSQL 16 and later as
-  `CASE WHEN pg_input_is_valid(CAST(x AS TEXT), 'T') THEN CAST(x AS T) END`; exact for a text `x`, not for a number cast to another
-  numeric type.
+  `CASE WHEN pg_input_is_valid(CAST(x AS TEXT), 'T') THEN CAST(x AS T) END`, for casts from text (a number cast to another
+  numeric type is rejected where the cast would round). "Valid" is PostgreSQL's input syntax, not DuckDB's: `'1e3'` and `'12.5'`
+  are NULL for `BIGINT` (DuckDB: 1000 and 13) and `'20200131'` is a `DATE` (DuckDB: NULL). Verified on PostgreSQL 16 for
+  `BIGINT`, `DATE` and `DECIMAL(15, 5)` text inputs (`tests/test_benchbox_tpcdi_postgres_engines.py`); other types are not.
 - `create_or_replace_table_to_drop_create(expression, dialect="postgres")` returns `DROP TABLE IF EXISTS t; CREATE TABLE t AS ...`
   as one `Command` (apply it last; run the pair in one transaction when readers must not see the table missing).
 - `arg_extremes_to_array_agg(expression)` writes aggregate `ARG_MAX(v, k)`/`ARG_MIN` for PostgreSQL as

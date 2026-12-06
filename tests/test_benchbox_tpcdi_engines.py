@@ -16,11 +16,11 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.engine_rewrites import (
     arg_extremes_to_array_agg,
+    cast_compared_columns,
     expand_star_exclude,
     ignore_nulls_to_array_agg,
     lowercase_identifiers,
     range_windows_to_self_join,
-    try_cast_to_input_check,
     type_placeholders,
     wide_date_types,
 )
@@ -705,6 +705,42 @@ class TestClickHouseTpcdiRewritesOnChdb(unittest.TestCase):
         chdb_session.query("INSERT INTO audit VALUES (1, 5), (2, 0)")
         self.assertEqual(str(chdb_session.query(sql, "TabSeparated")).strip(), "1")
 
+    def test_min_and_max_of_text_are_cast_after_the_aggregate(self):
+        # DuckDB takes MAX of the text first ('9' > '10'), then casts it for the comparison.
+        from chdb import session
+
+        queries = (
+            "SELECT COUNT(*) FROM o WHERE (SELECT MAX(x) FROM u) = (SELECT SUM(n) FROM ten)",
+            "SELECT COUNT(*) FROM o WHERE (SELECT MIN(x) FROM u) = (SELECT SUM(n) FROM ten)",
+            "SELECT COUNT(*) FROM o WHERE (SELECT MAX(x) FROM u) = (SELECT SUM(n) FROM nine)",
+            "SELECT COUNT(*) FROM o WHERE (SELECT MAX(x) FROM u) <> (SELECT SUM(n) FROM nine)",
+        )
+        chdb_session = session.Session()
+        for name, rows in (("o", "(1)"), ("ten", "(10)"), ("nine", "(9)")):
+            column = "k" if name == "o" else "n"
+            chdb_session.query(f"CREATE TABLE {name} ({column} Int64) ENGINE = Memory")
+            chdb_session.query(f"INSERT INTO {name} VALUES {rows}")
+        chdb_session.query("CREATE TABLE u (x String) ENGINE = Memory")
+        chdb_session.query("INSERT INTO u VALUES ('9'), ('10')")
+        with engines.connect("duckdb") as duck:
+            duck.execute("CREATE TABLE o AS SELECT 1 AS k")
+            duck.execute("CREATE TABLE ten AS SELECT 10 AS n")
+            duck.execute("CREATE TABLE nine AS SELECT 9 AS n")
+            duck.execute("CREATE TABLE u AS SELECT * FROM (VALUES ('9'), ('10')) AS v(x)")
+            for query in queries:
+                with self.subTest(query=query):
+                    tree = sqlglot.parse_one(query, read="duckdb")
+                    rewritten = cast_compared_columns(tree, {"x": "BIGINT"})
+                    expected = [tuple(map(str, row)) for row in duck.execute(query)]
+                    self.assertEqual(
+                        [tuple(map(str, row)) for row in duck.execute(rewritten.sql("duckdb"))],
+                        expected,
+                    )
+                    got = str(chdb_session.query(rewritten.sql("clickhouse"), "TabSeparated"))
+                    self.assertEqual(
+                        [tuple(line.split("\t")) for line in got.splitlines()], expected
+                    )
+
 
 @requires_engine("duckdb")
 class TestPostgresTpcdiRewritesOnDuckDB(unittest.TestCase):
@@ -752,23 +788,6 @@ class TestPostgresTpcdiRewritesOnDuckDB(unittest.TestCase):
             "SELECT * EXCLUDE (s, k), t.* EXCLUDE (g, h, x) FROM t",
             lambda tree: expand_star_exclude(tree, {"t": ["g", "h", "x", "s", "k"]}),
         )
-
-    def test_try_cast_with_a_stand_in_for_the_input_check(self):
-        with engines.connect("duckdb") as duck:
-            duck.execute(
-                "CREATE MACRO pg_input_is_valid(s, ty) AS CASE WHEN ty = 'BIGINT' THEN "
-                "TRY_CAST(s AS BIGINT) IS NOT NULL END"
-            )
-            duck.execute(
-                "CREATE TABLE u AS SELECT * FROM (VALUES ('12'), ('x'), (NULL), (' 7 '), ('1e3'), "
-                "('99999999999999999999')) AS v(x)"
-            )
-            query = "SELECT x, TRY_CAST(x AS BIGINT) FROM u"
-            rewritten = try_cast_to_input_check(sqlglot.parse_one(query, read="duckdb"))
-            self.assertEqual(
-                sorted(map(str, duck.execute(rewritten.sql("postgres")))),
-                sorted(map(str, duck.execute(query))),
-            )
 
 
 @requires_engine("chdb")

@@ -995,6 +995,22 @@
       "patch": "downstream/patches/clickhouse-parse-date-time.patch"
     },
     {
+      "id": "tpcdi-postgres-engines",
+      "source": "478a19e4fdb6f554d9a2062d17445e06ae55a687",
+      "status": "original",
+      "depends": [
+        "real-engine-ci",
+        "engine-rewrites"
+      ],
+      "paths": [
+        "tests/test_benchbox_tpcdi_postgres_engines.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_tpcdi_postgres_engines"
+      ],
+      "reason": "try_cast_to_input_check executed on PostgreSQL 16 for BIGINT, DATE and DECIMAL(15, 5) text inputs (an invalid value gives NULL, PostgreSQL's own input syntax decides), with the inputs where PostgreSQL and DuckDB's TRY_CAST disagree asserted on both engines; skipped without a PostgreSQL server."
+    },
+    {
       "id": "postgres-round-inputs",
       "source": "ec72a02281f9aa5130eb23c65451cfc0032feb63",
       "status": "original",

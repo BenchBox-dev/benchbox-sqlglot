@@ -739,19 +739,19 @@ _NUMERIC_OPERANDS = (exp.Sum, exp.Count, exp.Avg, exp.Add, exp.Sub, exp.Mul, exp
 
 
 def _comparison_operand(node: exp.Expr) -> exp.Expr:
-    """Strip parentheses, a scalar subquery of one value and a ``MIN``/``MAX`` around it."""
+    """Strip parentheses and a scalar subquery of one value; a ``MIN``/``MAX`` stays."""
     node = node.unnest()
     select = node.this if isinstance(node, exp.Subquery) else node
     if isinstance(select, exp.Select) and len(select.expressions) == 1:
         node = select.expressions[0]
         node = node.this if isinstance(node, exp.Alias) else node
-    if isinstance(node, (exp.Max, exp.Min)):
-        node = node.this
     return node.unnest()
 
 
 def _is_numeric_operand(node: exp.Expr) -> bool:
     node = _comparison_operand(node)
+    if isinstance(node, (exp.Max, exp.Min)):
+        node = node.this.unnest()
     if isinstance(node, exp.Literal):
         return not node.is_string
     if isinstance(node, exp.Cast):
@@ -765,10 +765,12 @@ def cast_compared_columns(expression: E, columns: t.Mapping[str, str], copy: boo
     DuckDB compares ``VARCHAR = BIGINT`` by casting the text to the number (``messageData = SUM(Value)``);
     ClickHouse has no common type for ``String`` and ``Int64`` and fails. For each comparison
     (``=``, ``<>``, ``<``, ``<=``, ``>``, ``>=``) with a named column on one side, directly, as the
-    single value of a scalar subquery or inside ``MIN``/``MAX`` there, and a number on the other (a
-    numeric literal, a numeric ``CAST``, ``SUM``, ``COUNT``, ``AVG`` or arithmetic, also as the value
-    of a scalar subquery), the column is wrapped in ``CAST(col AS <type>)``. The cast is the one DuckDB
-    performs, so a value that is not a number fails there too. Other uses of the column are untouched.
+    single value of a scalar subquery or as the argument of ``MIN``/``MAX`` there, and a number on the
+    other (a numeric literal, a numeric ``CAST``, ``SUM``, ``COUNT``, ``AVG`` or arithmetic, also as the
+    value of a scalar subquery), the column is wrapped in ``CAST(col AS <type>)``. Under ``MIN``/``MAX``
+    the aggregate is cast, not its argument: DuckDB takes the text's minimum or maximum first
+    (``'9'`` > ``'10'``) and casts that. The cast is the one DuckDB performs, so a value that is not a
+    number fails there too. Other uses of the column are untouched.
 
     Args:
         expression: the expression to rewrite.
@@ -786,13 +788,15 @@ def cast_compared_columns(expression: E, columns: t.Mapping[str, str], copy: boo
             (comparison.this, comparison.expression),
             (comparison.expression, comparison.this),
         ):
-            column = _comparison_operand(mine)
+            operand = _comparison_operand(mine)
+            column = operand.this.unnest() if isinstance(operand, (exp.Max, exp.Min)) else operand
             if (
                 isinstance(column, exp.Column)
                 and column.name.lower() in types
                 and _is_numeric_operand(other)
             ):
-                column.replace(exp.Cast(this=column.copy(), to=types[column.name.lower()].copy()))
+                # The aggregate is cast, not its argument: DuckDB takes MIN/MAX of the text first.
+                operand.replace(exp.Cast(this=operand.copy(), to=types[column.name.lower()].copy()))
                 break
     return expression
 
@@ -1275,9 +1279,12 @@ def try_cast_to_input_check(expression: E, copy: bool = True) -> E:
 
     PostgreSQL's ``CAST`` raises on a bad value where ``TRY_CAST`` gives NULL; ``pg_input_is_valid``
     (PostgreSQL 16 and later) reports whether the text form of a value is valid input for a type, so the
-    cast runs only on values it accepts. A NULL stays NULL. The check reads the text of ``x``: it
-    is exact for a character ``x``; for a number cast to another numeric type (``3.7`` to ``INT``,
-    which rounds) it rejects what the cast would accept, so use it for casts from text.
+    cast runs only on values it accepts. A NULL stays NULL. The check reads the text of ``x``, so use it
+    for casts from text (a number cast to another numeric type, ``3.7`` to ``INT``, is rejected where
+    the cast would round). "Valid" is PostgreSQL's input syntax, not DuckDB's: ``'1e3'`` and ``'12.5'``
+    are NULL for ``BIGINT`` (DuckDB gives 1000 and 13) and ``'20200131'`` is a ``DATE`` (DuckDB gives
+    NULL). ``tests/test_benchbox_tpcdi_postgres_engines.py`` runs it on PostgreSQL 16 for ``BIGINT``,
+    ``DATE`` and ``DECIMAL(15, 5)`` text inputs; other target types are not verified.
 
     Args:
         expression: the expression to rewrite.
