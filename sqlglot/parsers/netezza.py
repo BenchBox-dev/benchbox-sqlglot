@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import typing as t
 
-from sqlglot import exp
+from sqlglot import exp, parser
 from sqlglot.benchbox.division import mark_exact_division
 from sqlglot.parsers.postgres import PostgresParser
 from sqlglot.tokens import TokenType
@@ -54,6 +54,7 @@ def _is_julianday(node: exp.Expr) -> bool:
 class NetezzaParser(PostgresParser):
     FUNCTIONS: t.ClassVar = {
         **PostgresParser.FUNCTIONS,
+        "STRUCT": parser.Parser.FUNCTIONS["STRUCT"],
         "DATE": _build_date,
         "JULIANDAY": _build_julianday,
     }

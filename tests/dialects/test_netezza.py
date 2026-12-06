@@ -97,6 +97,19 @@ class TestNetezza(Validator):
                         "SELECT a / b FROM t",
                     )
 
+    def test_struct_constructor_is_a_struct(self):
+        self.validate_all(
+            "SELECT STRUCT(c_name AS name, c_acctbal AS balance) AS info FROM customer",
+            write={
+                "duckdb": "SELECT {'name': c_name, 'balance': c_acctbal} AS info FROM customer",
+                "bigquery": "SELECT STRUCT(c_name AS name, c_acctbal AS balance) AS info FROM customer",
+            },
+        )
+        self.assertIsInstance(
+            parse_one("SELECT STRUCT(CAST(k AS VARCHAR), v) FROM t", read="netezza").selects[0],
+            exp.Struct,
+        )
+
     def test_dialect_is_registered(self):
         dialect = Dialect.get_or_raise("netezza")
         self.assertEqual(type(dialect).__name__, "Netezza")
