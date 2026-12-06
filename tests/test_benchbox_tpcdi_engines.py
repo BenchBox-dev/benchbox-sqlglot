@@ -764,6 +764,38 @@ class TestDecorrelationOnThreeEngines(unittest.TestCase):
         tree = aggregate_correlated_scalar_subqueries(sqlglot.parse_one(query, read="postgres"))
         self.assertNotIn("__d", decorrelate_aggregate_scalar_subqueries(tree).sql())
 
+    def test_a_declined_enclosing_subquery_keeps_its_uncorrelated_subquery_in_place(self):
+        queries = (
+            "SELECT o.k, (SELECT COUNT(*) FROM t WHERE t.k = o.k AND t.v > o.k + (SELECT n FROM h)) "
+            "FROM o GROUP BY o.k",
+            "SELECT o.k FROM o JOIN p ON p.k = (SELECT CAST(MAX(t.v) AS INT) FROM t "
+            "WHERE t.k = o.k AND t.v > o.k + (SELECT n FROM h)) JOIN q ON q.k = o.k WHERE q.f = 1",
+        )
+        for query in queries:
+            tree = sqlglot.parse_one(query, read="postgres")
+            self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+    def test_a_filter_on_another_correlated_subquery_is_not_dropped(self):
+        def chain(tree):
+            return decorrelate_aggregate_scalar_subqueries(
+                aggregate_correlated_scalar_subqueries(tree)
+            )
+
+        data = {
+            "o": ("k, f", "(1, 1), (2, 0)"),
+            "p": ("k, f", "(1, 1), (2, 5)"),
+            "dup": ("k, v", "(1, 10), (2, 20), (2, 21)"),
+        }
+        query = (
+            "SELECT o.k, (SELECT d.v FROM dup AS d WHERE d.k = o.k) FROM o "
+            "WHERE o.f = (SELECT MAX(p.f) FROM p WHERE p.k = o.k)"
+        )
+        results, _ = self.run_all(data, query, chain)
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+
     def test_mixed_case_and_quoted_identifiers_are_kept(self):
         data = {
             "Audit": ("BatchID", "(1), (2), (3)"),

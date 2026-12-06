@@ -359,16 +359,51 @@ def _select_sources(select: exp.Select) -> dict[str, exp.Expr]:
     return sources
 
 
-def _filters_on_correlated_values(conjunct: exp.Expr) -> bool:
-    """Whether every outermost subquery in ``conjunct`` is a correlated scalar subquery, so it only compares values."""
+def _holds_subquery(conjunct: exp.Expr, subquery: exp.Subquery) -> bool:
+    return any(query is subquery for query in conjunct.find_all(exp.Query))
+
+
+def _correlated_scalar_filter(conjunct: exp.Expr, reachable: set[str], single_source: bool) -> bool:
+    """Whether ``conjunct`` holds only correlated scalar subqueries that read ``reachable`` sources.
+
+    Such a conjunct can be copied into the key query, where the copy is decorrelated like any other.
+    """
     stack = [conjunct]
     while stack:
         node = stack.pop()
         if isinstance(node, exp.Query):
+            external = _external_columns(node)
             if (
                 not isinstance(node, exp.Subquery)
                 or isinstance(node.parent, (exp.In, exp.Exists, exp.Any, exp.All))
-                or not _external_columns(node)
+                or not external
+                or not all(column.table.lower() in reachable for column in external)
+            ):
+                return False
+            continue
+        if isinstance(node, exp.Column) and not (
+            node.table.lower() in reachable if node.table else single_source
+        ):
+            return False
+        stack.extend(node.iter_expressions())
+    return True
+
+
+def _only_filters_on(conjunct: exp.Expr, subquery: exp.Subquery) -> bool:
+    """Whether ``conjunct`` is a filter on the value of ``subquery`` (and of scalar sibling subqueries).
+
+    The original need not compute ``subquery`` for rows the rest of such a single expression rejects,
+    so the key query does not apply it. An ``IN``, ``EXISTS`` or ``ANY``/``ALL`` subquery in it makes
+    the conjunct a row filter the key query cannot apply.
+    """
+    if not _holds_subquery(conjunct, subquery):
+        return False
+    stack = [conjunct]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, exp.Query):
+            if not isinstance(node, exp.Subquery) or isinstance(
+                node.parent, (exp.In, exp.Exists, exp.Any, exp.All)
             ):
                 return False
             continue
@@ -521,8 +556,7 @@ def _semijoin_on_enclosing_rows(
         where = enclosing.args.get("where")
         for part in _split_and(where.this) if where is not None else []:
             if part.find(exp.Query):
-                if not _filters_on_correlated_values(part):
-                    return None
+                return None
             elif all(
                 column.table.lower() == alias if column.table else True
                 for column in part.find_all(exp.Column)
@@ -621,9 +655,15 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         bool(child.args.get("side"))
         or any(not join.args.get("side") for join in joins[position + 1 :])
     )
+    on_conjuncts: list[exp.Expr] = []
     if isinstance(child, exp.Join) and child.args.get("on") is not None:
         for conjunct in _split_and(child.args["on"]):
-            if conjunct.find(exp.Query) and not _filters_on_correlated_values(conjunct):
+            if not conjunct.find(exp.Query) or (
+                not _holds_subquery(conjunct, subquery)
+                and _correlated_scalar_filter(conjunct, reachable, False)
+            ):
+                on_conjuncts.append(conjunct)
+            elif not _only_filters_on(conjunct, subquery):
                 unapplied = True
     # An unqualified column belongs to the FROM source when it is the only one (the derived tables this
     # rewrite added for earlier subqueries have their own names and do not count).
@@ -635,9 +675,18 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
     key_filters = []
     for conjunct in _split_and(where.this) if where is not None else []:
         if conjunct.find(exp.Query):
-            # A conjunct comparing correlated scalar subquery values (this very subquery included) is
-            # not a row filter the key query could apply; any other subquery conjunct is a filter lost.
-            unapplied = unapplied or not _filters_on_correlated_values(conjunct)
+            # A filter on this very subquery's value is not one the key query can apply (the original
+            # need not compute the value for rows another conjunct rejects). A filter on other
+            # correlated scalar subqueries is applied as a copy, which is decorrelated in turn; any
+            # other subquery conjunct is a filter lost.
+            if _only_filters_on(conjunct, subquery):
+                continue
+            if _holds_subquery(conjunct, subquery) or not _correlated_scalar_filter(
+                conjunct, reachable, single_source
+            ):
+                unapplied = True
+            else:
+                key_filters.append(conjunct.copy())
             continue
         if all(
             (column.table.lower() in reachable) if column.table else single_source
@@ -652,9 +701,6 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
             key_filters.append(semijoin)
     if unapplied and value.find(exp.Cast, exp.Div, exp.IntDiv, exp.Mod, exp.Anonymous):
         return False
-    on_conjuncts: list[exp.Expr] = []
-    if isinstance(child, exp.Join) and not child.args.get("side") and child.args.get("on"):
-        on_conjuncts = [c for c in _split_and(child.args["on"]) if not c.find(exp.Query)]
     needed = set(outer_aliases)
     for conjunct in [*key_filters, *on_conjuncts]:
         needed |= {c.table.lower() for c in conjunct.find_all(exp.Column) if c.table}
@@ -784,12 +830,14 @@ def _split_and(node: exp.Expr) -> list[exp.Expr]:
     return [node]
 
 
-def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> bool:
+def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> exp.Subquery | None:
     """Move an uncorrelated scalar subquery out of a correlated subquery's body.
 
     ``(SELECT Date FROM t WHERE k = 1)`` inside the ``WHERE`` of a correlated scalar subquery becomes
-    a column of a one-row derived table (``MAX`` of the value, so no row gives NULL) cross-joined
-    into that body, where the decorrelation can carry it into the grouped derived table.
+    a column of a one-row derived table (fail-closed on several rows, so no row gives NULL)
+    cross-joined into that body, where the decorrelation can carry it into the grouped derived table.
+    Returns the correlated subquery it was moved out of, or ``None`` (nothing changed) when it is not
+    such a subquery. The caller decides whether to keep the change.
     """
     select = subquery.this
     if (
@@ -802,12 +850,12 @@ def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> bool:
         or _external_columns(subquery)
         or select.find(exp.Subquery)
     ):
-        return False
+        return None
     body: exp.Expr | None = subquery.parent
     below: exp.Expr = subquery
     while body is not None and not isinstance(body, exp.Select):
         if isinstance(body, exp.Query):
-            return False
+            return None
         below = body
         body = body.parent
     if (
@@ -819,11 +867,11 @@ def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> bool:
         or isinstance(below, (exp.Join, exp.From))
         or any(isinstance(ancestor, exp.Join) for ancestor in _ancestors_until(subquery, body))
     ):
-        return False
+        return None
     projection = select.expressions[0]
     value = projection.this if isinstance(projection, exp.Alias) else projection
     if value.find(exp.Window):
-        return False
+        return None
     if not value.find(exp.AggFunc):
         value.replace(_at_most_one_row(value))
     one_row = select.copy()
@@ -831,7 +879,7 @@ def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> bool:
     derived = exp.Subquery(this=one_row, alias=exp.TableAlias(this=exp.to_identifier(alias)))
     body.append("joins", exp.Join(this=derived, kind="CROSS"))
     subquery.replace(exp.column("v", table=alias))
-    return True
+    return body.parent
 
 
 def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) -> E:
@@ -847,10 +895,11 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     The result equals the original. A scalar subquery is a function of the values of the outer
     columns it reads, so it is computed once for every distinct combination of them (taken from the
     outer block's own sources restricted by the joins and the subquery-free ``WHERE`` conjuncts the
-    outer query applies, and an equality with a column of the enclosing query as a semi-join on that
+    outer query applies (a conjunct on other correlated scalar subqueries as a copy that is decorrelated in
+    turn), and an equality with a column of the enclosing query as a semi-join on that
     query's rows, so a value that raises is not evaluated for rows it filters out; a filter the key
-    query cannot apply, such as one on a later join or another comparison with an enclosing column,
-    makes the rewrite decline when the value
+    query cannot apply, such as one on a later join, another comparison with an enclosing column or an
+    ``IN``/``EXISTS``/uncorrelated subquery, makes the rewrite decline when the value
     holds a cast, division or function call) by joining the
     subquery's rows on its correlated predicates and aggregating per combination. A combination
     with no matching row would reach the aggregate as one all-NULL row, so every aggregate argument is
@@ -890,10 +939,12 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     progress = True
     while progress:
         progress = False
-        for subquery in list(expression.find_all(exp.Subquery)):
+        subqueries = list(expression.find_all(exp.Subquery))
+        for index, subquery in enumerate(subqueries):
             if any(subquery is other for other in skipped):
                 continue
-            if _hoist_uncorrelated(subquery, f"__u{hoisted}"):
+            if not _external_columns(subquery) and _hoist_pays_off(expression, index):
+                _hoist_uncorrelated(subquery, f"__u{hoisted}")
                 hoisted += 1
             elif _decorrelate_one(subquery, f"__d{used}"):
                 used += 1
@@ -904,3 +955,13 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
             skipped.clear()
             break
     return expression
+
+
+def _hoist_pays_off(expression: exp.Expr, index: int) -> bool:
+    """Whether hoisting the ``index``-th subquery lets the correlated subquery around it be decorrelated.
+
+    Tried on a copy, so a hoist whose enclosing subquery would be declined leaves ``expression`` as it was.
+    """
+    trial = expression.copy()
+    parent = _hoist_uncorrelated(list(trial.find_all(exp.Subquery))[index], "__u0")
+    return parent is not None and _decorrelate_one(parent, "__d0")
