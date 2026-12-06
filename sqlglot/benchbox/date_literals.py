@@ -49,9 +49,13 @@ def canonical_literal(node: exp.Expr, timestamp: bool = False) -> exp.Expr:
     return node
 
 
+_TIMESTAMP_TYPES = (exp.DType.TIMESTAMP, exp.DType.TIMESTAMPNTZ, exp.DType.DATETIME)
+
+
 class DateLiteralPadding(Generator):
     PAD_DATE_LITERALS = True
     PAD_TIMESTAMP_LITERALS = True
+    CAST_TEMPORAL_LITERALS = False
 
     def _typed(self, node: exp.Expr) -> exp.Expr:
         if node.type:
@@ -60,31 +64,49 @@ class DateLiteralPadding(Generator):
 
         return annotate_types(node.copy(), dialect=self.dialect, overwrite_types=False)
 
-    def _is_known_date(self, node: exp.Expr) -> bool:
-        if self._typed(node).is_type(exp.DType.DATE):
-            return True
+    def _temporal_kind(self, node: exp.Expr) -> exp.DType | None:
         inner = node.unnest()
         if isinstance(inner, (exp.Add, exp.Sub)):
             left, right = inner.this, inner.expression
             if isinstance(right, exp.Interval):
-                return self._is_known_date(left)
+                return self._temporal_kind(left)
             if isinstance(left, exp.Interval) and isinstance(inner, exp.Add):
-                return self._is_known_date(right)
-        return False
+                return self._temporal_kind(right)
+        typed = self._typed(node)
+        if typed.is_type(exp.DType.DATE):
+            return exp.DType.DATE
+        if typed.is_type(*_TIMESTAMP_TYPES):
+            return exp.DType.TIMESTAMP
+        return None
+
+    def _is_known_date(self, node: exp.Expr) -> bool:
+        return self._temporal_kind(node) is exp.DType.DATE
 
     def _pad_literals(self, *operands: exp.Expr) -> None:
-        if not self.PAD_DATE_LITERALS:
+        if not (self.PAD_DATE_LITERALS or self.CAST_TEMPORAL_LITERALS):
             return
         literals = [n for n in operands if isinstance(n, exp.Literal) and n.is_string]
         if not literals:
             return
         others = [n for n in operands if not any(n is literal for literal in literals)]
-        if not any(self._is_known_date(n) for n in others):
+        kinds = {kind for kind in map(self._temporal_kind, others) if kind is not None}
+        if self.CAST_TEMPORAL_LITERALS:
+            if len(kinds) == 1:
+                self._cast_literals(literals, kinds.pop())
+            return
+        if not self.PAD_DATE_LITERALS or exp.DType.DATE not in kinds:
             return
         for literal in literals:
             canonical = canonical_literal(literal)
             if canonical is not literal:
                 literal.replace(canonical)
+
+    def _cast_literals(self, literals: list[exp.Literal], kind: exp.DType) -> None:
+        to_text = canonical_date if kind is exp.DType.DATE else canonical_timestamp
+        for literal in literals:
+            text = to_text(literal.name)
+            if text is not None:
+                literal.replace(exp.cast(exp.Literal.string(text), kind))
 
     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
         timestamp = expression.is_type(

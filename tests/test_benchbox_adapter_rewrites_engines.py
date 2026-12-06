@@ -13,7 +13,10 @@ from decimal import Decimal
 import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.rewrites import (
+    mark_date_columns,
+    backslash_group_references_to_dollar,
     deduplicate_output_aliases,
+    expand_group_by_aliases,
     flag_comparisons_to_boolean,
     safe_division,
     unqualified_tables,
@@ -354,3 +357,73 @@ class TestDatabricksPrimaryKeyOnSpark(unittest.TestCase):
         spark = self.create("spark", uuid.uuid4().hex[:8])
         self.assertIn("NULLS LAST", spark)
         self.assertTrue(self.parse_error(spark))
+
+
+GROUP_BY_ALIAS_SQL = (
+    "SELECT CASE WHEN h < 12 THEN 'am' ELSE 'pm' END AS day_part, COUNT(*) AS n "
+    "FROM (SELECT 9 AS h UNION ALL SELECT 10 UNION ALL SELECT 15) AS t "
+    "GROUP BY day_part ORDER BY day_part"
+)
+
+
+class GroupByAliases:
+    engine = ""
+
+    def test_expanded_alias_groups_the_rows(self):
+        tree = expand_group_by_aliases(sqlglot.parse_one(GROUP_BY_ALIAS_SQL, read="duckdb"), ["h"])
+        rows = engines.execute(self.engine, tree.sql(engines.ENGINES[self.engine].dialect))
+        self.assertEqual([tuple(row) for row in rows], [("am", 2), ("pm", 1)])
+
+
+@requires_engine("duckdb")
+class TestGroupByAliasesOnDuckDB(GroupByAliases, unittest.TestCase):
+    engine = "duckdb"
+
+
+@requires_engine("trino")
+class TestGroupByAliasesOnTrino(GroupByAliases, unittest.TestCase):
+    engine = "trino"
+
+    def test_unexpanded_alias_is_rejected(self):
+        sql = sqlglot.transpile(GROUP_BY_ALIAS_SQL, read="duckdb", write="trino")[0]
+        with self.assertRaises(Exception) as raised:
+            engines.execute(self.engine, sql)
+        self.assertIn("day_part", str(raised.exception))
+
+
+GROUP_REFERENCE_SQL = r"SELECT REGEXP_REPLACE('abc-123', '([a-z]+)-([0-9]+)', '\2:\1') AS r"
+
+
+@requires_engine("duckdb")
+class TestGroupReferencesOnDuckDB(unittest.TestCase):
+    def test_source_form_swaps_the_groups(self):
+        self.assertEqual(engines.execute("duckdb", GROUP_REFERENCE_SQL), [("123:abc",)])
+
+
+@requires_engine("trino")
+class TestGroupReferencesOnTrino(unittest.TestCase):
+    def test_dollar_references_match_the_source_result(self):
+        tree = backslash_group_references_to_dollar(
+            sqlglot.parse_one(GROUP_REFERENCE_SQL, read="duckdb")
+        )
+        rows = engines.execute("trino", tree.sql("trino"))
+        self.assertEqual([tuple(row) for row in rows], [("123:abc",)])
+
+
+EPOCH_SQL = (
+    "SELECT EXTRACT(EPOCH FROM (b - a)) AS seconds FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00', "
+    "TIMESTAMP '2024-01-01 00:01:30.500')) AS t(a, b)"
+)
+
+
+@requires_engine("duckdb")
+@requires_engine("trino")
+class TestEpochOfTimestampDifferenceOnTrino(unittest.TestCase):
+    def test_seconds_match_duckdb(self):
+        tree = mark_date_columns(
+            sqlglot.parse_one(EPOCH_SQL, read="duckdb"), [], timestamp_columns=["a", "b"]
+        )
+        self.assertEqual(engines.execute("duckdb", EPOCH_SQL), [(90.5,)])
+        self.assertEqual(
+            [tuple(row) for row in engines.execute("trino", tree.sql("trino"))], [(90.5,)]
+        )

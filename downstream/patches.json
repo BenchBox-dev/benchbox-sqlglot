@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.38.0.1",
+  "version": "30.38.0.2",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.38.0",
@@ -1009,7 +1009,52 @@
         "tests.test_benchbox_date_literals",
         "tests.test_unpadded_date_literals_engines"
       ],
-      "reason": "DateLiteralPadding, a generator base that writes a string literal cast to DATE or TIMESTAMP, or compared with, IN-listed against or BETWEEN-bounded by a known DATE, in zero-padded YYYY-MM-DD form for the targets that read only padded text. dsqgen writes [YEAR]-[MONTH]-01 (1999-5-01), which QuestDB reads as NULL (TPC-DS Q16, Q94 and Q95 filtered on NULL bounds). The QuestDB generator and, for TIMESTAMP casts only, the DataFusion generator (a CAST of an unpadded string to TIMESTAMP is an error there) use it; both are original files, so no carried patch is needed. unpadded_date_literals_engines executes the same literals on every engine in CI and prints the value each engine returns."
+      "reason": "DateLiteralPadding, a generator base that writes a string literal cast to DATE or TIMESTAMP, or compared with, IN-listed against or BETWEEN-bounded by a known DATE, in zero-padded YYYY-MM-DD form for the targets that read only padded text. dsqgen writes [YEAR]-[MONTH]-01 (1999-5-01), which QuestDB reads as NULL (TPC-DS Q16, Q94 and Q95 filtered on NULL bounds). The QuestDB generator and, for TIMESTAMP casts only, the DataFusion generator (a CAST of an unpadded string to TIMESTAMP is an error there) use it; both are original files, so no carried patch is needed. With CAST_TEMPORAL_LITERALS it instead casts such a literal, beside a known DATE or TIMESTAMP, to that type in canonical form; the Presto generator (carried patch presto-generator-semantics) turns that on. unpadded_date_literals_engines executes the same literals on every engine in CI and prints the value each engine returns."
+    },
+    {
+      "id": "presto-exact-percentile-tests",
+      "source": "2c87928966a66e785ab725c3657f16bc89995ad4",
+      "status": "original",
+      "depends": [
+        "real-engine-ci"
+      ],
+      "paths": [
+        "tests/test_benchbox_presto_percentiles.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_presto_percentiles"
+      ],
+      "reason": "Tests for the exact PERCENTILE_CONT and PERCENTILE_DISC that presto-generator-semantics writes for Presto, Trino and Athena: no APPROX_PERCENTILE for an ascending order, a descending order reported as unsupported, and rows equal to DuckDB on Trino, including NULL inputs and an all-NULL group."
+    },
+    {
+      "id": "presto-generator-semantics",
+      "source": "4b1ee63d32fc5f998ef7b1360edb79b57dfbfeaa",
+      "status": "carried",
+      "upstream_state": "declined",
+      "upstream": [],
+      "upstream_reason": "The fork keeps this by design and does not offer it: upstream types operands through qualify and annotate_types with a schema, and on that path comparisons and differences already have types. BenchBox translates without annotating types and supplies DATE and TIMESTAMP columns itself through mark_date_columns, so only the fork needs the generator to act on those marks; pivot lowering wires in the fork's sqlglot.benchbox.pivot module, which upstream does not have.",
+      "depends": [
+        "date-literal-padding",
+        "pivot-lowering"
+      ],
+      "paths": [
+        "sqlglot/generators/presto.py",
+        "sqlglot/generators/trino.py",
+        "tests/dialects/test_postgres.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_date_literals",
+        "tests.test_unpadded_date_literals_engines",
+        "tests.test_benchbox_pivot",
+        "tests.test_benchbox_adapter_rewrites_engines",
+        "tests.dialects.test_presto",
+        "tests.dialects.test_trino",
+        "tests.test_benchbox_vector_functions",
+        "tests.test_benchbox_presto_percentiles",
+        "tests.dialects.test_postgres"
+      ],
+      "reason": "Five Presto generator changes that Trino and Athena inherit. (1) Presto and Trino do not convert a string literal compared with, IN-listed against or BETWEEN-bounded by a DATE or TIMESTAMP (Trino 484: 'Cannot check if date is BETWEEN varchar(9) and date'; 'Cannot apply operator: timestamp(3) <= varchar(19)'). The generator mixes in DateLiteralPadding with CAST_TEMPORAL_LITERALS on and padding off, so such a literal beside an operand known to be a DATE or TIMESTAMP becomes CAST('<canonical>' AS DATE|TIMESTAMP); literals beside untyped operands and text that is not a date or timestamp are unchanged. (2) EXTRACT(EPOCH FROM a - b) of two known TIMESTAMP operands is written CAST(TO_MILLISECONDS(a - b) AS DOUBLE) / 1000; upstream casts the interval to TIMESTAMP, which both engines reject. (3) PIVOT and UNPIVOT are lowered through lower_pivots, and a pivot that cannot be lowered raises UnsupportedError; upstream warned and wrote the query without its pivot, so Read Primitives pivot_basic returned the unpivoted rows. (4) Presto has no EUCLIDEAN_DISTANCE, so it is written SQRT(REDUCE(ZIP_WITH(a, b, (x, y) -> (x - y) * (x - y)), 0, (s, x) -> s + x, s -> s)); the Trino generator keeps the native function. (5) An ascending ordered-set PERCENTILE_CONT or PERCENTILE_DISC is computed exactly from ARRAY_SORT(FILTER(ARRAY_AGG(CAST(x AS DOUBLE)), v -> NOT v IS NULL)) instead of upstream's APPROX_PERCENTILE (a descending order or a window percentile keeps APPROX_PERCENTILE and is reported as unsupported), which returned approximate values for an exact percentile; the upstream Postgres expectation for presto and trino is updated to match.",
+      "patch": "downstream/patches/presto-generator-semantics.patch"
     },
     {
       "id": "benchbox-native-dialects",

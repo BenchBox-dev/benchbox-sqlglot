@@ -1228,9 +1228,9 @@ FROM json_data, field_ids""",
             write={
                 "databricks": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
                 "postgres": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)",
-                "presto": "SELECT APPROX_PERCENTILE(amount, 0.5)",
+                "presto": "SELECT REDUCE(ARRAY[ARRAY_SORT(FILTER(ARRAY_AGG(CAST(amount AS DOUBLE)), v -> NOT v IS NULL))], CAST(NULL AS DOUBLE), (s, ordered_values) -> IF(CARDINALITY(ordered_values) = 0, NULL, ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] + ((1 + 0.5 * (CARDINALITY(ordered_values) - 1)) - FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1)))) * (ordered_values[CAST(CEIL((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] - ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)])), s -> s)",
                 "spark": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
-                "trino": "SELECT APPROX_PERCENTILE(amount, 0.5)",
+                "trino": "SELECT REDUCE(ARRAY[ARRAY_SORT(FILTER(ARRAY_AGG(CAST(amount AS DOUBLE)), v -> NOT v IS NULL))], CAST(NULL AS DOUBLE), (s, ordered_values) -> IF(CARDINALITY(ordered_values) = 0, NULL, ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] + ((1 + 0.5 * (CARDINALITY(ordered_values) - 1)) - FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1)))) * (ordered_values[CAST(CEIL((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)] - ordered_values[CAST(FLOOR((1 + 0.5 * (CARDINALITY(ordered_values) - 1))) AS BIGINT)])), s -> s)",
             },
         )
         self.validate_all(
