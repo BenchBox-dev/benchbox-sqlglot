@@ -315,9 +315,11 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   enclosing query as a semi-join on its rows, so a value that raises is not evaluated for rows it filters out; a filter
   that cannot be applied, such as one on a later join, another comparison with an enclosing column or an
   `IN`/`EXISTS`/uncorrelated subquery (a conjunct on other correlated scalar subqueries is applied as a copy that is
-  decorrelated in turn), makes the rewrite
-  decline when
-  the value holds a cast, division or function call): `SELECT DISTINCT <outer columns>` left-joined to the subquery's rows on its
+  decorrelated in turn), makes the rewrite decline when the value or a correlated predicate holds anything but
+  columns, literals, comparisons, `AND`/`OR`/`NOT`/`IS`/`IN` lists/`BETWEEN`/`LIKE`, `CASE`/`IF`/`COALESCE` and the
+  NULL-skipping aggregates (a cast, arithmetic or any other function may raise). A block that projects an
+  unqualified `*` is left alone, as the added derived table would widen it): `SELECT DISTINCT <outer columns>`
+  left-joined to the subquery's rows on its
   correlated predicates (any comparison, `OR` included) and grouped by that combination; the outer row joins it
   with `IS NOT DISTINCT FROM`. A combination with no matching row would reach the aggregate as one all-NULL row, so every
   aggregate argument is wrapped in `CASE WHEN marker IS NULL THEN NULL ELSE arg END` (`SUM`, `MAX`, `COUNT(1)`,

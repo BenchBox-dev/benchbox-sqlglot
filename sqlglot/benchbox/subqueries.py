@@ -470,6 +470,48 @@ _NULL_SKIPPING_AGGREGATES = (
 )
 
 
+# Nodes that cannot raise on any input: columns, literals, comparisons, boolean logic, CASE,
+# COALESCE, and the NULL-skipping aggregates the rewrite gates. Everything else (casts, arithmetic,
+# string and date functions, any other function) may raise, so a key query that evaluates it for
+# rows the outer query filters out could fail where the original does not.
+_NON_RAISING = (
+    exp.Column,
+    exp.Identifier,
+    exp.Literal,
+    exp.Null,
+    exp.Boolean,
+    exp.Paren,
+    exp.Star,
+    exp.Tuple,
+    exp.Distinct,
+    exp.EQ,
+    exp.NEQ,
+    exp.LT,
+    exp.LTE,
+    exp.GT,
+    exp.GTE,
+    exp.NullSafeEQ,
+    exp.NullSafeNEQ,
+    exp.And,
+    exp.Or,
+    exp.Not,
+    exp.Is,
+    exp.In,
+    exp.Between,
+    exp.Like,
+    exp.ILike,
+    exp.Case,
+    exp.If,
+    exp.Coalesce,
+    *_NULL_SKIPPING_AGGREGATES,
+)
+
+
+def _may_raise(node: exp.Expr) -> bool:
+    """Whether ``node`` holds anything outside ``_NON_RAISING``."""
+    return any(not isinstance(child, _NON_RAISING) for child in node.walk())
+
+
 def _gate_aggregate(aggregate: exp.AggFunc, marker: exp.Expr) -> bool:
     """Make an aggregate ignore the single all-NULL row a key without matching rows is joined to.
 
@@ -610,6 +652,8 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         return False
     if any(block.args.get(key) for key in ("group", "having", "qualify", "windows")):
         return False
+    if any(isinstance(projection, exp.Star) for projection in block.expressions):
+        return False
     child: exp.Expr = subquery
     below: exp.Expr = subquery
     while child.parent is not block:
@@ -699,8 +743,6 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
             unapplied = True
         else:
             key_filters.append(semijoin)
-    if unapplied and value.find(exp.Cast, exp.Div, exp.IntDiv, exp.Mod, exp.Anonymous):
-        return False
     needed = set(outer_aliases)
     for conjunct in [*key_filters, *on_conjuncts]:
         needed |= {c.table.lower() for c in conjunct.find_all(exp.Column) if c.table}
@@ -760,6 +802,8 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         else:
             local.append(conjunct.copy())
     if not correlated:
+        return False
+    if unapplied and any(_may_raise(node) for node in (value, *correlated)):
         return False
     condition = exp.and_(*[to_derived(c) for c in correlated], copy=False)
     result = to_derived(value.copy())
@@ -899,8 +943,10 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     turn), and an equality with a column of the enclosing query as a semi-join on that
     query's rows, so a value that raises is not evaluated for rows it filters out; a filter the key
     query cannot apply, such as one on a later join, another comparison with an enclosing column or an
-    ``IN``/``EXISTS``/uncorrelated subquery, makes the rewrite decline when the value
-    holds a cast, division or function call) by joining the
+    ``IN``/``EXISTS``/uncorrelated subquery, makes the rewrite decline when the value or a correlated
+    predicate holds anything but columns, literals, comparisons, ``AND``/``OR``/``NOT``/``IS``/``IN``
+    lists/``BETWEEN``/``LIKE``, ``CASE``/``IF``/``COALESCE`` and the NULL-skipping aggregates (a cast,
+    arithmetic or any other function may raise; see ``_NON_RAISING``) by joining the
     subquery's rows on its correlated predicates and aggregating per combination. A combination
     with no matching row would reach the aggregate as one all-NULL row, so every aggregate argument is
     wrapped in ``CASE WHEN marker IS NULL THEN NULL ELSE arg END`` (``SUM``, ``MAX``, ``COUNT(1)`` and
