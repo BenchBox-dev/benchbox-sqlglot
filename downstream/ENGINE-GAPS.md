@@ -199,14 +199,15 @@ table of rows that sit exactly on the bounds (the rows must come back, not just 
 | chDB 26.9.2.1 (ClickHouse core) | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded text, timestamps included |
 | PySpark 4.2.0 (Spark and Databricks dialects) | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded text |
 | PostgreSQL 16.15 | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded text |
-| Trino 484 (Athena and Presto forms) | `1999-05-01` | `2000-04-30` | casts `[2, 3]` | reads unpadded casts; a bare string against a `DATE` is `TYPE_MISMATCH` padded or not (below) |
+| Trino 484 (Athena and Presto forms) | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded casts; the generator casts a string beside a known `DATE` or `TIMESTAMP` (below) |
 | StarRocks 4.0.16 (`version()` answers `8.0.33`) | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded text |
 | Doris 4.1.3 (`version()` answers `5.7.99`) | `1999-05-01` | `2000-04-30` | `[2, 3]` | reads unpadded text |
 
-Trino does not coerce a string to a `DATE` in a comparison, `BETWEEN` or `IN` (`Cannot check if date is BETWEEN varchar(9) and date`),
-whether the literal is padded or not, so that failure is not about padding and the padding generator does not change it; the test
-asserts the rejection for both spellings. A Trino run of a query that compares a `DATE` column with a bare string literal (TPC-DS Q16, Q94
-and Q95 write `d_date BETWEEN '2000-3-01' AND ...`) needs a cast that this fix does not add.
+Trino does not coerce a string to a `DATE` or `TIMESTAMP` in a comparison, `BETWEEN` or `IN` (`Cannot check if date is BETWEEN
+varchar(9) and date`), whether the literal is padded or not. The Presto generator, which Trino and Athena inherit, therefore casts such a
+literal to the operand's type in canonical form (`CAST('2000-03-01' AS DATE)`) when the operand is known to be a `DATE` or `TIMESTAMP`,
+from a cast, from arithmetic on one, or from `mark_date_columns`. A literal beside an operand of unknown type is left as written, so Trino
+still rejects it; BenchBox marks the columns from each benchmark's schema. The `string_compared_with_timestamp` case covers timestamps.
 
 Engines with no engine in CI are gaps. Vendor documentation is the only evidence, and it is weaker than execution; none of these rows is
 confirmed:

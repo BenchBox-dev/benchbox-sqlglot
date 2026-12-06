@@ -117,5 +117,93 @@ class TestDataFusionTimestampLiterals(unittest.TestCase):
         )
 
 
+def presto_family(sql, write, date_columns=(), timestamp_columns=()):
+    tree = mark_date_columns(
+        sqlglot.parse_one(sql, read="duckdb"), date_columns, timestamp_columns=timestamp_columns
+    )
+    return tree.sql(write)
+
+
+class TestPrestoFamilyEpochOfTimestampDifference(unittest.TestCase):
+    def test_difference_of_marked_timestamps_is_written_in_milliseconds(self):
+        for write in ("presto", "trino"):
+            with self.subTest(write=write):
+                self.assertEqual(
+                    presto_family(
+                        "SELECT EXTRACT(EPOCH FROM (b - a)) FROM t",
+                        write,
+                        timestamp_columns=["a", "b"],
+                    ),
+                    "SELECT CAST(TO_MILLISECONDS((b - a)) AS DOUBLE) / 1000 FROM t",
+                )
+
+    def test_other_epoch_inputs_keep_to_unixtime(self):
+        for sql, columns in (
+            ("SELECT EXTRACT(EPOCH FROM a) FROM t", ["a"]),
+            ("SELECT EXTRACT(EPOCH FROM (b - a)) FROM t", []),
+        ):
+            with self.subTest(sql=sql):
+                self.assertIn("TO_UNIXTIME", presto_family(sql, "trino", timestamp_columns=columns))
+
+
+class TestPrestoFamilyTemporalLiterals(unittest.TestCase):
+    def test_literals_against_a_marked_date_column_are_cast(self):
+        for write in ("presto", "trino", "athena"):
+            with self.subTest(write=write):
+                self.assertEqual(
+                    presto_family(
+                        "SELECT 1 FROM d WHERE d_date BETWEEN '2001-3-01' AND "
+                        "CAST('2001-3-01' AS DATE) + INTERVAL '60' DAY AND d_date IN ('2001-3-2', '2001-03-03')",
+                        write,
+                        date_columns=["d_date"],
+                    ),
+                    "SELECT 1 FROM d WHERE d_date BETWEEN CAST('2001-03-01' AS DATE) AND "
+                    "CAST('2001-3-01' AS DATE) + INTERVAL '60' DAY AND d_date IN "
+                    "(CAST('2001-03-02' AS DATE), CAST('2001-03-03' AS DATE))",
+                )
+
+    def test_literals_against_a_marked_timestamp_column_are_cast(self):
+        self.assertEqual(
+            presto_family(
+                "SELECT 1 FROM c WHERE ts >= '2016-1-1 00:00:00' AND ts < '2016-01-02'",
+                "trino",
+                timestamp_columns=["ts"],
+            ),
+            "SELECT 1 FROM c WHERE ts >= CAST('2016-01-01 00:00:00' AS TIMESTAMP) "
+            "AND ts < CAST('2016-01-02' AS TIMESTAMP)",
+        )
+
+    def test_literals_compared_with_a_date_expression_are_cast(self):
+        self.assertEqual(
+            presto_family("SELECT 1 FROM d WHERE CAST(s AS DATE) <= '2000-1-31'", "trino"),
+            "SELECT 1 FROM d WHERE CAST(s AS DATE) <= CAST('2000-01-31' AS DATE)",
+        )
+
+    def test_unknown_types_and_unparsable_text_are_unchanged(self):
+        for sql in (
+            "SELECT 1 FROM d WHERE d_date BETWEEN '2001-3-01' AND '2001-04-01'",
+            "SELECT 1 FROM d WHERE name = '2001-03-01'",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(presto_family(sql, "trino"), sql)
+        self.assertEqual(
+            presto_family(
+                "SELECT 1 FROM d WHERE d_date = 'soon'", "trino", date_columns=["d_date"]
+            ),
+            "SELECT 1 FROM d WHERE d_date = 'soon'",
+        )
+
+    def test_a_date_column_beside_a_timestamp_column_is_left_alone(self):
+        self.assertEqual(
+            presto_family(
+                "SELECT 1 FROM d WHERE '2001-03-01' BETWEEN d_date AND ts",
+                "trino",
+                date_columns=["d_date"],
+                timestamp_columns=["ts"],
+            ),
+            "SELECT 1 FROM d WHERE '2001-03-01' BETWEEN d_date AND ts",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

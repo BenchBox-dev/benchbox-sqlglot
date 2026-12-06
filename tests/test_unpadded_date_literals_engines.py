@@ -23,6 +23,12 @@ ROWS = (
     "UNION ALL SELECT 3, CAST('1999-04-02' AS DATE) "
     "UNION ALL SELECT 4, CAST('1999-04-03' AS DATE)"
 )
+TIMESTAMP_ROWS = (
+    "SELECT 1 AS t_id, CAST('1999-02-01 05:00:00' AS TIMESTAMP) AS ts "
+    "UNION ALL SELECT 2, CAST('1999-02-01 06:00:00' AS TIMESTAMP) "
+    "UNION ALL SELECT 3, CAST('1999-04-02 23:00:00' AS TIMESTAMP) "
+    "UNION ALL SELECT 4, CAST('1999-04-03 00:00:00' AS TIMESTAMP)"
+)
 BOUNDED = (
     "SELECT d_id FROM ({rows}) AS t WHERE d BETWEEN {low} AND "
     "CAST('1999-2-01' AS DATE) + INTERVAL '60' DAY ORDER BY d_id"
@@ -46,11 +52,18 @@ CASES = {
         f"SELECT d_id FROM ({ROWS}) AS t WHERE d IN ('1999-2-1', '1999-4-2') ORDER BY d_id",
         [2, 3],
     ),
+    "string_compared_with_timestamp": (
+        f"SELECT t_id FROM ({TIMESTAMP_ROWS}) AS t "
+        "WHERE ts >= '1999-02-01 06:00:00' AND ts < '1999-04-03 00:00:00' ORDER BY t_id",
+        [2, 3],
+    ),
 }
 
 
 def translate(engine, sql):
-    tree = mark_date_columns(sqlglot.parse_one(sql, read="postgres"), ["d"])
+    tree = mark_date_columns(
+        sqlglot.parse_one(sql, read="postgres"), ["d"], timestamp_columns=["ts"]
+    )
     return tree.sql(engines.ENGINES[engine].dialect)
 
 
@@ -62,38 +75,17 @@ def normalise(rows):
 
 
 TIMESTAMP_AS_NUMBER = {"sqlite"}
-STRING_COMPARISON_CASES = {"string_low_bound", "string_compared_with_date", "string_in_list"}
-REJECTS_STRING_AGAINST_DATE = {"trino": "TYPE_MISMATCH"}
-PADDED = (("'1999-2-01'", "'1999-02-01'"), ("'1999-2-1'", "'1999-02-01'"))
+TIMESTAMP_CASES = {"cast_timestamp", "string_compared_with_timestamp"}
 
 
 class UnpaddedDateLiteralsMixin:
     engine = ""
 
-    def assert_rejected_padded_or_not(self, sql, rejection):
-        padded = sql
-        for unpadded, zero_padded in PADDED:
-            padded = padded.replace(unpadded, zero_padded)
-        with engines.connect(self.engine) as connection:
-            for text in (sql, padded):
-                translated = translate(self.engine, text)
-                with self.assertRaises(Exception) as raised:
-                    connection.execute(translated)
-                print(
-                    f"DATE-LITERAL-MATRIX engine={self.engine} case=string_against_date "
-                    f"value=rejected({rejection}) sql={translated}"
-                )
-                self.assertIn(rejection, str(raised.exception), translated)
-
     def run_case(self, name):
-        if name == "cast_timestamp" and self.engine in TIMESTAMP_AS_NUMBER:
+        if name in TIMESTAMP_CASES and self.engine in TIMESTAMP_AS_NUMBER:
             self.skipTest(f"{self.engine} has no timestamp type to read the literal as")
         sql, expected = CASES[name]
         translated = translate(self.engine, sql)
-        rejection = REJECTS_STRING_AGAINST_DATE.get(self.engine)
-        if rejection and name in STRING_COMPARISON_CASES:
-            self.assert_rejected_padded_or_not(sql, rejection)
-            return
         with engines.connect(self.engine) as connection:
             version = connection.execute(VERSION_SQL.get(self.engine, DEFAULT_VERSION_SQL))
             actual = normalise(connection.execute(translated))

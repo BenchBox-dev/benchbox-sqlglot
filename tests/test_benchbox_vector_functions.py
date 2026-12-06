@@ -160,5 +160,37 @@ class TestEquivalentOnDuckDB(unittest.TestCase):
         self.assertAlmostEqual(row[0], (4 + 1 + 9) ** 0.5, places=5)
 
 
+class TestPrestoFamily(unittest.TestCase):
+    def test_presto_sums_squared_differences(self):
+        self.assertEqual(
+            translate(f"SELECT {DISTANCE} AS d", "presto"),
+            "SELECT SQRT(REDUCE(ZIP_WITH(v.embedding, q.query_vector, (x, y) -> (x - y) * (x - y)), "
+            "CAST(0 AS DOUBLE), (s, x) -> s + x, s -> s)) AS d",
+        )
+
+    def test_trino_keeps_its_native_function(self):
+        self.assertEqual(
+            translate(f"SELECT {DISTANCE} AS d", "trino"),
+            "SELECT EUCLIDEAN_DISTANCE(v.embedding, q.query_vector) AS d",
+        )
+
+
+@requires_engine("duckdb")
+@requires_engine("trino")
+class TestPrestoDistanceOnTrino(unittest.TestCase):
+    """Trino reads Presto's lambda syntax, so the Presto formula runs there beside the native function."""
+
+    SQL = (
+        "SELECT list_distance(a, b) FROM "
+        "(SELECT [CAST(1 AS REAL), 2, 3] AS a, [CAST(3 AS REAL), 1, 6] AS b) AS t"
+    )
+
+    def test_formula_matches_duckdb(self):
+        expected = engines.execute("duckdb", self.SQL)[0][0]
+        actual = engines.execute("trino", translate(self.SQL, "presto"))[0][0]
+        self.assertAlmostEqual(actual, expected, places=5)
+        self.assertAlmostEqual(actual, (4 + 1 + 9) ** 0.5, places=5)
+
+
 if __name__ == "__main__":
     unittest.main()

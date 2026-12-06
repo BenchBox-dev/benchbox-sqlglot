@@ -167,33 +167,40 @@ def mark_date_columns(
     expression: E,
     date_columns: t.Iterable[str],
     copy: bool = True,
+    timestamp_columns: t.Iterable[str] = (),
 ) -> E:
-    """Record that the named columns hold dates, so a generator that needs types can use them.
+    """Record which columns hold dates or timestamps, so a generator that needs types can use them.
 
     SQLite keeps dates as text, so ``d_date + 5`` adds 5 to a number read from the text
     and ``DATE_TRUNC('month', d) = date_col`` compares a timestamp text with a date text.
     The SQLite generator writes the intended whole-day offsets and comparisons only for
-    operands it knows to be dates; without a schema that knowledge is this column set.
-    Source engines that need no type are unaffected, and the marking lives on the tree, so
-    pass the returned expression (not its SQL text) to the generator.
+    operands it knows to be dates. Presto and Trino do not convert a string literal compared
+    with a date or timestamp column, so their generators cast such literals only for operands
+    they know to be temporal. Without a schema that knowledge is these column sets. Source
+    engines that need no type are unaffected, and the marking lives on the tree, so pass the
+    returned expression (not its SQL text) to the generator.
 
-    Which columns hold dates is data the caller owns, for example from a schema.
+    Which columns hold dates and timestamps is data the caller owns, for example from a schema.
 
     Args:
         expression: the expression to mark.
         date_columns: names (case-insensitive, qualifier ignored) of the columns known
             to hold dates.
         copy: mark a copy instead of mutating ``expression``.
+        timestamp_columns: names (case-insensitive, qualifier ignored) of the columns known
+            to hold timestamps.
 
     Returns:
-        The expression with every matching column typed ``DATE``.
+        The expression with every matching column typed ``DATE`` or ``TIMESTAMP``.
     """
-    column_names = {name.lower() for name in date_columns}
+    types = {name.lower(): "timestamp" for name in timestamp_columns}
+    types.update({name.lower(): "date" for name in date_columns})
     if copy:
         expression = expression.copy()
     for column in expression.find_all(exp.Column):
-        if column.name.lower() in column_names:
-            column.type = exp.DataType.build("date")
+        kind = types.get(column.name.lower())
+        if kind is not None:
+            column.type = exp.DataType.build(kind)
     return expression
 
 
@@ -493,6 +500,108 @@ def flag_comparisons_to_boolean(
                     if use_is
                     else exp.EQ(this=column, expression=value)
                 )
+    return expression
+
+
+def expand_group_by_aliases(expression: E, input_columns: t.Iterable[str], copy: bool = True) -> E:
+    """Replace a ``GROUP BY`` reference to a ``SELECT`` alias with the aliased expression.
+
+    DuckDB, ClickHouse and others let ``GROUP BY day_part`` name an output alias; Presto and
+    Trino resolve ``GROUP BY`` names against input columns only and reject the query. An
+    unqualified ``GROUP BY`` column is expanded only when it is not an input column and an
+    alias of the same ``SELECT`` names it, so a name that is both an input column and an
+    alias keeps meaning the column, as it does in DuckDB. Input columns are the output names
+    of derived tables and CTEs in scope, plus ``input_columns`` for base tables, whose
+    columns are unknown without a schema. Aliases of aggregates and window functions are never
+    expanded.
+
+    Args:
+        expression: the expression to rewrite.
+        input_columns: names (case-insensitive) of the base-table columns the query reads.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    from sqlglot.optimizer.scope import Scope, traverse_scope
+
+    known = {name.lower() for name in input_columns}
+    if copy:
+        expression = expression.copy()
+    for scope in traverse_scope(expression):
+        select = scope.expression
+        group = select.args.get("group") if isinstance(select, exp.Select) else None
+        if not group:
+            continue
+        aliases: dict[str, exp.Expr] = {}
+        for projection in select.expressions:
+            if isinstance(projection, exp.Alias) and not projection.this.find(
+                exp.AggFunc, exp.Window
+            ):
+                aliases.setdefault(projection.alias.lower(), projection.this)
+        if not aliases:
+            continue
+        inputs = set(known)
+        for _, source in scope.selected_sources.values():
+            if isinstance(source, Scope) and isinstance(source.expression, exp.Query):
+                inputs.update(name.lower() for name in source.expression.named_selects)
+        for column in list(group.find_all(exp.Column)):
+            name = column.name.lower()
+            if (
+                column.table
+                or name in inputs
+                or name not in aliases
+                or column.find_ancestor(exp.Select) is not select
+            ):
+                continue
+            column.replace(aliases[name].copy())
+    return expression
+
+
+def backslash_group_references_to_dollar(expression: E, copy: bool = True) -> E:
+    """Rewrite ``\\N`` group references in ``REGEXP_REPLACE`` replacements as ``$N``.
+
+    ClickHouse, DuckDB and PostgreSQL write a group reference in the replacement as
+    ``\\1``; Presto and Trino (Java regular expressions) write ``$1`` and read ``\\1`` as
+    a literal ``1``, so the translated query returns different strings without an error.
+    In each string-literal replacement, ``\\N`` becomes ``$N``, PostgreSQL's whole-match ``\\&``
+    becomes ``$0``, an escaped backslash stays escaped and a literal ``$`` is escaped as ``\\$``.
+    Other replacements are unchanged, so the caller applies this only when the source dialect
+    uses backslash references.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for node in expression.find_all(exp.RegexpReplace):
+        replacement = node.args.get("replacement")
+        if not (isinstance(replacement, exp.Literal) and replacement.is_string):
+            continue
+        text, out, index = replacement.this, [], 0
+        while index < len(text):
+            char = text[index]
+            following = text[index + 1] if index + 1 < len(text) else ""
+            if char == "\\" and following.isdigit():
+                out.append(f"${following}")
+                index += 2
+            elif char == "\\" and following == "&":
+                out.append("$0")
+                index += 2
+            elif char == "\\" and following:
+                out.append(char + following)
+                index += 2
+            elif char == "$":
+                out.append("\\$")
+                index += 1
+            else:
+                out.append(char)
+                index += 1
+        node.set("replacement", exp.Literal.string("".join(out)))
     return expression
 
 
