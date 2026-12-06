@@ -438,15 +438,16 @@ def alias_qualified_projections(expression: E, top_level: bool = False, copy: bo
     for select in list(expression.find_all(exp.Select)):
         if not top_level and select.find_ancestor(exp.CTE, exp.Subquery) is None:
             continue
-        names = [projection.alias_or_name.lower() for projection in select.expressions]
+        names = [projection.unnest().alias_or_name.lower() for projection in select.expressions]
         for projection in list(select.expressions):
+            column = projection.unnest()
             if (
-                isinstance(projection, exp.Column)
-                and projection.table
-                and not isinstance(projection.this, exp.Star)
-                and names.count(projection.name.lower()) == 1
+                isinstance(column, exp.Column)
+                and column.table
+                and not isinstance(column.this, exp.Star)
+                and names.count(column.name.lower()) == 1
             ):
-                projection.replace(exp.Alias(this=projection.copy(), alias=projection.this.copy()))
+                projection.replace(exp.Alias(this=column.copy(), alias=column.this.copy()))
     return expression
 
 
@@ -732,3 +733,711 @@ def use_nulls_for_rollups(expression: E, copy: bool = True) -> E:
     if expression.find(exp.Rollup, exp.Cube, exp.GroupingSets) is None:
         return expression
     return add_query_settings(expression, {"group_by_use_nulls": 1}, copy=False)
+
+
+_NUMERIC_OPERANDS = (exp.Sum, exp.Count, exp.Avg, exp.Add, exp.Sub, exp.Mul, exp.Div)
+
+
+def _comparison_operand(node: exp.Expr) -> exp.Expr:
+    """Strip parentheses and a scalar subquery of one value; a ``MIN``/``MAX`` stays."""
+    node = node.unnest()
+    select = node.this if isinstance(node, exp.Subquery) else node
+    if isinstance(select, exp.Select) and len(select.expressions) == 1:
+        node = select.expressions[0]
+        node = node.this if isinstance(node, exp.Alias) else node
+    return node.unnest()
+
+
+def _is_numeric_operand(node: exp.Expr) -> bool:
+    node = _comparison_operand(node)
+    if isinstance(node, (exp.Max, exp.Min)):
+        node = node.this.unnest()
+    if isinstance(node, exp.Literal):
+        return not node.is_string
+    if isinstance(node, exp.Cast):
+        return node.to.is_type(*exp.DataType.NUMERIC_TYPES)
+    return isinstance(node, _NUMERIC_OPERANDS)
+
+
+def cast_compared_columns(expression: E, columns: t.Mapping[str, str], copy: bool = True) -> E:
+    """Cast named text columns that a comparison reads against a number.
+
+    DuckDB compares ``VARCHAR = BIGINT`` by casting the text to the number (``messageData = SUM(Value)``);
+    ClickHouse has no common type for ``String`` and ``Int64`` and fails. For each comparison
+    (``=``, ``<>``, ``<``, ``<=``, ``>``, ``>=``) with a named column on one side, directly, as the
+    single value of a scalar subquery or as the argument of ``MIN``/``MAX`` there, and a number on the
+    other (a numeric literal, a numeric ``CAST``, ``SUM``, ``COUNT``, ``AVG`` or arithmetic, also as the
+    value of a scalar subquery), the column is wrapped in ``CAST(col AS <type>)``. Under ``MIN``/``MAX``
+    the aggregate is cast, not its argument: DuckDB takes the text's minimum or maximum first
+    (``'9'`` > ``'10'``) and casts that. The cast is the one DuckDB performs, so a value that is not a
+    number fails there too. Other uses of the column are untouched.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: column name (case-insensitive, qualifier ignored) to the type to cast to.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    types = {name.lower(): exp.DataType.build(type_) for name, type_ in columns.items()}
+    if copy:
+        expression = expression.copy()
+    for comparison in list(expression.find_all(exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)):
+        for mine, other in (
+            (comparison.this, comparison.expression),
+            (comparison.expression, comparison.this),
+        ):
+            operand = _comparison_operand(mine)
+            column = operand.this.unnest() if isinstance(operand, (exp.Max, exp.Min)) else operand
+            if (
+                isinstance(column, exp.Column)
+                and column.name.lower() in types
+                and _is_numeric_operand(other)
+            ):
+                # The aggregate is cast, not its argument: DuckDB takes MIN/MAX of the text first.
+                operand.replace(exp.Cast(this=operand.copy(), to=types[column.name.lower()].copy()))
+                break
+    return expression
+
+
+def type_placeholders(
+    expression: E,
+    types: t.Mapping[str, str],
+    default: str | None = None,
+    copy: bool = True,
+) -> E:
+    """Give every named placeholder the ClickHouse type its ``{name:Type}`` form needs.
+
+    ClickHouse query parameters carry a type (``{batch_id:Int32}``); a placeholder parsed from
+    ``$batch_id`` has none, and the generator writes ``{batch_id: }``. Placeholders already typed are
+    left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        types: placeholder name to type, in any dialect's spelling of a column type (``INT``, ``DATE``).
+        default: the type of a placeholder that ``types`` does not name; such a placeholder raises
+            ``ValueError`` when this is ``None``.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for placeholder in expression.find_all(exp.Placeholder):
+        if placeholder.args.get("kind") or not placeholder.this or placeholder.args.get("jdbc"):
+            continue
+        type_ = types.get(placeholder.name, default)
+        if type_ is None:
+            raise ValueError(f"No type for placeholder {placeholder.name!r}")
+        kind = exp.DataType.build(type_)
+        kind.set("nullable", False)
+        placeholder.set("kind", kind)
+    return expression
+
+
+def wide_date_types(expression: E, copy: bool = True) -> E:
+    """Cast to ``Date32`` and ``DateTime64(6)`` where a cast names ``DATE`` or ``TIMESTAMP``.
+
+    ClickHouse ``Date`` covers 1970-01-01 to 2149-06-06 and ``DateTime`` 1970 to 2106 with whole seconds:
+    ``CAST('1800-01-01' AS Date)`` is silently 1970-01-01 and ``CAST('9999-12-31' AS Date)`` is
+    2149-06-06. ``Date32`` and ``DateTime64(6)`` keep the values DuckDB keeps (a microsecond
+    ``TIMESTAMP``): both hold 1800-01-01 and 9999-12-31 on ClickHouse 26.11 (older releases limit
+    ``Date32`` to 1900-2299 and clamp silently, so check the range on the target version). Every
+    ``CAST``/``TRY_CAST`` and typed literal (``DATE '1800-01-01'`` parses as a cast) to ``DATE`` or
+    ``TIMESTAMP`` is rewritten; columns declared in DDL are a type-map matter for the caller.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for cast in list(expression.find_all(exp.Cast, exp.TryCast)):
+        target = cast.args.get("to")
+        if not isinstance(target, exp.DataType) or target.expressions:
+            continue
+        if target.is_type(exp.DType.DATE):
+            wide = exp.DataType.build("Date32", dialect="clickhouse")
+        elif target.is_type(exp.DType.TIMESTAMP, exp.DType.TIMESTAMPNTZ):
+            wide = exp.DataType.build("DateTime64(6)", dialect="clickhouse")
+        else:
+            continue
+        wide.set("nullable", True)
+        cast.set("to", wide)
+    return expression
+
+
+_FRAME_AGGREGATES = (exp.Max, exp.Min, exp.Sum, exp.Count, exp.Avg, exp.ArgMax, exp.ArgMin)
+_INTERVAL_PART = re.compile(r"\s*([+-]?\d+)\s*(year|month|week|day)s?\s*", re.IGNORECASE)
+
+
+def _interval_parts(text: str) -> tuple[int, int] | None:
+    """``'1 year -1 day'`` as (months, days), or ``None`` when the text is anything else."""
+    months = days = position = 0
+    if not text.strip():
+        return None
+    while position < len(text):
+        match = _INTERVAL_PART.match(text, position)
+        if match is None:
+            return None
+        amount, unit = int(match.group(1)), match.group(2).lower()
+        months += amount * (12 if unit == "year" else 1) if unit in ("year", "month") else 0
+        days += amount * (7 if unit == "week" else 1) if unit in ("week", "day") else 0
+        position = match.end()
+    return months, days
+
+
+def _frame_start(offset: exp.Expr, key: exp.Expr) -> exp.Expr | None:
+    """``key - offset`` the way DuckDB computes the start of a ``RANGE`` frame, or ``None``."""
+    if isinstance(offset, exp.Literal) and not offset.is_string:
+        return exp.Sub(this=key.copy(), expression=offset.copy())
+    if not isinstance(offset, exp.Interval) or not isinstance(offset.this, exp.Literal):
+        return None
+    if offset.args.get("unit") is not None:
+        text = f"{offset.this.name} {offset.args['unit'].name}"
+    else:
+        text = offset.this.name
+    parts = _interval_parts(text)
+    if parts is None:
+        return None
+    months, days = parts
+    start = key.copy()
+    # months first (clamped at the end of a month), then days, as DuckDB subtracts an interval
+    for amount, units in ((months, ("YEAR", "MONTH")), (days, ("DAY",))):
+        if not amount:
+            continue
+        unit = units[0] if len(units) == 2 and amount % 12 == 0 else units[-1]
+        count = abs(amount) // 12 if unit == "YEAR" else abs(amount)
+        interval = exp.Interval(this=exp.Literal.number(count), unit=exp.var(unit))
+        start = (exp.Sub if amount > 0 else exp.Add)(this=start, expression=interval)
+    return start
+
+
+def range_windows_to_self_join(expression: E, copy: bool = True) -> E:
+    """Rewrite ``RANGE BETWEEN <offset> PRECEDING AND CURRENT ROW`` windows as a self-join with ``GROUP BY``.
+
+    ClickHouse accepts only constant numeric offsets in a ``RANGE`` frame, so a frame measured in
+    calendar time (``INTERVAL '1 year -1 day' PRECEDING``, 365 or 366 days) cannot run there; a
+    ``RANGE`` frame is not available for ``ARG_MAX``/``ARG_MIN`` windows on PostgreSQL either. A
+    ``SELECT`` over one table or CTE whose every window function is an ``AVG``, ``COUNT``, ``MAX``,
+    ``MIN``, ``SUM``, ``ARG_MAX`` or ``ARG_MIN`` over the same ``PARTITION BY ... ORDER BY key RANGE``
+    frame becomes::
+
+        WITH __w0 AS (SELECT *, ROW_NUMBER() OVER () AS __rid FROM <source> WHERE <where>)
+        SELECT <plain items over cur>, <aggregates over prev>
+        FROM __w0 AS cur JOIN __w0 AS prev
+          ON prev.<partition> IS NOT DISTINCT FROM cur.<partition>
+         AND prev.<key> <= cur.<key> AND prev.<key> >= <cur.key minus the offset>
+        GROUP BY cur.__rid, <plain items>
+
+    The frame of a row is the rows of its partition whose key lies in ``[key - offset, key]``, peers
+    included, which is what the join selects; the row itself always matches, so the inner join keeps
+    every row, and ``__rid`` makes duplicate rows distinct groups. The start of an interval frame is
+    computed as DuckDB does: months first (a 29 February start clamps to 28 February), then days, so
+    ``INTERVAL '1 year -1 day'`` is ``key - INTERVAL 1 YEAR + INTERVAL 1 DAY``.
+
+    The key and the partition columns must not be NULL where the window runs (a NULL key has only
+    NULL peers in a window, and a NULL never satisfies ``<=``). A ``SELECT`` that has joins, ``GROUP BY``,
+    ``HAVING``, ``DISTINCT``, ``ORDER BY``, ``LIMIT``, ``QUALIFY``, a window function in another clause,
+    a different window, another frame or a function outside the list is left alone, as is one whose
+    columns are qualified by anything but its single source. Window items must be aggregates (not
+    mixed with other columns).
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    counter = 0
+    for select in list(expression.find_all(exp.Select)):
+        if _rewrite_range_select(select, f"__w{counter}"):
+            counter += 1
+    return expression
+
+
+def _rewrite_range_select(select: exp.Select, cte_name: str) -> bool:
+    from_ = select.args.get("from_")
+    if (
+        from_ is None
+        or select.args.get("joins")
+        or any(
+            select.args.get(key)
+            for key in ("group", "having", "distinct", "order", "limit", "qualify", "offset")
+        )
+    ):
+        return False
+    windows = {
+        w.this.name.lower(): w
+        for w in select.args.get("windows") or []
+        if isinstance(w.this, exp.Identifier)
+    }
+    in_items = [w for item in select.expressions for w in item.find_all(exp.Window)]
+    if not in_items:
+        return False
+    allowed = {id(w) for w in in_items} | {id(w) for w in windows.values()}
+    if any(
+        id(w) not in allowed
+        for w in select.find_all(exp.Window)
+        if w.find_ancestor(exp.Select) is select
+    ):
+        return False
+
+    spec_of = None
+    for window in in_items:
+        definition = (
+            windows.get(window.args["alias"].name.lower()) if window.args.get("alias") else window
+        )
+        if definition is None or not isinstance(window.this, _FRAME_AGGREGATES):
+            return False
+        signature = (
+            tuple(p.sql() for p in definition.args.get("partition_by") or []),
+            definition.args["order"].sql() if definition.args.get("order") else None,
+            definition.args["spec"].sql() if definition.args.get("spec") else None,
+        )
+        if spec_of is None:
+            spec_of = (definition, signature)
+        elif spec_of[1] != signature:
+            return False
+    assert spec_of is not None
+    definition = spec_of[0]
+    order = definition.args.get("order")
+    spec = definition.args.get("spec")
+    if (
+        order is None
+        or len(order.expressions) != 1
+        or order.expressions[0].args.get("desc")
+        or spec is None
+        or spec.args.get("kind") != "RANGE"
+        or spec.args.get("start_side") != "PRECEDING"
+        or str(spec.args.get("end")).upper() != "CURRENT ROW"
+        or spec.args.get("end_side")
+        or definition.args.get("alias")
+    ):
+        return False
+
+    source_alias = from_.this.alias_or_name.lower()
+
+    def qualify(node: exp.Expr, side: str) -> exp.Expr | None:
+        node = node.copy()
+        holder = exp.Paren(this=node)
+        for column in list(holder.find_all(exp.Column)):
+            if column.table and column.table.lower() != source_alias:
+                return None
+            column.set("table", exp.to_identifier(side))
+        return holder.this
+
+    key = order.expressions[0].this
+    cur_key, prev_key = qualify(key, "cur"), qualify(key, "prev")
+    start = _frame_start(spec.args["start"], cur_key) if cur_key is not None else None
+    if cur_key is None or prev_key is None or start is None:
+        return False
+    conditions: list[exp.Expr] = []
+    for part in definition.args.get("partition_by") or []:
+        cur_part, prev_part = qualify(part, "cur"), qualify(part, "prev")
+        if cur_part is None or prev_part is None:
+            return False
+        conditions.append(exp.Paren(this=exp.NullSafeEQ(this=prev_part, expression=cur_part)))
+    conditions.append(exp.LTE(this=prev_key.copy(), expression=cur_key.copy()))
+    conditions.append(exp.GTE(this=prev_key.copy(), expression=start))
+
+    items: list[exp.Expr] = []
+    group: list[exp.Expr] = [exp.column("__rid", table="cur")]
+    for item in select.expressions:
+        if isinstance(item, exp.Star) or (
+            isinstance(item, exp.Column) and isinstance(item.this, exp.Star)
+        ):
+            return False
+        name = item.alias_or_name
+        body = item.this if isinstance(item, exp.Alias) else item
+        if body.find(exp.Window):
+            rewritten = body.copy()
+            for window in list(rewritten.find_all(exp.Window)):
+                aggregate = qualify(window.this, "prev")
+                if aggregate is None:
+                    return False
+                if window is rewritten:
+                    rewritten = aggregate
+                else:
+                    window.replace(aggregate)
+            if any(
+                not column.find_ancestor(exp.AggFunc) for column in rewritten.find_all(exp.Column)
+            ):
+                return False
+            items.append(exp.alias_(rewritten, name) if name else rewritten)
+        else:
+            plain = qualify(body, "cur")
+            if plain is None:
+                return False
+            group.append(plain.copy())
+            items.append(exp.alias_(plain, name) if name else plain)
+
+    base = exp.select("*").from_(from_.this.copy())
+    base.select(exp.alias_(exp.Window(this=exp.RowNumber()), "__rid"), copy=False)
+    if select.args.get("where"):
+        base.set("where", select.args["where"].copy())
+    rewritten_select = exp.select(*items).from_(
+        exp.Table(
+            this=exp.to_identifier(cte_name), alias=exp.TableAlias(this=exp.to_identifier("cur"))
+        )
+    )
+    rewritten_select.set(
+        "joins",
+        [
+            exp.Join(
+                this=exp.Table(
+                    this=exp.to_identifier(cte_name),
+                    alias=exp.TableAlias(this=exp.to_identifier("prev")),
+                ),
+                on=exp.and_(*conditions, copy=False),
+            )
+        ],
+    )
+    rewritten_select.set("group", exp.Group(expressions=group))
+    with_ = select.args.get("with_")
+    cte = exp.CTE(this=base, alias=exp.TableAlias(this=exp.to_identifier(cte_name)))
+    if with_ is not None:
+        rewritten_select.set("with_", with_.copy())
+        rewritten_select.args["with_"].append("expressions", cte)
+    else:
+        rewritten_select.set("with_", exp.With(expressions=[cte]))
+    for key in list(select.args):
+        select.set(key, None)
+    for key, value in list(rewritten_select.args.items()):
+        select.set(key, value)
+    return True
+
+
+def ignore_nulls_to_array_agg(expression: E, copy: bool = True) -> E:
+    """Rewrite ``FIRST_VALUE``/``LAST_VALUE(x IGNORE NULLS) OVER w`` for PostgreSQL, which has no ``IGNORE NULLS``.
+
+    The last non-NULL value of the frame is the last element of the frame's non-NULL values:
+    ``(ARRAY_AGG(x) FILTER (WHERE x IS NOT NULL) OVER w)[ARRAY_LENGTH(ARRAY_AGG(x) FILTER (WHERE x IS
+    NOT NULL) OVER w, 1)]`` (the first is element 1). An empty frame gives an empty array, whose length
+    is NULL, so the result is NULL, as with ``IGNORE NULLS``. The window, named or inline, is copied
+    unchanged. ``ARRAY_AGG`` builds an array of the frame for every row, which is quadratic in the
+    partition size for a growing frame.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for window in list(expression.find_all(exp.Window)):
+        ignoring = window.this
+        if not isinstance(ignoring, exp.IgnoreNulls) or not isinstance(
+            ignoring.this, (exp.FirstValue, exp.LastValue)
+        ):
+            continue
+        value = ignoring.this.this
+
+        def values(window: exp.Window = window, value: exp.Expr = value) -> exp.Window:
+            aggregate = exp.Filter(
+                this=exp.ArrayAgg(this=value.copy()),
+                expression=exp.Where(
+                    this=exp.Not(this=exp.Is(this=value.copy(), expression=exp.null()))
+                ),
+            )
+            framed = window.copy()
+            framed.set("this", aggregate)
+            return framed
+
+        if isinstance(ignoring.this, exp.LastValue):
+            index: exp.Expr = exp.ArraySize(this=values(), expression=exp.Literal.number(1))
+        else:
+            index = exp.Literal.number(1)
+        window.replace(exp.Bracket(this=exp.Paren(this=values()), expressions=[index], offset=1))
+    return expression
+
+
+def _ordered_output_names(
+    query: exp.Expr, columns: t.Mapping[str, t.Sequence[str]]
+) -> list[str] | None:
+    node = query
+    while isinstance(node, exp.Subquery):
+        node = node.this
+    if not isinstance(node, exp.Select):
+        return None
+    names: list[str] = []
+    for projection in node.expressions:
+        star = projection.this if isinstance(projection, exp.Column) else projection
+        if not isinstance(star, exp.Star):
+            names.append(projection.alias_or_name)
+            continue
+        excluded = {column.name.lower() for column in star.args.get("except_") or []}
+        sources: dict[str, exp.Expr] = {}
+        from_ = node.args.get("from_")
+        if from_ is not None:
+            sources[from_.this.alias_or_name] = from_.this
+        for join in node.args.get("joins") or []:
+            sources[join.this.alias_or_name] = join.this
+        if isinstance(projection, exp.Column):
+            sources = {k: v for k, v in sources.items() if k.lower() == projection.table.lower()}
+        for source in sources.values():
+            listed = _source_columns(source, columns)
+            if listed is None:
+                return None
+            names.extend(name for name in listed if name.lower() not in excluded)
+    return names
+
+
+def _source_columns(source: exp.Expr, columns: t.Mapping[str, t.Sequence[str]]) -> list[str] | None:
+    if isinstance(source, exp.Subquery):
+        return _ordered_output_names(source, columns)
+    if isinstance(source, exp.Table) and isinstance(source.this, exp.Identifier):
+        name = source.name.lower()
+        for known, listed in columns.items():
+            if known.lower() == name:
+                return list(listed)
+        ancestor: exp.Expr | None = source
+        while ancestor is not None:
+            with_ = ancestor.args.get("with_") if isinstance(ancestor, exp.Query) else None
+            for cte in with_.expressions if with_ is not None else []:
+                if cte.alias_or_name.lower() == name:
+                    return _ordered_output_names(cte.this, columns)
+            ancestor = ancestor.parent
+    return None
+
+
+def expand_star_exclude(
+    expression: E, columns: t.Mapping[str, t.Sequence[str]], copy: bool = True
+) -> E:
+    """Write ``* EXCLUDE (a, b)`` and ``t.* EXCLUDE (a)`` as the explicit column list.
+
+    For engines without ``EXCLUDE``/``EXCEPT`` on a star (PostgreSQL). The columns of a table come from
+    ``columns`` (table name to its column names in table order, like ``update_to_rebuild``); a ``WITH``
+    entry or a derived table is read from its own select list when that names every output. A bare
+    ``*`` over several sources expands each source in order, qualified by its alias; over one source the
+    columns are unqualified. A ``*`` with ``REPLACE`` or ``RENAME``, a source with unknown columns, or an
+    excluded name that is not a column raises ``ValueError``.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: table name (case-insensitive) to its columns in order.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    # inner selects first, so an outer ``*`` can read the names an inner one expanded to
+    for select in reversed(list(expression.find_all(exp.Select))):
+        for projection in list(select.expressions):
+            star = projection.this if isinstance(projection, exp.Column) else projection
+            if not isinstance(star, exp.Star) or not star.args.get("except_"):
+                continue
+            if star.args.get("replace") or star.args.get("rename"):
+                raise ValueError("Star with REPLACE or RENAME cannot be expanded")
+            excluded = {column.name.lower() for column in star.args["except_"]}
+            sources: dict[str, exp.Expr] = {}
+            from_ = select.args.get("from_")
+            if from_ is not None:
+                sources[from_.this.alias_or_name] = from_.this
+            for join in select.args.get("joins") or []:
+                sources[join.this.alias_or_name] = join.this
+            if isinstance(projection, exp.Column):
+                chosen = {k: v for k, v in sources.items() if k.lower() == projection.table.lower()}
+            else:
+                chosen = sources
+            qualified = len(sources) > 1 or isinstance(projection, exp.Column)
+            expanded: list[exp.Expr] = []
+            for alias, source in chosen.items():
+                names = _source_columns(source, columns)
+                if names is None:
+                    raise ValueError(f"Unknown columns for {alias!r}")
+                known = {name.lower() for name in names}
+                if not excluded <= known and len(chosen) == 1:
+                    raise ValueError(f"{sorted(excluded - known)} are not columns of {alias!r}")
+                for name in names:
+                    if name.lower() not in excluded:
+                        expanded.append(exp.column(name, table=alias if qualified else None))
+            if not chosen:
+                raise ValueError("Star source not found")
+            index = select.expressions.index(projection)
+            select.set(
+                "expressions",
+                [*select.expressions[:index], *expanded, *select.expressions[index + 1 :]],
+            )
+    return expression
+
+
+def try_cast_to_input_check(expression: E, copy: bool = True) -> E:
+    """Rewrite ``TRY_CAST(x AS T)`` as ``CASE WHEN pg_input_is_valid(CAST(x AS TEXT), 'T') THEN CAST(x AS T) END``.
+
+    PostgreSQL's ``CAST`` raises on a bad value where ``TRY_CAST`` gives NULL; ``pg_input_is_valid``
+    (PostgreSQL 16 and later) reports whether the text form of a value is valid input for a type, so the
+    cast runs only on values it accepts. A NULL stays NULL. The check reads the text of ``x``, so use it
+    for casts from text (a number cast to another numeric type, ``3.7`` to ``INT``, is rejected where
+    the cast would round). "Valid" is PostgreSQL's input syntax, not DuckDB's: ``'1e3'`` and ``'12.5'``
+    are NULL for ``BIGINT`` (DuckDB gives 1000 and 13) and ``'20200131'`` is a ``DATE`` (DuckDB gives
+    NULL). ``tests/test_benchbox_tpcdi_postgres_engines.py`` runs it on PostgreSQL 16 for ``BIGINT``,
+    ``DATE`` and ``DECIMAL(15, 5)`` text inputs; other target types are not verified.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for cast in list(expression.find_all(exp.TryCast)):
+        target = cast.args["to"]
+        type_name = target.sql("postgres")
+        check = exp.Anonymous(
+            this="pg_input_is_valid",
+            expressions=[
+                exp.cast(cast.this.copy(), exp.DType.TEXT),
+                exp.Literal.string(type_name),
+            ],
+        )
+        safe = exp.Case(
+            ifs=[exp.If(this=check, true=exp.Cast(this=cast.this.copy(), to=target.copy()))]
+        )
+        cast.replace(safe)
+    return expression
+
+
+def create_or_replace_table_to_drop_create(
+    expression: E, dialect: str = "postgres", copy: bool = True
+) -> exp.Expr:
+    """Rewrite ``CREATE OR REPLACE TABLE t AS q`` as ``DROP TABLE IF EXISTS t`` and ``CREATE TABLE t AS q``.
+
+    PostgreSQL has no ``CREATE OR REPLACE TABLE``. The two statements are returned as one
+    ``Command`` holding both, separated by ``;``, written in ``dialect``, so apply this rewrite last and
+    run the pair in one transaction when readers must not see the table missing. Other statements, and a
+    ``CREATE TABLE`` without ``OR REPLACE`` or without a query, are returned unchanged.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the dialect the two statements are written in.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The two statements as one expression, or ``expression``.
+    """
+    if copy:
+        expression = expression.copy()
+    if (
+        not isinstance(expression, exp.Create)
+        or not expression.args.get("replace")
+        or str(expression.args.get("kind")).upper() != "TABLE"
+        or expression.args.get("expression") is None
+    ):
+        return expression
+    drop = exp.Drop(tables=[expression.this.copy()], kind="TABLE", exists=True)
+    expression.set("replace", None)
+    statements = f"{drop.sql(dialect)}; {expression.sql(dialect)}"
+    return exp.Command(
+        this=statements.split(" ", 1)[0], expression=" " + statements.split(" ", 1)[1]
+    )
+
+
+def arg_extremes_to_array_agg(expression: E, copy: bool = True) -> E:
+    """Rewrite aggregate ``ARG_MAX(v, k)`` / ``ARG_MIN(v, k)`` as an ordered ``ARRAY_AGG`` element for PostgreSQL.
+
+    ``(ARRAY_AGG(v ORDER BY k DESC) FILTER (WHERE v IS NOT NULL AND k IS NOT NULL))[1]`` (``ASC`` for
+    ``ARG_MIN``): the value of the row with the extreme key among the rows where neither is NULL, which
+    is DuckDB's rule. An existing ``FILTER`` is kept in the same condition. A window ``ARG_MAX``, which
+    PostgreSQL cannot order, is left for ``range_windows_to_self_join``; an ``ARG_MAX`` with a row count
+    is left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for node in list(expression.find_all(exp.ArgMax, exp.ArgMin)):
+        if node.args.get("count") or isinstance(node.parent, exp.Window):
+            continue
+        value, key = node.this, node.expression
+        present = exp.and_(
+            exp.Not(this=exp.Is(this=value.copy(), expression=exp.null())),
+            exp.Not(this=exp.Is(this=key.copy(), expression=exp.null())),
+            copy=False,
+        )
+        target: exp.Expr = node
+        if isinstance(node.parent, exp.Filter) and node.parent.this is node:
+            target = node.parent
+            present = exp.and_(node.parent.expression.this.copy(), present, copy=False)
+        ordered = exp.Ordered(this=key.copy(), desc=isinstance(node, exp.ArgMax))
+        aggregate = exp.Filter(
+            this=exp.ArrayAgg(this=exp.Order(this=value.copy(), expressions=[ordered])),
+            expression=exp.Where(this=present),
+        )
+        target.replace(
+            exp.Bracket(
+                this=exp.Paren(this=aggregate), expressions=[exp.Literal.number(1)], offset=1
+            )
+        )
+    return expression
+
+
+def regexp_extract_to_regexp_match(expression: E, copy: bool = True) -> E:
+    """Rewrite ``REGEXP_EXTRACT(s, p, n)`` for PostgreSQL as an element of ``REGEXP_MATCH``.
+
+    ``CASE WHEN s IS NULL THEN NULL ELSE COALESCE((REGEXP_MATCH(s, p))[n], '') END``: PostgreSQL returns
+    the capture groups as an array (NULL when nothing matches), DuckDB returns ``''`` for no match and
+    NULL for a NULL ``s``. Group 0 (the whole match) captures the whole pattern as group 1, which
+    needs a string-literal pattern. A call with a position, occurrence, flags, a group that is not an
+    integer literal, or a non-literal pattern at group 0 is left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for node in list(expression.find_all(exp.RegexpExtract)):
+        group = node.args.get("group")
+        pattern = node.expression
+        number = int(group.name) if isinstance(group, exp.Literal) and group.is_int else None
+        if group is None:
+            number = 0
+        if (
+            number is None
+            or any(node.args.get(key) for key in ("position", "occurrence", "parameters"))
+            or (number == 0 and not pattern.is_string)
+        ):
+            continue
+        if number == 0:
+            pattern = exp.Literal.string(f"({pattern.name})")
+            number = 1
+        match = exp.Bracket(
+            this=exp.Paren(
+                this=exp.Anonymous(
+                    this="regexp_match", expressions=[node.this.copy(), pattern.copy()]
+                )
+            ),
+            expressions=[exp.Literal.number(number)],
+            offset=1,
+        )
+        replacement = exp.Case(
+            ifs=[
+                exp.If(this=exp.Is(this=node.this.copy(), expression=exp.null()), true=exp.null())
+            ],
+            default=exp.Coalesce(this=match, expressions=[exp.Literal.string("")]),
+        )
+        node.replace(replacement)
+    return expression

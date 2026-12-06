@@ -978,6 +978,39 @@
       "reason": "use_nulls_for_rollups in engine_rewrites.py (an original file, so no patch is needed) sets group_by_use_nulls = 1 on ClickHouse queries with ROLLUP, CUBE or GROUPING SETS so rolled-up keys are NULL, not '' or 0. Tests run a Q5-shaped rollup and TPC-H Q6 with fold_between_literal_arithmetic on chDB against DuckDB (downstream/ENGINE-GAPS.md)."
     },
     {
+      "id": "clickhouse-parse-date-time",
+      "source": "0b6cd2bd66e5c2c2dcea95bb4444bc020dc14c1b",
+      "status": "carried",
+      "upstream_state": "not_offered",
+      "upstream_reason": "The ClickHouse generator writes a parsed StrToTime as STR_TO_TIME, which is not a ClickHouse function; no upstream issue exists yet and the fix is one line, so it is a candidate to offer.",
+      "depends": [],
+      "paths": [
+        "sqlglot/generators/clickhouse.py",
+        "tests/dialects/test_clickhouse.py"
+      ],
+      "tests": [
+        "tests.dialects.test_clickhouse"
+      ],
+      "reason": "strptime (StrToTime) is written as parseDateTime(s, fmt), with the ClickHouse minute spelling %i from the existing time mapping, where it was written as the nonexistent STR_TO_TIME. The TPC-DI ETL parses FinWire timestamps this way; the execution test in tests/test_benchbox_tpcdi_engines.py runs it on chDB.",
+      "patch": "downstream/patches/clickhouse-parse-date-time.patch"
+    },
+    {
+      "id": "tpcdi-postgres-engines",
+      "source": "478a19e4fdb6f554d9a2062d17445e06ae55a687",
+      "status": "original",
+      "depends": [
+        "real-engine-ci",
+        "engine-rewrites"
+      ],
+      "paths": [
+        "tests/test_benchbox_tpcdi_postgres_engines.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_tpcdi_postgres_engines"
+      ],
+      "reason": "try_cast_to_input_check executed on PostgreSQL 16 for BIGINT, DATE and DECIMAL(15, 5) text inputs (an invalid value gives NULL, PostgreSQL's own input syntax decides), with the inputs where PostgreSQL and DuckDB's TRY_CAST disagree asserted on both engines; skipped without a PostgreSQL server."
+    },
+    {
       "id": "postgres-round-inputs",
       "source": "ec72a02281f9aa5130eb23c65451cfc0032feb63",
       "status": "original",

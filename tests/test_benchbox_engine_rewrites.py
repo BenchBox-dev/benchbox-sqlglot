@@ -5,11 +5,21 @@ from sqlglot import parse_one
 from sqlglot.benchbox.engine_rewrites import (
     add_derived_table_aliases,
     add_query_settings,
+    arg_extremes_to_array_agg,
+    cast_compared_columns,
     correlated_exists_to_in,
+    create_or_replace_table_to_drop_create,
     decimal_zero_literals,
     exact_decimal_quotients,
+    expand_star_exclude,
+    ignore_nulls_to_array_agg,
     lowercase_identifiers,
     qualify_order_by_columns,
+    range_windows_to_self_join,
+    regexp_extract_to_regexp_match,
+    try_cast_to_input_check,
+    type_placeholders,
+    wide_date_types,
 )
 from sqlglot.benchbox.rewrites import safe_division
 
@@ -466,6 +476,246 @@ class TestExactDecimalQuotients(unittest.TestCase):
         self.assertEqual(tree.sql("duckdb"), original)
         exact_decimal_quotients(tree, copy=False)
         self.assertIn("//", tree.sql("duckdb"))
+
+
+def duckdb_to(dialect, func, sql, *args, **kwargs):
+    return func(parse_one(sql, read="duckdb"), *args, **kwargs).sql(dialect)
+
+
+class TestClickHouseTpcdiRewrites(unittest.TestCase):
+    def test_wide_date_types_cast_dates_and_timestamps(self):
+        self.assertEqual(
+            duckdb_to(
+                "clickhouse",
+                wide_date_types,
+                "SELECT CAST(x AS DATE), DATE '1800-01-01', CAST(y AS TIMESTAMP), "
+                "TRY_CAST(z AS TIMESTAMP), CAST(w AS DECIMAL(8, 2)), CAST(v AS TIMESTAMPTZ)",
+            ),
+            "SELECT CAST(x AS Nullable(Date32)), CAST('1800-01-01' AS Nullable(Date32)), "
+            "CAST(y AS Nullable(DateTime64(6))), CAST(z AS Nullable(DateTime64(6))), "
+            "CAST(w AS Nullable(Decimal(8, 2))), CAST(v AS Nullable(DateTime))",
+        )
+
+    def test_type_placeholders(self):
+        self.assertEqual(
+            duckdb_to(
+                "clickhouse",
+                type_placeholders,
+                "SELECT $batch_id, $p FROM t WHERE c = $batch_id",
+                {"batch_id": "INT"},
+                default="VARCHAR",
+            ),
+            "SELECT {batch_id: Int32}, {p: String} FROM t WHERE c = {batch_id: Int32}",
+        )
+        with self.assertRaisesRegex(ValueError, "No type for placeholder 'p'"):
+            type_placeholders(parse_one("SELECT $p", read="duckdb"), {})
+
+    def test_strptime_is_parse_date_time(self):
+        self.assertEqual(
+            parse_one(
+                "SELECT strptime(l, '%Y%m%d'), strptime(l, '%Y%m%d-%H%M%S')", read="duckdb"
+            ).sql("clickhouse"),
+            "SELECT parseDateTime(l, '%Y%m%d'), parseDateTime(l, '%Y%m%d-%H%i%S')",
+        )
+
+    def test_text_columns_compared_with_numbers_are_cast(self):
+        self.assertEqual(
+            duckdb_to(
+                "duckdb",
+                cast_compared_columns,
+                "SELECT 1 FROM t WHERE (SELECT messageData FROM m WHERE m.b = 1) = (SELECT SUM(v) FROM a) "
+                "AND t.messageData = 5 AND t.messageData = 'x' AND messageData = other "
+                "AND messageData <> COUNT(*)",
+                {"MESSAGEDATA": "BIGINT"},
+            ),
+            "SELECT 1 FROM t WHERE (SELECT CAST(messageData AS BIGINT) FROM m WHERE m.b = 1) = "
+            "(SELECT SUM(v) FROM a) AND CAST(t.messageData AS BIGINT) = 5 AND t.messageData = 'x' "
+            "AND messageData = other AND CAST(messageData AS BIGINT) <> COUNT(*)",
+        )
+
+    def test_lowercase_identifiers_reach_ddl_etl_and_audit_shapes(self):
+        for sql, expected in (
+            (
+                "CREATE TABLE DimBroker (SK_BrokerID BIGINT NOT NULL, IsCurrent BOOLEAN)",
+                "CREATE TABLE dimbroker (sk_brokerid Nullable(Int64) NOT NULL, iscurrent Nullable(Bool))",
+            ),
+            (
+                "INSERT INTO DImessages (BatchID, MessageText) SELECT BatchID, MessageText FROM Audit AS A",
+                "INSERT INTO dimessages (batchid, messagetext) SELECT batchid, messagetext FROM audit AS a",
+            ),
+            (
+                "SELECT 'Test' AS Test, (SELECT MAX(Value) FROM Audit WHERE BatchID = A.BatchID) AS Result "
+                "FROM Audit AS A",
+                "SELECT 'Test' AS test, (SELECT MAX(value) FROM audit WHERE batchid = a.batchid) AS result "
+                "FROM audit AS a",
+            ),
+        ):
+            with self.subTest(sql):
+                self.assertEqual(
+                    duckdb_to("clickhouse", lowercase_identifiers, sql, [".*"]), expected
+                )
+
+    def test_interval_frame_becomes_a_self_join(self):
+        self.assertEqual(
+            duckdb_to(
+                "duckdb",
+                range_windows_to_self_join,
+                "SELECT d, max(h) OVER w AS hi, count(*) OVER w AS c FROM t WHERE b = 1 "
+                "WINDOW w AS (PARTITION BY s ORDER BY d RANGE BETWEEN INTERVAL '1 year -1 day' "
+                "PRECEDING AND CURRENT ROW)",
+            ),
+            "WITH __w0 AS (SELECT *, ROW_NUMBER() OVER () AS __rid FROM t WHERE b = 1) "
+            "SELECT cur.d AS d, MAX(prev.h) AS hi, COUNT(*) AS c FROM __w0 AS cur JOIN __w0 AS prev "
+            "ON (prev.s IS NOT DISTINCT FROM cur.s) AND prev.d <= cur.d AND "
+            "prev.d >= cur.d - INTERVAL 1 YEAR + INTERVAL 1 DAY GROUP BY cur.__rid, cur.d",
+        )
+
+    def test_numeric_frame_offset(self):
+        self.assertEqual(
+            duckdb_to(
+                "duckdb",
+                range_windows_to_self_join,
+                "SELECT d, sum(h) OVER (ORDER BY d RANGE BETWEEN 7 PRECEDING AND CURRENT ROW) AS s7 FROM t",
+            ),
+            "WITH __w0 AS (SELECT *, ROW_NUMBER() OVER () AS __rid FROM t) "
+            "SELECT cur.d AS d, SUM(prev.h) AS s7 FROM __w0 AS cur JOIN __w0 AS prev "
+            "ON prev.d <= cur.d AND prev.d >= cur.d - 7 GROUP BY cur.__rid, cur.d",
+        )
+
+    def test_windows_outside_the_contract_are_left_alone(self):
+        frame = "RANGE BETWEEN 7 PRECEDING AND CURRENT ROW"
+        for sql in (
+            "SELECT d, max(h) OVER (ORDER BY d ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) FROM t",
+            f"SELECT d, max(h) OVER (ORDER BY d {frame}) + d FROM t",
+            f"SELECT d, max(h) OVER (ORDER BY d {frame}), min(h) OVER (ORDER BY d) FROM t",
+            f"SELECT x.d, max(h) OVER (ORDER BY d {frame}) FROM t x JOIN u ON TRUE",
+            f"SELECT d, first_value(h) OVER (ORDER BY d {frame}) FROM t",
+            f"SELECT DISTINCT d, max(h) OVER (ORDER BY d {frame}) FROM t",
+            "SELECT d, max(h) OVER (ORDER BY d DESC RANGE BETWEEN 7 PRECEDING AND CURRENT ROW) FROM t",
+        ):
+            with self.subTest(sql):
+                self.assertEqual(
+                    duckdb_to("duckdb", range_windows_to_self_join, sql),
+                    parse_one(sql, read="duckdb").sql("duckdb"),
+                )
+
+    def test_range_rewrite_in_place_for_a_root_select(self):
+        tree = parse_one(
+            "SELECT d, max(h) OVER (ORDER BY d RANGE BETWEEN 7 PRECEDING AND CURRENT ROW) AS m FROM t",
+            read="duckdb",
+        )
+        before = tree.sql("duckdb")
+        range_windows_to_self_join(tree)
+        self.assertEqual(tree.sql("duckdb"), before)
+        range_windows_to_self_join(tree, copy=False)
+        self.assertIn("__rid", tree.sql("duckdb"))
+
+
+class TestPostgresTpcdiRewrites(unittest.TestCase):
+    def test_ignore_nulls_becomes_an_array_element(self):
+        self.assertEqual(
+            duckdb_to(
+                "postgres",
+                ignore_nulls_to_array_agg,
+                "SELECT last_value(x IGNORE NULLS) OVER w AS a, "
+                "first_value(x IGNORE NULLS) OVER (PARTITION BY g ORDER BY i) AS b FROM t "
+                "WINDOW w AS (PARTITION BY g ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+            ),
+            "SELECT (ARRAY_AGG(x) FILTER(WHERE NOT x IS NULL) OVER w)"
+            "[ARRAY_LENGTH(ARRAY_AGG(x) FILTER(WHERE NOT x IS NULL) OVER w, 1)] AS a, "
+            "(ARRAY_AGG(x) FILTER(WHERE NOT x IS NULL) OVER (PARTITION BY g ORDER BY i))[1] AS b "
+            "FROM t WINDOW w AS (PARTITION BY g ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+        )
+
+    def test_star_exclude_is_expanded_from_the_columns_given(self):
+        columns = {"t": ["a", "filename", "b"], "u": ["c"]}
+        for sql, expected in (
+            ("SELECT * EXCLUDE (filename), 1 AS z FROM t", "SELECT a, b, 1 AS z FROM t"),
+            (
+                "SELECT x.* EXCLUDE (a) FROM t AS x JOIN u ON TRUE",
+                "SELECT x.filename, x.b FROM t AS x JOIN u ON TRUE",
+            ),
+            (
+                "WITH c AS (SELECT * EXCLUDE (b) FROM t), d AS (SELECT *, 1 AS n FROM c) "
+                "SELECT * EXCLUDE (n) FROM d",
+                "WITH c AS (SELECT a, filename FROM t), d AS (SELECT *, 1 AS n FROM c) SELECT a, filename FROM d",
+            ),
+        ):
+            with self.subTest(sql):
+                self.assertEqual(duckdb_to("postgres", expand_star_exclude, sql, columns), expected)
+
+    def test_star_exclude_refuses_what_it_cannot_expand(self):
+        for sql, message in (
+            ("SELECT * EXCLUDE (a) FROM unknown", "Unknown columns"),
+            ("SELECT * EXCLUDE (zzz) FROM t", "not columns"),
+            ("SELECT * EXCLUDE (a) REPLACE (1 AS b) FROM t", "REPLACE or RENAME"),
+        ):
+            with self.subTest(sql), self.assertRaisesRegex(ValueError, message):
+                expand_star_exclude(parse_one(sql, read="duckdb"), {"t": ["a", "b"]})
+
+    def test_try_cast_checks_the_text_form_first(self):
+        self.assertEqual(
+            duckdb_to(
+                "postgres",
+                try_cast_to_input_check,
+                "SELECT TRY_CAST(x AS BIGINT), TRY_CAST(y AS DECIMAL(8, 2)) FROM t",
+            ),
+            "SELECT CASE WHEN PG_INPUT_IS_VALID(CAST(x AS TEXT), 'BIGINT') THEN CAST(x AS BIGINT) END, "
+            "CASE WHEN PG_INPUT_IS_VALID(CAST(y AS TEXT), 'DECIMAL(8, 2)') "
+            "THEN CAST(y AS DECIMAL(8, 2)) END FROM t",
+        )
+
+    def test_create_or_replace_table_becomes_drop_and_create(self):
+        self.assertEqual(
+            duckdb_to(
+                "postgres",
+                create_or_replace_table_to_drop_create,
+                "CREATE OR REPLACE TABLE x AS SELECT 1 AS a",
+            ),
+            "DROP TABLE IF EXISTS x; CREATE TABLE x AS SELECT 1 AS a",
+        )
+        for sql in (
+            "CREATE TABLE x AS SELECT 1",
+            "CREATE OR REPLACE VIEW v AS SELECT 1",
+            "SELECT 1",
+        ):
+            self.assertEqual(
+                duckdb_to("postgres", create_or_replace_table_to_drop_create, sql),
+                parse_one(sql, read="duckdb").sql("postgres"),
+            )
+
+    def test_arg_extremes_become_ordered_array_elements(self):
+        self.assertEqual(
+            duckdb_to(
+                "postgres",
+                arg_extremes_to_array_agg,
+                "SELECT g, arg_max(a, b), arg_min(a, b) FILTER (WHERE c > 1) FROM t GROUP BY g",
+            ),
+            "SELECT g, (ARRAY_AGG(a ORDER BY b DESC NULLS LAST) FILTER(WHERE NOT a IS NULL AND NOT b IS NULL))[1], "
+            "(ARRAY_AGG(a ORDER BY b ASC) FILTER(WHERE c > 1 AND (NOT a IS NULL AND NOT b IS NULL)))[1] "
+            "FROM t GROUP BY g",
+        )
+        sql = "SELECT arg_max(a, b) OVER (ORDER BY c), arg_max(a, b, 3) FROM t"
+        self.assertEqual(
+            duckdb_to("duckdb", arg_extremes_to_array_agg, sql),
+            parse_one(sql, read="duckdb").sql("duckdb"),
+        )
+
+    def test_regexp_extract_becomes_a_regexp_match_element(self):
+        self.assertEqual(
+            duckdb_to(
+                "postgres",
+                regexp_extract_to_regexp_match,
+                "SELECT regexp_extract(f, '[/\\\\]B([0-9]+)', 1), regexp_extract(f, 'a(b)')",
+            ),
+            "SELECT CASE WHEN f IS NULL THEN NULL ELSE COALESCE((REGEXP_MATCH(f, '[/\\\\]B([0-9]+)'))[1], '') END, "
+            "CASE WHEN f IS NULL THEN NULL ELSE COALESCE((REGEXP_MATCH(f, '(a(b))'))[1], '') END",
+        )
+        for sql in ("SELECT regexp_extract(f, p)", "SELECT regexp_extract(f, 'a(b)', 1, 'i')"):
+            self.assertEqual(
+                duckdb_to("duckdb", regexp_extract_to_regexp_match, sql),
+                parse_one(sql, read="duckdb").sql("duckdb"),
+            )
 
 
 if __name__ == "__main__":
