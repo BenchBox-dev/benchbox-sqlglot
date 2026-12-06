@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.38.0.2",
+  "version": "30.38.0.3",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.38.0",
@@ -575,7 +575,7 @@
         "tests.test_sqlite_idioms_execution",
         "tests.test_regexp_replace_execution"
       ],
-      "reason": "The Netezza parser reads the SQLite date idioms (DATE('now' [, '-N days']), JULIANDAY(a) - JULIANDAY(b), a lone JULIANDAY) as portable date nodes so every target writes its own form; execution tests run them on SQLite, DuckDB, DataFusion, chDB, PySpark, Postgres, StarRocks and Doris and run a REGEXP_REPLACE with a non-capturing group on chDB, DuckDB, DataFusion and Postgres. The parser also reads `<expr> +/- N days` as a day interval, which TPC-DS Netezza templates use. The Netezza dialect module and its tests stay in platform-dialect-modules."
+      "reason": "The Netezza parser reads the SQLite date idioms (DATE('now' [, '-N days']), JULIANDAY(a) - JULIANDAY(b), a lone JULIANDAY) as portable date nodes so every target writes its own form; execution tests run them on SQLite, DuckDB, DataFusion, chDB, PySpark, Postgres, StarRocks and Doris and run a REGEXP_REPLACE with a non-capturing group on chDB, DuckDB, DataFusion and Postgres. The parser also reads `<expr> +/- N days` as a day interval, which TPC-DS Netezza templates use. The Netezza dialect module and its tests stay in platform-dialect-modules. It also maps STRUCT(...) to the generic struct constructor, which upstream v30.38.0 removed from the Postgres parser the Netezza parser inherits; BenchBox catalogs written in the Netezza source dialect use it."
     },
     {
       "id": "benchbox-ddl",
