@@ -23,6 +23,21 @@ class TestExactPercentiles(unittest.TestCase):
                 self.assertNotIn("APPROX_PERCENTILE", sql)
                 self.assertIn("ARRAY_SORT(FILTER(ARRAY_AGG(CAST(q AS DOUBLE))", sql)
 
+    def test_window_percentile_keeps_a_valid_window_function(self):
+        sql = sqlglot.transpile(
+            "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY q) OVER (PARTITION BY g) FROM t",
+            read="duckdb",
+            write="trino",
+        )[0]
+        self.assertEqual(sql, "SELECT APPROX_PERCENTILE(q, 0.5) OVER (PARTITION BY g) FROM t")
+        with self.assertRaises(UnsupportedError):
+            sqlglot.transpile(
+                "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY q) OVER (PARTITION BY g) FROM t",
+                read="duckdb",
+                write="trino",
+                unsupported_level=ErrorLevel.RAISE,
+            )
+
     def test_descending_order_is_reported_as_unsupported(self):
         with self.assertRaises(UnsupportedError):
             sqlglot.transpile(

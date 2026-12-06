@@ -778,6 +778,12 @@ class TestBackslashGroupReferencesToDollar(unittest.TestCase):
             "SELECT REGEXP_REPLACE(a, '(x)(y)', '$2-$1') FROM t",
         )
 
+    def test_postgres_whole_match_reference_becomes_dollar_zero(self):
+        self.assertEqual(
+            self.rewrite(r"SELECT regexp_replace(a, '[0-9]+', '<\&>') FROM t", read="postgres"),
+            "SELECT REGEXP_REPLACE(a, '[0-9]+', '<$0>') FROM t",
+        )
+
     def test_literal_dollars_are_escaped_and_escaped_backslashes_kept(self):
         self.assertEqual(
             self.rewrite(r"SELECT regexp_replace(a, 'x', 'cost $ \\x') FROM t"),

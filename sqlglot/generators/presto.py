@@ -529,9 +529,9 @@ class PrestoGenerator(DateLiteralPadding, generator.Generator):
             or ordered is None
         ):
             return super().withingroup_sql(expression)
-        if ordered.args.get("desc"):
+        if ordered.args.get("desc") or isinstance(expression.parent, exp.Window):
             self.unsupported(
-                "An exact percentile over a descending order is written as APPROX_PERCENTILE"
+                "An exact percentile over a descending order or a window is written as APPROX_PERCENTILE"
             )
             return self.sql(transforms.remove_within_group_for_percentiles(expression.copy()))
 

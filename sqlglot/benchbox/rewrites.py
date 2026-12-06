@@ -564,9 +564,10 @@ def backslash_group_references_to_dollar(expression: E, copy: bool = True) -> E:
     ClickHouse, DuckDB and PostgreSQL write a group reference in the replacement as
     ``\\1``; Presto and Trino (Java regular expressions) write ``$1`` and read ``\\1`` as
     a literal ``1``, so the translated query returns different strings without an error.
-    In each string-literal replacement, ``\\N`` becomes ``$N``, an escaped backslash stays
-    escaped and a literal ``$`` is escaped as ``\\$``. Other replacements are unchanged, so
-    the caller applies this only when the source dialect uses backslash references.
+    In each string-literal replacement, ``\\N`` becomes ``$N``, PostgreSQL's whole-match ``\\&``
+    becomes ``$0``, an escaped backslash stays escaped and a literal ``$`` is escaped as ``\\$``.
+    Other replacements are unchanged, so the caller applies this only when the source dialect
+    uses backslash references.
 
     Args:
         expression: the expression to rewrite.
@@ -587,6 +588,9 @@ def backslash_group_references_to_dollar(expression: E, copy: bool = True) -> E:
             following = text[index + 1] if index + 1 < len(text) else ""
             if char == "\\" and following.isdigit():
                 out.append(f"${following}")
+                index += 2
+            elif char == "\\" and following == "&":
+                out.append("$0")
                 index += 2
             elif char == "\\" and following:
                 out.append(char + following)
