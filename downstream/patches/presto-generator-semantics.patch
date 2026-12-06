@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/presto.py b/sqlglot/generators/presto.py
-index 3c07f8e75..46850ad06 100644
+index 3c07f8e75..85725f7a1 100644
 --- a/sqlglot/generators/presto.py
 +++ b/sqlglot/generators/presto.py
 @@ -3,6 +3,8 @@ from __future__ import annotations
@@ -64,9 +64,9 @@ index 3c07f8e75..46850ad06 100644
 +            or ordered is None
 +        ):
 +            return super().withingroup_sql(expression)
-+        if ordered.args.get("desc"):
++        if ordered.args.get("desc") or isinstance(expression.parent, exp.Window):
 +            self.unsupported(
-+                "An exact percentile over a descending order is written as APPROX_PERCENTILE"
++                "An exact percentile over a descending order or a window is written as APPROX_PERCENTILE"
 +            )
 +            return self.sql(transforms.remove_within_group_for_percentiles(expression.copy()))
 +
