@@ -306,8 +306,34 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   duplicate under a key no outer row uses also raises there. A subquery qualifies when it is in a value position, a plain `SELECT` of one
   expression with no aggregate, window, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or nested subquery, and a
   qualified column of it names a source its own `FROM` does not define; an unqualified correlation is not
-  detected. It does not make DataFusion plan every correlated subquery: one in a join condition, one nested
-  inside another correlated subquery and one correlated through an inequality still fail there.
+  detected. It does not make DataFusion plan every correlated subquery; `decorrelate_aggregate_scalar_subqueries`
+  covers the rest.
+- `decorrelate_aggregate_scalar_subqueries(expression)` turns a correlated aggregate scalar subquery into a column
+  of a `LEFT JOIN` of a grouped derived table. The subquery's value depends only on the outer columns it reads,
+  so it is computed once per distinct combination of them (taken from the outer block's own sources restricted by
+  the joins and the subquery-free `WHERE` conjuncts the outer query applies, and an equality with a column of the
+  enclosing query as a semi-join on its rows, so a value that raises is not evaluated for rows it filters out; a filter
+  that cannot be applied, such as one on a later join, another comparison with an enclosing column or an
+  `IN`/`EXISTS`/uncorrelated subquery (a conjunct on other correlated scalar subqueries is applied as a copy that is
+  decorrelated in turn), makes the rewrite decline when the value or a correlated predicate holds anything but
+  columns, literals, comparisons, `AND`/`OR`/`NOT`/`IS`/`IN` lists/`BETWEEN`/`LIKE`, `CASE`/`IF`/`COALESCE` and the
+  NULL-skipping aggregates (a cast, arithmetic or any other function may raise). A block that projects an
+  unqualified `*` is left alone, as the added derived table would widen it): `SELECT DISTINCT <outer columns>`
+  left-joined to the subquery's rows on its
+  correlated predicates (any comparison, `OR` included) and grouped by that combination; the outer row joins it
+  with `IS NOT DISTINCT FROM`. A combination with no matching row would reach the aggregate as one all-NULL row, so every
+  aggregate argument is wrapped in `CASE WHEN marker IS NULL THEN NULL ELSE arg END` (`SUM`, `MAX`, `COUNT(1)`,
+  `COUNT(DISTINCT x)`) and `COUNT(*)` counts the marker: NULL, or 0 for a count, as the original gives over no rows.
+  Aggregates that keep NULL inputs (`ARRAY_AGG`, `JSON_ARRAYAGG`) are not gated, so such a subquery is left alone.
+  ClickHouse needs `join_use_nulls = 1` for that marker. Each outer row meets exactly one
+  result row, so its row count is unchanged. It handles a subquery in a `JOIN ... ON` (joined before that join, over
+  the sources before it), a subquery nested inside another correlated one (innermost first) and correlation through
+  `<`, `<=` and the like, which DataFusion cannot plan; an uncorrelated scalar subquery inside a correlated conjunct
+  of a subquery it will decorrelate is first hoisted as a one-row derived table that raises on several rows. It needs a plain
+  `SELECT <aggregate> FROM ... WHERE ...` (run `aggregate_correlated_scalar_subqueries` first for a bare value, which
+  carries that rewrite's at-most-one-row assumption), qualified correlation columns of one outer block without
+  `GROUP BY`, `HAVING` or windows, and correlation only in `AND` conjuncts of its `WHERE`; any other subquery is
+  left as it is.
 
 Generator behavior needs no rewrite call: `GROUP BY ()` is dropped from a global aggregate (one with an
 aggregate or `HAVING`) for `snowflake`, `spark`, `databricks` and `datafusion`, which reject it; any other

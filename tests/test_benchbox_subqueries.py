@@ -4,6 +4,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.subqueries import (
     aggregate_correlated_scalar_subqueries,
+    decorrelate_aggregate_scalar_subqueries,
     decorrelate_subqueries,
     in_aggregate_subquery_to_exists,
     not_in_subquery_to_not_exists,
@@ -316,6 +317,55 @@ class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
         )
         aggregate_correlated_scalar_subqueries(tree, copy=False)
         self.assertEqual(tree.sql(), once.sql())
+
+
+class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
+    def test_inequality_correlation_becomes_a_grouped_left_join(self):
+        self.assertEqual(
+            sql(
+                decorrelate_aggregate_scalar_subqueries,
+                "SELECT a.k, (SELECT COUNT(*) FROM t WHERE t.k <= a.k AND t.f = 1) FROM a",
+            ),
+            "SELECT a.k, __d0.v FROM a LEFT JOIN (SELECT __k.k0, COUNT(__s.__m) AS v FROM "
+            "(SELECT DISTINCT a.k AS k0 FROM a) AS __k LEFT JOIN "
+            "(SELECT TRUE AS __m, t.k AS c0 FROM t WHERE t.f = 1) AS __s ON __s.c0 <= __k.k0 "
+            "GROUP BY __k.k0) AS __d0 ON (a.k IS NOT DISTINCT FROM __d0.k0)",
+        )
+
+    def test_subquery_in_a_join_condition_joins_before_that_join(self):
+        self.assertEqual(
+            sql(
+                decorrelate_aggregate_scalar_subqueries,
+                "SELECT a.k FROM a JOIN c ON c.k = a.k AND c.d <= "
+                "(SELECT MAX(x.d) FROM x WHERE x.k = a.k)",
+            ),
+            "SELECT a.k FROM a LEFT JOIN (SELECT __k.k0, "
+            "MAX(CASE WHEN __s.__m IS NULL THEN NULL ELSE __s.c1 END) AS v FROM "
+            "(SELECT DISTINCT a.k AS k0 FROM a JOIN c ON c.k = a.k) AS __k LEFT JOIN "
+            "(SELECT TRUE AS __m, x.k AS c0, x.d AS c1 FROM x) AS __s ON __s.c0 = __k.k0 "
+            "GROUP BY __k.k0) AS __d0 ON (a.k IS NOT DISTINCT FROM __d0.k0) "
+            "JOIN c ON c.k = a.k AND c.d <= __d0.v",
+        )
+
+    def test_shapes_outside_the_contract_are_left_alone(self):
+        query = (
+            "SELECT (SELECT SUM(v) FROM t WHERE t.k = a.k GROUP BY t.k), "
+            "(SELECT SUM(v) FROM t WHERE t.k = a.k LIMIT 1), "
+            "(SELECT v FROM t WHERE t.k = a.k), (SELECT SUM(v) FROM t WHERE k = 1), "
+            "(SELECT SUM(v) FROM t WHERE t.k = a.k) FROM a GROUP BY a.k"
+        )
+        self.assertEqual(
+            sql(decorrelate_aggregate_scalar_subqueries, query),
+            sqlglot.parse_one(query, read="postgres").sql("postgres"),
+        )
+
+    def test_copy_flag(self):
+        tree = sqlglot.parse_one("SELECT (SELECT SUM(v) FROM t WHERE t.k = a.k) FROM a")
+        before = tree.sql()
+        decorrelate_aggregate_scalar_subqueries(tree)
+        self.assertEqual(tree.sql(), before)
+        decorrelate_aggregate_scalar_subqueries(tree, copy=False)
+        self.assertNotEqual(tree.sql(), before)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,10 @@ from sqlglot.benchbox.rewrites import (
     retarget_tables,
     update_to_rebuild,
 )
-from sqlglot.benchbox.subqueries import aggregate_correlated_scalar_subqueries
+from sqlglot.benchbox.subqueries import (
+    aggregate_correlated_scalar_subqueries,
+    decorrelate_aggregate_scalar_subqueries,
+)
 from tests import engines
 from tests.engines import requires_engine
 
@@ -513,6 +516,376 @@ class TestStagingRewritesOnDuckDB(unittest.TestCase):
             duck.execute("CREATE TABLE staged AS SELECT * FROM (VALUES (10), (20)) AS v(a)")
             duck.execute(replaced.sql("duckdb"))
             self.assertEqual(duck.execute("SELECT r FROM out ORDER BY r"), [(11,), (21,)])
+
+
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
+    """DuckDB runs the original; the rewrite must give its rows on DuckDB and on DataFusion."""
+
+    SETUP = (
+        "CREATE TABLE o AS SELECT * FROM (VALUES (1, 1), (1, 1), (2, 1), (NULL, 1), (3, 2), (9, 2)) "
+        "AS v(k, g)",
+        "CREATE TABLE t AS SELECT * FROM (VALUES (1, 10, 1), (1, 20, 0), (2, 5, 1), (3, 7, 1), "
+        "(NULL, 99, 1)) AS v(k, v, f)",
+        "CREATE TABLE d AS SELECT * FROM (VALUES (1, 100), (2, 50)) AS v(k, n)",
+        "CREATE TABLE c AS SELECT * FROM (VALUES (1, 60), (1, 150), (2, 10), (2, 60), (3, 1)) AS v(k, e)",
+    )
+
+    def check(self, query):
+        tree = sqlglot.parse_one(query, read="postgres")
+        rewritten = decorrelate_aggregate_scalar_subqueries(
+            aggregate_correlated_scalar_subqueries(tree)
+        )
+        self.assertNotIn("SELECT COUNT(*) FROM t", rewritten.sql("postgres"))
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in self.SETUP:
+                duck.execute(statement)
+                fusion.execute(statement)
+            expected = sorted(duck.execute(tree.sql("duckdb")), key=sort_key)
+            self.assertEqual(sorted(duck.execute(rewritten.sql("duckdb")), key=sort_key), expected)
+            self.assertEqual(
+                sorted(fusion.execute(rewritten.sql("datafusion")), key=sort_key), expected
+            )
+        return expected
+
+    def test_inequality_correlation_counts_zero_and_sums_null(self):
+        rows = self.check(
+            "SELECT o.k, (SELECT COUNT(*) FROM t WHERE t.k <= o.k AND t.f = 1), "
+            "(SELECT SUM(v) FROM t WHERE t.k = o.k) FROM o"
+        )
+        self.assertIn((None, 0, None), rows)
+        self.assertIn((9, 3, None), rows)
+        self.assertEqual(rows.count((1, 1, 30)), 2)
+
+    def test_correlated_subquery_in_a_join_condition(self):
+        rows = self.check(
+            "SELECT o.k, c.e FROM o JOIN c ON c.k = o.k AND c.e <= "
+            "(SELECT MAX(d.n) FROM d WHERE d.k = o.k)"
+        )
+        self.assertEqual(
+            sorted(rows, key=sort_key), sorted([(1, 60), (1, 60), (2, 10)], key=sort_key)
+        )
+
+    def test_nested_correlated_subqueries_and_an_uncorrelated_one(self):
+        rows = self.check(
+            "SELECT DISTINCT o.g, CASE WHEN (SELECT COUNT(*) FROM t WHERE t.k = o.g AND "
+            "(t.v < (SELECT MAX(d.n) FROM d WHERE d.k = o.g) OR "
+            "t.v > (SELECT n FROM d WHERE k = 2))) = 0 THEN 'none' ELSE 'some' END FROM o"
+        )
+        self.assertEqual(sorted(rows), [(1, "some"), (2, "some")])
+
+    def test_several_rows_still_raise_after_decorrelation(self):
+        query = "SELECT o.k, (SELECT v FROM dup WHERE dup.k = o.k) FROM o"
+        tree = decorrelate_aggregate_scalar_subqueries(
+            aggregate_correlated_scalar_subqueries(sqlglot.parse_one(query, read="postgres"))
+        )
+        self.assertNotIn("SELECT v FROM dup", tree.sql("postgres"))
+        setup = (
+            "CREATE TABLE o AS SELECT * FROM (VALUES (1), (2)) AS v(k)",
+            "CREATE TABLE dup AS SELECT * FROM (VALUES (1, 10), (2, 5), (2, 6)) AS v(k, v)",
+        )
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in setup:
+                duck.execute(statement)
+                fusion.execute(statement)
+            for engine, dialect in ((duck, "duckdb"), (fusion, "datafusion")):
+                with self.subTest(engine=dialect), self.assertRaises(Exception) as raised:
+                    engine.execute(tree.sql(dialect))
+                self.assertIn("scalar subquery returned 2 rows", str(raised.exception))
+
+    def test_unsupported_shapes_are_left_alone(self):
+        query = (
+            "SELECT (SELECT SUM(v) FROM t WHERE t.k = o.k GROUP BY t.k), "
+            "(SELECT SUM(v) FROM t WHERE t.k = o.k LIMIT 1), (SELECT v FROM t WHERE t.k = o.k) FROM o"
+        )
+        tree = sqlglot.parse_one(query, read="postgres")
+        self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+
+@requires_engine("chdb")
+@requires_engine("datafusion")
+@requires_engine("duckdb")
+class TestDecorrelationOnThreeEngines(unittest.TestCase):
+    def run_all(self, setup_rows, query, rewrite):
+        """Return the rows (or the error) of the original on DuckDB and of the rewrite on each engine."""
+        from chdb import session
+
+        tree = sqlglot.parse_one(query, read="postgres")
+        rewritten = rewrite(tree)
+        statements = {
+            name: f"CREATE TABLE {name} AS SELECT * FROM (VALUES {rows}) AS v({columns})"
+            for name, (columns, rows) in setup_rows.items()
+        }
+
+        def normal(rows):
+            return sorted(
+                tuple(None if x in (None, "\\N") else str(x) for x in row) for row in rows
+            )
+
+        results = {}
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            for statement in statements.values():
+                duck.execute(statement)
+                fusion.execute(statement)
+            chdb_session = session.Session()
+            chdb_session.query(
+                "SET join_use_nulls = 1"
+            )  # ClickHouse's default joins give 0, not NULL
+            for name, (columns, rows) in setup_rows.items():
+                chdb_session.query(f"DROP TABLE IF EXISTS {name}")
+                types = ", ".join(f"{c.strip()} Nullable(Int64)" for c in columns.split(","))
+                chdb_session.query(
+                    f"CREATE TABLE {name} ENGINE = Memory AS SELECT * FROM values('{types}', {rows})"
+                )
+            runs = {
+                "original": lambda: duck.execute(tree.sql("duckdb")),
+                "duckdb": lambda: duck.execute(rewritten.sql("duckdb")),
+                "datafusion": lambda: fusion.execute(rewritten.sql("datafusion")),
+                "chdb": lambda: [
+                    tuple(line.split("\t"))
+                    for line in str(
+                        chdb_session.query(rewritten.sql("clickhouse"), "TabSeparated")
+                    ).splitlines()
+                ],
+            }
+            for name, run in runs.items():
+                try:
+                    results[name] = normal(run())
+                except Exception as error:
+                    results[name] = error
+        return results, rewritten
+
+    def test_every_aggregate_ignores_a_key_without_matching_rows(self):
+        query = (
+            "SELECT o.k, (SELECT COUNT(1) FROM t WHERE t.k = o.k), "
+            "(SELECT SUM(CASE WHEN t.v > 5 THEN 1 ELSE 0 END) FROM t WHERE t.k = o.k), "
+            "(SELECT SUM(COALESCE(t.v, 0)) FROM t WHERE t.k = o.k), "
+            "(SELECT MAX('x') FROM t WHERE t.k = o.k), "
+            "(SELECT COUNT(CASE WHEN t.v > 5 THEN 1 ELSE 0 END) FROM t WHERE t.k = o.k), "
+            "(SELECT COUNT(DISTINCT t.v) FROM t WHERE t.k <= o.k), "
+            "(SELECT SUM(1) FROM t WHERE t.k = o.k) FROM o"
+        )
+        results, rewritten = self.run_all(
+            {"o": ("k", "(1), (2), (3)"), "t": ("k, v", "(1, 10), (1, 2), (2, NULL)")},
+            query,
+            decorrelate_aggregate_scalar_subqueries,
+        )
+        self.assertIn("__d0", rewritten.sql("postgres"))
+        expected = results["original"]
+        self.assertIn(("3", "0", None, None, None, "0", "2", None), expected)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], expected)
+
+    def test_several_rows_under_a_hoisted_subquery_raise(self):
+        query = (
+            "SELECT o.k, (SELECT COUNT(*) FROM t WHERE t.k = o.k AND "
+            "t.v > o.k + (SELECT n FROM h)) FROM o"
+        )
+        unique = {"o": ("k", "(1), (2)"), "t": ("k, v", "(1, 10), (2, 1)"), "h": ("n", "(5)")}
+        results, _ = self.run_all(unique, query, decorrelate_aggregate_scalar_subqueries)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name, case="one row"):
+                self.assertEqual(results[name], results["original"])
+        duplicated = {**unique, "h": ("n", "(5), (7)")}
+        results, _ = self.run_all(duplicated, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name, case="two rows"):
+                self.assertIsInstance(results[name], Exception)
+                self.assertIn("scalar subquery returned 2 rows", str(results[name]))
+
+    def test_keys_the_outer_query_filters_out_are_not_evaluated(self):
+        def chain(tree):
+            return decorrelate_aggregate_scalar_subqueries(
+                aggregate_correlated_scalar_subqueries(tree)
+            )
+
+        data = {
+            "o": ("k, f", "(1, 1), (2, 1), (3, 0)"),
+            "p": ("k, f", "(1, 1), (2, 0), (3, 1)"),
+            "dup": ("k, v", "(1, 10), (2, 20), (2, 21), (3, 30), (3, 31)"),
+        }
+        queries = {
+            "where": "SELECT o.k, (SELECT v FROM dup WHERE dup.k = o.k) FROM o WHERE o.k = 1",
+            "join where": (
+                "SELECT o.k, (SELECT v FROM dup WHERE dup.k = o.k) FROM o JOIN p ON p.k = o.k "
+                "WHERE p.f = 1 AND o.k < 2"
+            ),
+            "join on": (
+                "SELECT o.k FROM o JOIN p ON p.k = o.k AND p.f = 1 AND o.k = 1 "
+                "AND p.k = (SELECT v - 9 FROM dup WHERE dup.k = o.k)"
+            ),
+        }
+        for case, query in queries.items():
+            results, rewritten = self.run_all(data, query, chain)
+            self.assertIn("__d0", rewritten.sql("postgres"), case)
+            self.assertNotIsInstance(results["original"], Exception, case)
+            for name in ("duckdb", "datafusion", "chdb"):
+                with self.subTest(engine=name, case=case):
+                    self.assertEqual(results[name], results["original"])
+
+    def test_a_filter_the_key_query_cannot_apply_is_declined_when_the_value_can_raise(self):
+        query = (
+            "SELECT o.k FROM o JOIN p ON p.k = (SELECT CAST(MAX(t.v) AS INT) FROM t WHERE t.k = o.k) "
+            "JOIN q ON q.k = o.k WHERE q.f = 1"
+        )
+        tree = sqlglot.parse_one(query, read="postgres")
+        self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+    def test_an_unqualified_star_in_the_block_declines(self):
+        query = "SELECT * FROM o WHERE o.x > (SELECT AVG(t.v) FROM t WHERE t.k = o.k)"
+        tree = sqlglot.parse_one(query, read="postgres")
+        self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+        qualified = sqlglot.parse_one(query.replace("SELECT *", "SELECT o.*"), read="postgres")
+        self.assertIn("__d0", decorrelate_aggregate_scalar_subqueries(qualified).sql())
+
+    def test_anything_that_can_raise_declines_when_a_filter_is_unapplied(self):
+        template = (
+            "SELECT o.k FROM o JOIN p ON p.k = (SELECT {value} FROM t WHERE {condition}) "
+            "JOIN q ON q.k = o.k WHERE q.f = 1"
+        )
+        raising = (
+            ("MAX(t.v)", "t.d <= CAST(o.s AS DATE)"),
+            ("MAX(t.v)", "t.v / o.n > 1"),
+            ("MAX(t.v)", "t.k = o.k AND t.v + o.n > 1"),
+            ("MAX(STRPTIME(t.s, '%Y'))", "t.k = o.k"),
+            ("MAX(LN(t.v))", "t.k = o.k"),
+            ("MAX(SUBSTRING(t.s, 1, 2))", "t.k = o.k"),
+            ("MAX(t.v)", "SUBSTRING(t.s, 1, 2) = o.s"),
+        )
+        for value, condition in raising:
+            with self.subTest(value=value, condition=condition):
+                tree = sqlglot.parse_one(
+                    template.format(value=value, condition=condition), read="duckdb"
+                )
+                self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+        for value, condition in (
+            ("SUM(CASE WHEN t.v > 1 THEN COALESCE(t.v, 0) ELSE 0 END)", "t.d <= o.d AND t.k = o.k"),
+            ("COUNT(*)", "t.k = o.k OR t.v IS NULL"),
+        ):
+            with self.subTest(value=value, condition=condition, case="rewritten"):
+                tree = sqlglot.parse_one(
+                    template.format(value=value, condition=condition), read="duckdb"
+                )
+                self.assertIn("__d0", decorrelate_aggregate_scalar_subqueries(tree).sql())
+
+    def test_a_filter_on_an_enclosing_querys_column_restricts_the_keys(self):
+        def chain(tree):
+            return decorrelate_aggregate_scalar_subqueries(
+                aggregate_correlated_scalar_subqueries(tree)
+            )
+
+        query = (
+            "SELECT a.b, (SELECT COUNT(*) FROM p WHERE p.b = a.b AND "
+            "(SELECT v FROM d WHERE d.k = p.k) > 1) FROM a WHERE a.b = 1"
+        )
+        data = {
+            "a": ("b", "(1), (2)"),
+            "p": ("b, k", "(1, 1), (2, 2)"),
+            "d": ("k, v", "(1, 5), (2, 6), (2, 7)"),
+        }
+        results, rewritten = self.run_all(data, query, chain)
+        self.assertIn("__d", rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+
+    def test_an_enclosing_filter_that_is_not_an_equality_is_declined_when_the_value_can_raise(self):
+        query = (
+            "SELECT (SELECT COUNT(*) FROM p WHERE p.b <= a.b AND "
+            "(SELECT v FROM d WHERE d.k = p.k) > 1) FROM a"
+        )
+        tree = aggregate_correlated_scalar_subqueries(sqlglot.parse_one(query, read="postgres"))
+        self.assertNotIn("__d", decorrelate_aggregate_scalar_subqueries(tree).sql())
+
+    def test_a_declined_enclosing_subquery_keeps_its_uncorrelated_subquery_in_place(self):
+        queries = (
+            "SELECT o.k, (SELECT COUNT(*) FROM t WHERE t.k = o.k AND t.v > o.k + (SELECT n FROM h)) "
+            "FROM o GROUP BY o.k",
+            "SELECT o.k FROM o JOIN p ON p.k = (SELECT CAST(MAX(t.v) AS INT) FROM t "
+            "WHERE t.k = o.k AND t.v > o.k + (SELECT n FROM h)) JOIN q ON q.k = o.k WHERE q.f = 1",
+        )
+        for query in queries:
+            tree = sqlglot.parse_one(query, read="postgres")
+            self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+    def test_a_filter_on_another_correlated_subquery_is_not_dropped(self):
+        def chain(tree):
+            return decorrelate_aggregate_scalar_subqueries(
+                aggregate_correlated_scalar_subqueries(tree)
+            )
+
+        data = {
+            "o": ("k, f", "(1, 1), (2, 0)"),
+            "p": ("k, f", "(1, 1), (2, 5)"),
+            "dup": ("k, v", "(1, 10), (2, 20), (2, 21)"),
+        }
+        query = (
+            "SELECT o.k, (SELECT d.v FROM dup AS d WHERE d.k = o.k) FROM o "
+            "WHERE o.f = (SELECT MAX(p.f) FROM p WHERE p.k = o.k)"
+        )
+        results, _ = self.run_all(data, query, chain)
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+
+    def test_mixed_case_and_quoted_identifiers_are_kept(self):
+        data = {
+            "Audit": ("BatchID", "(1), (2), (3)"),
+            "DimCustomer": ("BatchID, v", "(1, 10), (2, 20), (2, 21)"),
+        }
+        query = (
+            "SELECT a.BatchID, (SELECT COUNT(*) FROM DimCustomer d WHERE d.BatchID <= a.BatchID), "
+            "(SELECT SUM(d.v) FROM DimCustomer AS d WHERE d.BatchID = a.BatchID) FROM Audit AS a"
+        )
+        results, rewritten = self.run_all(data, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIn("a.BatchID AS k0", rewritten.sql("postgres"))
+        self.assertIn("a.BatchID IS NOT DISTINCT FROM", rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+        quoted = {"o": ('k, "order"', "(1, 5), (2, 6)"), "t": ('"order", v', "(5, 1), (5, 2)")}
+        query = 'SELECT o.k, (SELECT SUM(t.v) FROM t WHERE t."order" <= o."order") FROM o'
+        results, rewritten = self.run_all(quoted, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIn('o."order" AS k0', rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name, case="quoted"):
+                self.assertEqual(results[name], results["original"])
+
+    def test_a_comma_join_outer_block_keeps_its_sources_visible(self):
+        data = {"o": ("k", "(1), (2)"), "p": ("k", "(1), (2)"), "t": ("k", "(1), (1), (2)")}
+        query = (
+            "SELECT o.k, p.k, (SELECT COUNT(*) FROM t WHERE t.k <= o.k) FROM o, p WHERE p.k = o.k"
+        )
+        results, rewritten = self.run_all(data, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIn("__d0", rewritten.sql("postgres"))
+        self.assertNotIn("FROM o, p", rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+
+    def test_aggregates_that_keep_nulls_are_left_alone(self):
+        for value in ("ARRAY_AGG(t.v)", "JSON_ARRAYAGG(t.v)"):
+            tree = sqlglot.parse_one(
+                f"SELECT (SELECT {value} FROM t WHERE t.k <= o.k) FROM o", read="postgres"
+            )
+            self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+
+    def test_a_subquery_the_decorrelation_leaves_alone_keeps_its_uncorrelated_subqueries(self):
+        for tail in ("GROUP BY t.k", "LIMIT 1"):
+            query = (
+                "SELECT (SELECT COUNT(*) FROM t WHERE t.k = o.k AND t.v > o.k + (SELECT n FROM h) "
+                f"{tail}) FROM o"
+            )
+            tree = sqlglot.parse_one(query, read="postgres")
+            self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
 
 
 if __name__ == "__main__":
