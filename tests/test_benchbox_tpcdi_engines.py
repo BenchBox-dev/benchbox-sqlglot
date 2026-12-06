@@ -902,6 +902,43 @@ class TestDecorrelationOnThreeEngines(unittest.TestCase):
         tree = sqlglot.parse_one(query, read="postgres")
         self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
 
+    def test_an_unqualified_star_in_the_block_declines(self):
+        query = "SELECT * FROM o WHERE o.x > (SELECT AVG(t.v) FROM t WHERE t.k = o.k)"
+        tree = sqlglot.parse_one(query, read="postgres")
+        self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+        qualified = sqlglot.parse_one(query.replace("SELECT *", "SELECT o.*"), read="postgres")
+        self.assertIn("__d0", decorrelate_aggregate_scalar_subqueries(qualified).sql())
+
+    def test_anything_that_can_raise_declines_when_a_filter_is_unapplied(self):
+        template = (
+            "SELECT o.k FROM o JOIN p ON p.k = (SELECT {value} FROM t WHERE {condition}) "
+            "JOIN q ON q.k = o.k WHERE q.f = 1"
+        )
+        raising = (
+            ("MAX(t.v)", "t.d <= CAST(o.s AS DATE)"),
+            ("MAX(t.v)", "t.v / o.n > 1"),
+            ("MAX(t.v)", "t.k = o.k AND t.v + o.n > 1"),
+            ("MAX(STRPTIME(t.s, '%Y'))", "t.k = o.k"),
+            ("MAX(LN(t.v))", "t.k = o.k"),
+            ("MAX(SUBSTRING(t.s, 1, 2))", "t.k = o.k"),
+            ("MAX(t.v)", "SUBSTRING(t.s, 1, 2) = o.s"),
+        )
+        for value, condition in raising:
+            with self.subTest(value=value, condition=condition):
+                tree = sqlglot.parse_one(
+                    template.format(value=value, condition=condition), read="duckdb"
+                )
+                self.assertEqual(decorrelate_aggregate_scalar_subqueries(tree).sql(), tree.sql())
+        for value, condition in (
+            ("SUM(CASE WHEN t.v > 1 THEN COALESCE(t.v, 0) ELSE 0 END)", "t.d <= o.d AND t.k = o.k"),
+            ("COUNT(*)", "t.k = o.k OR t.v IS NULL"),
+        ):
+            with self.subTest(value=value, condition=condition, case="rewritten"):
+                tree = sqlglot.parse_one(
+                    template.format(value=value, condition=condition), read="duckdb"
+                )
+                self.assertIn("__d0", decorrelate_aggregate_scalar_subqueries(tree).sql())
+
     def test_a_filter_on_an_enclosing_querys_column_restricts_the_keys(self):
         def chain(tree):
             return decorrelate_aggregate_scalar_subqueries(
