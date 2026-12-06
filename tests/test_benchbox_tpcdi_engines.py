@@ -764,6 +764,44 @@ class TestDecorrelationOnThreeEngines(unittest.TestCase):
         tree = aggregate_correlated_scalar_subqueries(sqlglot.parse_one(query, read="postgres"))
         self.assertNotIn("__d", decorrelate_aggregate_scalar_subqueries(tree).sql())
 
+    def test_mixed_case_and_quoted_identifiers_are_kept(self):
+        data = {
+            "Audit": ("BatchID", "(1), (2), (3)"),
+            "DimCustomer": ("BatchID, v", "(1, 10), (2, 20), (2, 21)"),
+        }
+        query = (
+            "SELECT a.BatchID, (SELECT COUNT(*) FROM DimCustomer d WHERE d.BatchID <= a.BatchID), "
+            "(SELECT SUM(d.v) FROM DimCustomer AS d WHERE d.BatchID = a.BatchID) FROM Audit AS a"
+        )
+        results, rewritten = self.run_all(data, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIn("a.BatchID AS k0", rewritten.sql("postgres"))
+        self.assertIn("a.BatchID IS NOT DISTINCT FROM", rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+        quoted = {"o": ('k, "order"', "(1, 5), (2, 6)"), "t": ('"order", v', "(5, 1), (5, 2)")}
+        query = 'SELECT o.k, (SELECT SUM(t.v) FROM t WHERE t."order" <= o."order") FROM o'
+        results, rewritten = self.run_all(quoted, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIn('o."order" AS k0', rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name, case="quoted"):
+                self.assertEqual(results[name], results["original"])
+
+    def test_a_comma_join_outer_block_keeps_its_sources_visible(self):
+        data = {"o": ("k", "(1), (2)"), "p": ("k", "(1), (2)"), "t": ("k", "(1), (1), (2)")}
+        query = (
+            "SELECT o.k, p.k, (SELECT COUNT(*) FROM t WHERE t.k <= o.k) FROM o, p WHERE p.k = o.k"
+        )
+        results, rewritten = self.run_all(data, query, decorrelate_aggregate_scalar_subqueries)
+        self.assertIn("__d0", rewritten.sql("postgres"))
+        self.assertNotIn("FROM o, p", rewritten.sql("postgres"))
+        self.assertNotIsInstance(results["original"], Exception)
+        for name in ("duckdb", "datafusion", "chdb"):
+            with self.subTest(engine=name):
+                self.assertEqual(results[name], results["original"])
+
     def test_aggregates_that_keep_nulls_are_left_alone(self):
         for value in ("ARRAY_AGG(t.v)", "JSON_ARRAYAGG(t.v)"):
             tree = sqlglot.parse_one(

@@ -537,6 +537,12 @@ def _semijoin_on_enclosing_rows(
     return None
 
 
+def _make_comma_join_cross(join: exp.Join) -> None:
+    """``FROM a, b`` as ``FROM a CROSS JOIN b``: a join added after a comma join cannot see ``a``."""
+    if not any(join.args.get(key) for key in ("kind", "side", "on", "using", "method")):
+        join.set("kind", "CROSS")
+
+
 def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
     if not _candidate_shape(subquery):
         return False
@@ -591,13 +597,15 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         return False
 
     # Distinct values of the outer columns, over the block's sources before the join.
-    keys: dict[tuple[str, str], str] = {}
+    # Keyed by the column as written (case and quoting included): a case-sensitive engine may hold two
+    # columns that differ only in case, and each key is emitted as a copy of the original column.
+    keys: dict[str, tuple[str, exp.Column]] = {}
     for column in external:
-        keys.setdefault((column.table.lower(), column.name.lower()), f"k{len(keys)}")
+        keys.setdefault(column.sql(), (f"k{len(keys)}", column.copy()))
     key_source = block.args["from_"].this.copy()
     key_source.set("joins", None)
     key_select = exp.select(
-        *[exp.alias_(exp.column(name, table=table), key) for (table, name), key in keys.items()]
+        *[exp.alias_(column.copy(), key) for key, column in keys.values()]
     ).distinct()
     key_select = key_select.from_(key_source)
     # Only keys the outer query can reach are computed, so a value that raises (the single-row check, a
@@ -656,6 +664,8 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
             kept.append(join)
             needed |= {c.table.lower() for c in join.find_all(exp.Column) if c.table}
     chain = [join.copy() for join in reversed(kept)]
+    for join in chain:
+        _make_comma_join_cross(join)
     if isinstance(child, exp.Join) and not child.args.get("side"):
         chain.append(
             exp.Join(
@@ -681,7 +691,7 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
             if not isinstance(column, exp.Column):
                 return column
             if column.table and column.table.lower() not in own:
-                return exp.column(keys[(column.table.lower(), column.name.lower())], table="__k")
+                return exp.column(keys[column.sql()][0], table="__k")
             name = inner.setdefault(column.sql(), (f"c{len(inner)}", column.copy()))[0]
             return exp.column(name, table="__s")
 
@@ -726,7 +736,7 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         rows.select(exp.alias_(source_column, name), copy=False)
 
     grouped = exp.select(
-        *[exp.column(key, table="__k") for key in keys.values()],
+        *[exp.column(key, table="__k") for key, _ in keys.values()],
         exp.alias_(result, "v"),
     ).from_(exp.Subquery(this=key_select, alias=exp.TableAlias(this=exp.to_identifier("__k"))))
     grouped.set(
@@ -740,7 +750,7 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
         ],
     )
     grouped.set(
-        "group", exp.Group(expressions=[exp.column(key, table="__k") for key in keys.values()])
+        "group", exp.Group(expressions=[exp.column(key, table="__k") for key, _ in keys.values()])
     )
 
     attach = exp.Join(
@@ -750,15 +760,17 @@ def _decorrelate_one(subquery: exp.Subquery, alias: str) -> bool:
             *[
                 exp.Paren(
                     this=exp.NullSafeEQ(
-                        this=exp.column(name, table=table_),
+                        this=column.copy(),
                         expression=exp.column(key, table=alias),
                     )
                 )
-                for (table_, name), key in keys.items()
+                for key, column in keys.values()
             ],
             copy=False,
         ),
     )
+    for join in [*earlier, *joins[position:]]:
+        _make_comma_join_cross(join)
     block.set("joins", [*earlier, attach, *joins[position:]])
     subquery.replace(exp.column("v", table=alias))
     return True
