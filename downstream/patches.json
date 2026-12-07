@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.38.0.4",
+  "version": "30.38.0.5",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.38.0",
@@ -397,12 +397,27 @@
       "reason": "is_day_of_week and epoch_difference find EXTRACT(DOW FROM x) and EXTRACT(EPOCH FROM (a - b)) so each generator can write them in its own functions; the tests pin every dialect's text (Snowflake and DuckDB accept the EXTRACT and the DAYOFWEEK spelling, which DuckDB executes to the same rows over a week) and execute the output on SQLite and PySpark against DuckDB (the NYC Taxi source) and hand-computed values."
     },
     {
+      "id": "sqlite-postgres-extract-source",
+      "source": "e6d8ac782f1a5834e60f33b0f14a2377f57b04fd",
+      "status": "carried",
+      "depends": ["postgres-extract-return-types"],
+      "paths": ["sqlglot/parsers/postgres.py"],
+      "patch": "downstream/patches/sqlite-postgres-extract-source.patch",
+      "tests": [
+        "tests.test_sqlite_generator.TestSQLiteGenerator.test_extract_time_parts_and_unknown_input_execution"
+      ],
+      "reason": "Mark PostgreSQL SECOND extraction at parse time so the SQLite generator can preserve fractional seconds without requiring type annotation or changing other sources.",
+      "upstream_state": "not_offered",
+      "upstream_reason": "Only the fork's SQLite temporal lowering uses the marker."
+    },
+    {
       "id": "sqlite-generator-module",
       "source": "09d1b1714deb486b993d7f50ec9ca1bcb4c5338f",
       "status": "original",
       "depends": [
         "real-engine-ci",
         "postgres-extract-return-types",
+        "sqlite-postgres-extract-source",
         "sqlite-date-day-arithmetic",
         "sqlite-day-offset-date",
         "pivot-lowering",
