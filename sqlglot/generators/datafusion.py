@@ -81,6 +81,14 @@ class DataFusionGenerator(DateLiteralPadding, PostgresGenerator):
         self.unsupported("DataFusion has no ARG_MIN with a row count")
         return self.function_fallback_sql(expression)
 
+    def nullsafeeq_sql(self, expression: exp.NullSafeEQ) -> str:
+        sql = super().nullsafeeq_sql(expression)
+        return f"({sql})" if isinstance(expression.parent, (exp.And, exp.Or, exp.Not)) else sql
+
+    def nullsafeneq_sql(self, expression: exp.NullSafeNEQ) -> str:
+        sql = super().nullsafeneq_sql(expression)
+        return f"({sql})" if isinstance(expression.parent, (exp.And, exp.Or, exp.Not)) else sql
+
     def ignorenulls_sql(self, expression: exp.IgnoreNulls) -> str:
         # ``LAST_VALUE(x) IGNORE NULLS OVER (...)``
         return generator.Generator.ignorenulls_sql(self, expression)
