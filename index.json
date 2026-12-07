@@ -360,10 +360,15 @@
       "title": "Fork App readiness reports ready even when the installation has excess write permissions"
     },
     "sqlite-current-date-subday-20261207": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-08T16:49:22Z",
+        "generation": "e8e4e7440c57425a89495a1d46e19d2a",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:638364d67bce139d4897e7b0"
+      },
       "needs": [],
       "priority": "medium-high",
-      "status": "open",
+      "status": "active",
       "title": "Preserve SQLite time in explicit sub-day CURRENT_DATE arithmetic"
     },
     "sqlite-generator-hook-adoption-20261202": {
