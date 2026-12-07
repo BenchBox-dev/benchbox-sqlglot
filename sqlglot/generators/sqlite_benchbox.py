@@ -350,7 +350,9 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
         if isinstance(base, exp.CurrentDate) and not expression.is_type(
             exp.DType.DATE, exp.DType.DATE32
         ):
-            return self.func("DATE", base, *self._date_modifiers(expression, modifier)[1])
+            unit, modifiers = self._date_modifiers(expression, modifier)
+            function = "DATETIME" if unit in ("HOUR", "MINUTE", "SECOND") else "DATE"
+            return self.func(function, base, *modifiers)
         return super()._date_delta_sql(expression, base, modifier)
 
     def _date_modifiers(

@@ -180,6 +180,36 @@ class TestSQLiteGenerator(Validator):
                 self.assertEqual(results["duckdb"], [(1,)])
                 self.assertEqual(results["sqlite"], results["duckdb"])
 
+    def test_current_date_subday_intervals_preserve_time(self):
+        with closing(sqlite3.connect(":memory:")) as connection:
+            for read in ("postgres", "duckdb"):
+                for interval, modifier in (
+                    ("+ INTERVAL '1 hour'", "+1 hour"),
+                    ("- INTERVAL '1 minute'", "-1 minute"),
+                    ("+ INTERVAL '1 second'", "+1 second"),
+                ):
+                    with self.subTest(read=read, interval=interval):
+                        sql = parse_one(
+                            f"SELECT CURRENT_DATE {interval} AS shifted", read=read
+                        ).sql("sqlite", unsupported_level=ErrorLevel.RAISE)
+                        [(actual, expected)] = connection.execute(
+                            f"SELECT shifted, DATETIME(CURRENT_DATE, ?) FROM ({sql})", (modifier,)
+                        ).fetchall()
+                        self.assertIsNotNone(expected)
+                        self.assertEqual(actual, expected)
+
+    def test_current_date_date_add_returns_date_without_warning(self):
+        sql = parse_one(
+            "SELECT DATE_ADD(CURRENT_DATE(), INTERVAL 1 DAY) AS shifted", read="bigquery"
+        ).sql("sqlite", unsupported_level=ErrorLevel.RAISE)
+        with closing(sqlite3.connect(":memory:")) as connection:
+            self.assertEqual(
+                connection.execute(
+                    f"SELECT shifted = DATE(CURRENT_DATE, '+1 day') FROM ({sql})"
+                ).fetchall(),
+                [(1,)],
+            )
+
     def test_date_plus_interval_stays_a_date(self):
         # A DATE plus a day-or-larger interval stays a DATE even where the source dialect types
         # the sum as a TIMESTAMP, so it compares correctly with date text (TPC-DS Q21 and Q40).
