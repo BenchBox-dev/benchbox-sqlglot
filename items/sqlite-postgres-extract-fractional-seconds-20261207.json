@@ -4,6 +4,7 @@
     "If confirmed, prove the smallest supported precision change without a general optimizer, text rewrites, broader timestamp eligibility or unproven SQLite precision promises. Preserve correct source-aware numeric behavior.",
     "If changed, ship via independent named branch, version, focused engine and manifest checks, required CI and exact-head hosted SHIP. Record merged fork source SHA, version and verification. No manual release or upstream filing."
   ],
+  "closing_note": "Merged fork PR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/220 as f978cd139c6bc7c7e47151e28e845dd4983006f7 (second parent e988f6dac8838d29796d1e40720cfa91fac0f384, the reviewed head). Fork 30.38.0.5 also contains the CURRENT_DATE fix from #219. PostgreSQL 17's documented 21.250 seconds now executes as SQLite REAL 21.25 at SQLite millisecond resolution; DuckDB and Redshift retain integer 21. Whole seconds, NULL, DATE_PART and typed-operand refusal verified; PostgreSQL server not run locally. 119 focused tests passed after the final fixture update; all required hosted workflows and exact-head SHIP passed. Wheel receipt and BenchBox pin remain consumer work; no upstream write or manual release.",
   "context": "Owner, 2026-12-07 blocking choice dialog: “Fix CURRENT_DATE first; also authorize a separate narrow EXTRACT fix if current fork tests confirm PostgreSQL fractional seconds are lost. Preserve DuckDB's integer semantics; no general optimizer or timestamp rewrite.” Consumer: BenchBox sqlglot-consume-sqlite-temporal-fixes-20261207; use existing verified delivery. Prior art: SQLite generator original entry, fork SQLite/engine tests and PostgreSQL EXTRACT return type handling.\n\nFresh reproduction at fork main e6d364c8 on SQLite 3.53.1: PostgreSQL source truncated 21.250 to integer 21; DuckDB 2.0.1 native and SQLite DuckDB-source control both correctly returned integer 21. PostgreSQL itself was not run; its documented numeric contract supplied the expectation. PR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/220 handles PostgreSQL source only, at SQLite STRFTIME millisecond precision; whole/NULL, DuckDB/Redshift, and unsupported guards verified. Exact head 2ccd5a8bad5b91106e36e7d37fdc53b896da5cf7, fork manifest 30.38.0.5. Pinned Ruff lint/format and 177 focused dialect/SQLite/manifest/reconstruction tests passed. Merge only after required checks and exact-head hosted SHIP.\n\nHosted CI identified one SQLite identity fixture still pinning the old PostgreSQL seconds SQL. Updated just that recorded case on e988f6dac8838d29796d1e40720cfa91fac0f384; 119 focused tests including SQLite identity, executed generator, dialects and normalized patch reconstruction passed after the last edit. Require latest-head SHIP and all required CI. Merge via a true merge commit, not squash or rebase: the canonical publisher verifies the exact PR head as a parent, and rejected 30.38.0.4 on that basis. This successor contains both approved fixes; do not alter delivery rules or upstream.",
   "description": "Reproduce on current fork main after the CURRENT_DATE fix. For a TIMESTAMP column value 19:20:21.250, PostgreSQL-source EXTRACT(SECOND FROM ts) includes 21.250; DuckDB-source remains integer 21. The spike used DuckDB as both oracles. Use narrow source-aware AST semantics; avoid installing the optimizer or broadening typed timestamp eligibility. If already correct, close as verified with no source change. Fix separately only if confirmed; if no narrow safe representation is proven, record the limit and hold.",
   "links": [
@@ -42,6 +43,15 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "11a08519262d4f24b2b85deca67191d3",
+      "session_id": "860ecc405387411a8347d647c7eaf053"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:81caa347ae7aed530cf911c5",
+      "at": "2026-12-07T17:36:22Z",
+      "client": "omp-coding-agent",
+      "generation": "02e87cb86d7146189e6be8c9cbe7a3ee",
+      "op": "finish",
+      "op_id": "a7df118507d1486fbe3e5307df857dae",
       "session_id": "860ecc405387411a8347d647c7eaf053"
     }
   ]
