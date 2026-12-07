@@ -490,9 +490,9 @@ class TestSQLiteGenerator(Validator):
             self.validate_all(
                 f"SELECT CAST(STRFTIME('{fmt}', d) AS INTEGER) FROM t",
                 read={
-                    "postgres": f"SELECT EXTRACT({part} FROM d) FROM t",
-                    "duckdb": f"SELECT EXTRACT({part} FROM d) FROM t",
-                    "clickhouse": f"SELECT EXTRACT({part} FROM d) FROM t",
+                    dialect: f"SELECT EXTRACT({part} FROM d) FROM t"
+                    for dialect in ("postgres", "duckdb", "clickhouse")
+                    if part != "SECOND" or dialect != "postgres"
                 },
             )
         self.validate_all(
@@ -514,6 +514,7 @@ class TestSQLiteGenerator(Validator):
             "EXTRACT(MINUTE FROM DATE '2020-06-01')",
             "EXTRACT(WEEK FROM d)",
             "DATE_PART('hour', d)",
+            "DATE_PART('second', d)",
         ):
             with self.subTest(source=source), self.assertRaises(UnsupportedError):
                 parse_one(source, read="postgres").sql("sqlite", unsupported_level=ErrorLevel.RAISE)
@@ -524,20 +525,24 @@ class TestSQLiteGenerator(Validator):
             connection.execute("CREATE TABLE t (d TEXT, ts TEXT)")
             connection.execute(
                 "INSERT INTO t VALUES ('2024-02-29', '2024-02-29 13:45:07'), "
-                "('1999-12-31', '1999-12-31 23:59:59.5'), (NULL, NULL)"
+                "('1999-12-31', '1999-12-31 23:59:21.250'), (NULL, NULL)"
             )
-            cases = (
-                (
-                    "SELECT EXTRACT(YEAR FROM d), EXTRACT(MONTH FROM d), EXTRACT(DAY FROM d) FROM t",
-                    [(2024, 2, 29), (1999, 12, 31), (None, None, None)],
-                ),
-                (
-                    "SELECT EXTRACT(HOUR FROM ts), EXTRACT(MINUTE FROM ts), EXTRACT(SECOND FROM ts) FROM t",
-                    [(13, 45, 7), (23, 59, 59), (None, None, None)],
-                ),
-                ("SELECT EXTRACT(YEAR FROM d) / 3 FROM t", [(2024 / 3,), (1999 / 3,), (None,)]),
-            )
-            for dialect in ("postgres", "duckdb"):
+            for dialect in ("postgres", "duckdb", "redshift"):
+                whole, fractional = (7.0, 21.25) if dialect == "postgres" else (7, 21)
+                cases = (
+                    (
+                        "SELECT EXTRACT(YEAR FROM d), EXTRACT(MONTH FROM d), EXTRACT(DAY FROM d) FROM t",
+                        [(2024, 2, 29), (1999, 12, 31), (None, None, None)],
+                    ),
+                    (
+                        "SELECT EXTRACT(HOUR FROM ts), EXTRACT(MINUTE FROM ts), EXTRACT(SECOND FROM ts) FROM t",
+                        [(13, 45, whole), (23, 59, fractional), (None, None, None)],
+                    ),
+                    (
+                        "SELECT EXTRACT(YEAR FROM d) / 3 FROM t",
+                        [(2024 / 3,), (1999 / 3,), (None,)],
+                    ),
+                )
                 for source, expected in cases:
                     with self.subTest(dialect=dialect, source=source):
                         sql = parse_one(source, read=dialect).sql(

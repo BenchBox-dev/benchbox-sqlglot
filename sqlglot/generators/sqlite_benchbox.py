@@ -312,14 +312,16 @@ class SQLiteGenerator(UpstreamSQLiteGenerator):
         if (
             format_string
             and not expression.args.get("date_part")
-            and self._strftime_input(expression.expression, part in DATE_PARTS)
+            and self._strftime_input(value, part in DATE_PARTS)
         ):
+            fractional = part == "SECOND" and expression.meta_get("fractional_extract_seconds")
             return self.sql(
                 exp.cast(
                     exp.TimeToStr(
-                        this=expression.expression.copy(), format=exp.Literal.string(format_string)
+                        this=value.copy(),
+                        format=exp.Literal.string("%f" if fractional else format_string),
                     ),
-                    exp.DType.INT,
+                    exp.DType.DOUBLE if fractional else exp.DType.INT,
                 )
             )
         if (epoch := epoch_difference(expression)) and all(
