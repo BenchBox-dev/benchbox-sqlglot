@@ -2,15 +2,10 @@
   "batches": {},
   "items": {
     "annotated-translation-patch-inventory-20261128": {
-      "claim": {
-        "expires_at": "2026-12-08T18:54:53Z",
-        "generation": "f24194c654aa45b29f8837301e3d26f1",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:81caa347ae7aed530cf911c5"
-      },
+      "claim": null,
       "needs": [],
       "priority": "medium",
-      "status": "active",
+      "status": "done",
       "title": "Inventory: which carried patches only stand in for missing types, and what annotate_types would retire or break"
     },
     "carried-patch-drift-unseen-until-release-20261112": {
