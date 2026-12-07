@@ -1,0 +1,23 @@
+{
+  "acceptance": [
+    "Record fresh SQLite execution results for PostgreSQL and DuckDB using their own documented or executed semantics. Test fractional, whole-second, and NULL inputs, numeric output and existing unsupported guards. Pin preservation of DuckDB integer seconds and unaffected parts/sources.",
+    "If confirmed, prove the smallest supported precision change without a general optimizer, text rewrites, broader timestamp eligibility or unproven SQLite precision promises. Preserve correct source-aware numeric behavior.",
+    "If changed, ship via independent named branch, version, focused engine and manifest checks, required CI and exact-head hosted SHIP. Record merged fork source SHA, version and verification. No manual release or upstream filing."
+  ],
+  "context": "Owner, 2026-12-07 blocking choice dialog: “Fix CURRENT_DATE first; also authorize a separate narrow EXTRACT fix if current fork tests confirm PostgreSQL fractional seconds are lost. Preserve DuckDB's integer semantics; no general optimizer or timestamp rewrite.” Consumer: BenchBox sqlglot-consume-sqlite-temporal-fixes-20261207; use existing verified delivery. Prior art: SQLite generator original entry, fork SQLite/engine tests and PostgreSQL EXTRACT return type handling.",
+  "description": "Reproduce on current fork main after the CURRENT_DATE fix. For a TIMESTAMP column value 19:20:21.250, PostgreSQL-source EXTRACT(SECOND FROM ts) includes 21.250; DuckDB-source remains integer 21. The spike used DuckDB as both oracles. Use narrow source-aware AST semantics; avoid installing the optimizer or broadening typed timestamp eligibility. If already correct, close as verified with no source change. Fix separately only if confirmed; if no narrow safe representation is proven, record the limit and hold.",
+  "links": [
+    "https://www.postgresql.org/docs/17/functions-datetime.html#FUNCTIONS-DATETIME-EXTRACT",
+    "https://duckdb.org/docs/2.0/sql/functions/datepart"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:638364d67bce139d4897e7b0",
+      "at": "2026-12-07T16:48:20Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "9542c09835d348a0bd8248942d77c84c",
+      "session_id": "cb20c389ecc243e8aee6352aa62c816e"
+    }
+  ]
+}

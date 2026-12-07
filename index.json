@@ -385,6 +385,15 @@
       "status": "done",
       "title": "Spike: measure whether one SQLite hook plus fork-owned modules would cut refresh conflicts"
     },
+    "sqlite-postgres-extract-fractional-seconds-20261207": {
+      "claim": null,
+      "needs": [
+        "sqlite-current-date-subday-20261207"
+      ],
+      "priority": "medium",
+      "status": "open",
+      "title": "Preserve PostgreSQL fractional EXTRACT seconds in SQLite"
+    },
     "sqlite-untyped-timestamp-interval-drops-time-20261128": {
       "claim": null,
       "needs": [
