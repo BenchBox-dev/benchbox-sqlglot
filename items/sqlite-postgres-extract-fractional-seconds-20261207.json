@@ -4,7 +4,7 @@
     "If confirmed, prove the smallest supported precision change without a general optimizer, text rewrites, broader timestamp eligibility or unproven SQLite precision promises. Preserve correct source-aware numeric behavior.",
     "If changed, ship via independent named branch, version, focused engine and manifest checks, required CI and exact-head hosted SHIP. Record merged fork source SHA, version and verification. No manual release or upstream filing."
   ],
-  "context": "Owner, 2026-12-07 blocking choice dialog: “Fix CURRENT_DATE first; also authorize a separate narrow EXTRACT fix if current fork tests confirm PostgreSQL fractional seconds are lost. Preserve DuckDB's integer semantics; no general optimizer or timestamp rewrite.” Consumer: BenchBox sqlglot-consume-sqlite-temporal-fixes-20261207; use existing verified delivery. Prior art: SQLite generator original entry, fork SQLite/engine tests and PostgreSQL EXTRACT return type handling.",
+  "context": "Owner, 2026-12-07 blocking choice dialog: “Fix CURRENT_DATE first; also authorize a separate narrow EXTRACT fix if current fork tests confirm PostgreSQL fractional seconds are lost. Preserve DuckDB's integer semantics; no general optimizer or timestamp rewrite.” Consumer: BenchBox sqlglot-consume-sqlite-temporal-fixes-20261207; use existing verified delivery. Prior art: SQLite generator original entry, fork SQLite/engine tests and PostgreSQL EXTRACT return type handling.\n\nFresh reproduction at fork main e6d364c8 on SQLite 3.53.1: PostgreSQL source truncated 21.250 to integer 21; DuckDB 2.0.1 native and SQLite DuckDB-source control both correctly returned integer 21. PostgreSQL itself was not run; its documented numeric contract supplied the expectation. PR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/220 handles PostgreSQL source only, at SQLite STRFTIME millisecond precision; whole/NULL, DuckDB/Redshift, and unsupported guards verified. Exact head 2ccd5a8bad5b91106e36e7d37fdc53b896da5cf7, fork manifest 30.38.0.5. Pinned Ruff lint/format and 177 focused dialect/SQLite/manifest/reconstruction tests passed. Merge only after required checks and exact-head hosted SHIP.",
   "description": "Reproduce on current fork main after the CURRENT_DATE fix. For a TIMESTAMP column value 19:20:21.250, PostgreSQL-source EXTRACT(SECOND FROM ts) includes 21.250; DuckDB-source remains integer 21. The spike used DuckDB as both oracles. Use narrow source-aware AST semantics; avoid installing the optimizer or broadening typed timestamp eligibility. If already correct, close as verified with no source change. Fix separately only if confirmed; if no narrow safe representation is proven, record the limit and hold.",
   "links": [
     "https://www.postgresql.org/docs/17/functions-datetime.html#FUNCTIONS-DATETIME-EXTRACT",
@@ -26,6 +26,14 @@
       "generation": "02e87cb86d7146189e6be8c9cbe7a3ee",
       "op": "take",
       "op_id": "e430eef6a73241c38a1c06e7a9fc8b90",
+      "session_id": "860ecc405387411a8347d647c7eaf053"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:81caa347ae7aed530cf911c5",
+      "at": "2026-12-07T17:10:13Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "9f743476ad44490e95dbcaeb8d03bba6",
       "session_id": "860ecc405387411a8347d647c7eaf053"
     }
   ]
