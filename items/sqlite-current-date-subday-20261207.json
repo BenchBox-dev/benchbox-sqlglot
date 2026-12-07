@@ -4,6 +4,7 @@
     "Run focused SQLite runtime tests and manifest ownership verification. Use the existing fork-only module and tests; no general optimizer, broad interval types, or upstream writes.",
     "Bump the fork version for changed bytes without changing the upstream pin. Merge via separate PR with all required CI and hosted SHIP on the exact head. Record merged source SHA and version. No manual release or separate BenchBox pin edit."
   ],
+  "closing_note": "Merged BenchBox-dev/benchbox-sqlglot#219 at e6d364c8eaa23a50b5577adc99508eb347824032; fork manifest 30.38.0.4. SQLite execution passed for explicit hour, minute across midnight, and second offsets from PostgreSQL and DuckDB plus whole-day BigQuery preservation. Scope verification: 31 focused generator/manifest tests and pinned Ruff 0.15.6 lint/format passed; required hosted suites and exact-head review-gate SHIP passed. No upstream action or manual wheel release. Consumer intake remains separate.",
   "context": "Owner, 2026-12-07 blocking choice dialog: “Fix CURRENT_DATE first; also authorize a separate narrow EXTRACT fix if current fork tests confirm PostgreSQL fractional seconds are lost. Preserve DuckDB's integer semantics; no general optimizer or timestamp rewrite.” Delivery: “Merge through the fork's required review and CI, then follow the verified wheel through BenchBox's existing gated adoption (recommended, so the fix reaches BenchBox). The delivery switch is already on; no manual release or bypass.” Evidence: BenchBox sqlglot-annotated-translation-spike-20261126 and this store’s annotated-translation-patch-inventory-20261128.\n\nImplemented in https://github.com/BenchBox-dev/benchbox-sqlglot/pull/219, source branch commit b8708d5f60480a2db2104fef4605cd96198b0d60. Scoped SQLite generator and manifest verification: 31 passed; fork-pinned Ruff 0.15.6 lint and format passed. Wait for required CI and exact-head hosted review before merging; only then unblock the separate fractional-seconds proof/work.",
   "description": "Shipped SQLite translation of CURRENT_DATE + INTERVAL 1 hour returns a bare date. Correct only the CURRENT_DATE HOUR/MINUTE/SECOND branch in the original sqlite-generator-module (sqlglot/generators/sqlite_benchbox.py). Reuse existing date modifiers and tests/test_sqlite_generator.py. Retain DATE-only protection, date-boundary rules, unknown operand warnings, SQLite version guards and existing optimizer defaults.",
   "links": [
@@ -34,6 +35,15 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "a613ff37b91a49e2a379741226c9f6d8",
+      "session_id": "cb20c389ecc243e8aee6352aa62c816e"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:638364d67bce139d4897e7b0",
+      "at": "2026-12-07T17:05:58Z",
+      "client": "omp-coding-agent",
+      "generation": "e8e4e7440c57425a89495a1d46e19d2a",
+      "op": "finish",
+      "op_id": "f5b860f17f8d4d348898a569c9a44905",
       "session_id": "cb20c389ecc243e8aee6352aa62c816e"
     }
   ]
