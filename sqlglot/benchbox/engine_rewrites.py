@@ -622,7 +622,11 @@ def _scaled_integer(operand: exp.Expr, operand_scale: int, integer_type: exp.Dat
 
 
 def exact_decimal_quotients(
-    expression: E, operand_scale: int = 6, copy: bool = True, *, decimal_scaled_integers: bool = False
+    expression: E,
+    operand_scale: int = 6,
+    copy: bool = True,
+    *,
+    decimal_scaled_integers: bool = False,
 ) -> E:
     """Make ``CAST(x / y AS DECIMAL(p, s))`` exact on engines that divide decimals in ``DOUBLE``.
 
@@ -697,6 +701,7 @@ def exact_decimal_quotients(
                 ),
             )
         )
+        rounded: exp.Expr
         if decimal_scaled_integers:
             remainder = exp.Mod(this=exp.paren(numerator.copy()), expression=denominator.copy())
             multiple = exp.Sub(this=exp.paren(numerator), expression=exp.paren(remainder))

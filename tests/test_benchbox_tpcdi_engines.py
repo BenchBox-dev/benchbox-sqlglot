@@ -110,7 +110,9 @@ class TestDataFusionDialectAgainstDuckDB(unittest.TestCase):
             "ORDER BY i",
             read="duckdb",
         )
-        reference = exact_decimal_quotients(tree).sql("duckdb", unsupported_level=sqlglot.ErrorLevel.RAISE)
+        reference = exact_decimal_quotients(tree).sql(
+            "duckdb", unsupported_level=sqlglot.ErrorLevel.RAISE
+        )
         translated = exact_decimal_quotients(tree, decimal_scaled_integers=True).sql(
             "datafusion", unsupported_level=sqlglot.ErrorLevel.RAISE
         )
