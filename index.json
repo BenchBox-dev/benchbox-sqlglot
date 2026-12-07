@@ -359,6 +359,13 @@
       "status": "done",
       "title": "Fork App readiness reports ready even when the installation has excess write permissions"
     },
+    "sqlite-current-date-subday-20261207": {
+      "claim": null,
+      "needs": [],
+      "priority": "medium-high",
+      "status": "open",
+      "title": "Preserve SQLite time in explicit sub-day CURRENT_DATE arithmetic"
+    },
     "sqlite-generator-hook-adoption-20261202": {
       "claim": null,
       "needs": [

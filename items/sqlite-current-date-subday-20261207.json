@@ -1,0 +1,23 @@
+{
+  "acceptance": [
+    "Execute generated SQLite for PostgreSQL and DuckDB source spellings: +1 hour, -1 minute across midnight and +1 second, compared relative to same-statement CURRENT_DATE. Verify direct BigQuery DATE_ADD day result stays a date under RAISE. Preserve unknown-TIMESTAMP-interval warning and old SQLite floor/version behavior.",
+    "Run focused SQLite runtime tests and manifest ownership verification. Use the existing fork-only module and tests; no general optimizer, broad interval types, or upstream writes.",
+    "Bump the fork version for changed bytes without changing the upstream pin. Merge via separate PR with all required CI and hosted SHIP on the exact head. Record merged source SHA and version. No manual release or separate BenchBox pin edit."
+  ],
+  "context": "Owner, 2026-12-07 blocking choice dialog: “Fix CURRENT_DATE first; also authorize a separate narrow EXTRACT fix if current fork tests confirm PostgreSQL fractional seconds are lost. Preserve DuckDB's integer semantics; no general optimizer or timestamp rewrite.” Delivery: “Merge through the fork's required review and CI, then follow the verified wheel through BenchBox's existing gated adoption (recommended, so the fix reaches BenchBox). The delivery switch is already on; no manual release or bypass.” Evidence: BenchBox sqlglot-annotated-translation-spike-20261126 and this store’s annotated-translation-patch-inventory-20261128.",
+  "description": "Shipped SQLite translation of CURRENT_DATE + INTERVAL 1 hour returns a bare date. Correct only the CURRENT_DATE HOUR/MINUTE/SECOND branch in the original sqlite-generator-module (sqlglot/generators/sqlite_benchbox.py). Reuse existing date modifiers and tests/test_sqlite_generator.py. Retain DATE-only protection, date-boundary rules, unknown operand warnings, SQLite version guards and existing optimizer defaults.",
+  "links": [
+    "https://github.com/BenchBox-dev/benchbox-sqlglot/pull/202",
+    "https://github.com/BenchBox-dev/BenchBox"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:638364d67bce139d4897e7b0",
+      "at": "2026-12-07T16:48:16Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "79e2adf9ef8a457889888c52860194f9",
+      "session_id": "cb20c389ecc243e8aee6352aa62c816e"
+    }
+  ]
+}
