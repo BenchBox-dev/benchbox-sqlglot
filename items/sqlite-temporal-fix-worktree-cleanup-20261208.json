@@ -22,6 +22,15 @@
       "op": "update",
       "op_id": "61530f776a724fa6975bec84dc8319cd",
       "session_id": "860ecc405387411a8347d647c7eaf053"
+    },
+    {
+      "actor": "omp-sqlglot-fork-cleanup-20261208",
+      "at": "2026-12-08T16:59:35Z",
+      "client": "omp-coding-agent",
+      "generation": "32fa87fcdf814884a736bfad199ba02f",
+      "op": "take",
+      "op_id": "8cdb8732df2f4a3fb6b83bfc3982a871",
+      "session_id": "40e5148a5c084ff2b9aeb713bb68e2c3"
     }
   ]
 }
