@@ -194,7 +194,7 @@
       "claim": null,
       "needs": [],
       "priority": "medium",
-      "status": "open",
+      "status": "blocked",
       "title": "main allows squash and rebase merges that verified delivery refuses, stranding fork versions"
     },
     "merged-refresh-branches-never-deleted-20261112": {
