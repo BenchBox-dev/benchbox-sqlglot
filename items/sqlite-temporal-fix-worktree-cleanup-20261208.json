@@ -4,7 +4,7 @@
     "`git -C ~/Developer/benchbox-sqlglot worktree list` no longer lists either path and neither local branch exists.",
     "`o2ctl mcp list` shows tractable-fork either unmounted or running from a directory that still exists."
   ],
-  "context": "Follow-up from the annotated-translation research close-out, 2026-12-08.",
+  "context": "Follow-up from the annotated-translation research close-out, 2026-12-08.\n\nOwner approved this cleanup on 2026-12-08 (request: 'clean up'). Tracker connections were remounted from $HOME with --state-remote before any removal.",
   "description": "## Problem\nTwo fork worktrees remain after their fixes merged and shipped:\n- `~/Developer/worktrees/benchbox-sqlglot.wt-fix-sqlite-current-date-subday` (branch `fix/sqlite-current-date-subday` at b8708d5f; squash-merged as #219; remote branch already deleted).\n- `~/Developer/worktrees/benchbox-sqlglot.wt-fix-sqlite-postgres-extract-seconds` (branch `fix/sqlite-postgres-extract-seconds` at e988f6da; merged in #220 as f978cd13; remote branch already deleted).\nBoth are clean. The `tractable-fork` mount was started with that worktree as its working directory.\n\n## Decision gate\nRemoval is destructive: get the owner's approval in the turn (choice dialog), listing paths, branches and their verified state.\n\n## Guardrails\n- Re-check `git status --porcelain` is empty before removal; stop if not.\n- Because #219 was squash-merged, `git branch -d` may refuse `fix/sqlite-current-date-subday`. Delete it with `-D` only after the owner approves and the branch's change matches the squash commit: `git diff $(git merge-base b8708d5f e6d364c8^) b8708d5f | git patch-id --stable` must equal `git diff e6d364c8^ e6d364c8 | git patch-id --stable` (both were a82ba28d on 2026-12-08).\n- `git worktree remove` without `--force`; never `prune` or `gc`.\n- Re-mount `tractable-fork` from the primary fork checkout (read-only use) or unmount it before removing its working directory.",
   "sessions": [
     {
@@ -30,6 +30,14 @@
       "generation": "32fa87fcdf814884a736bfad199ba02f",
       "op": "take",
       "op_id": "8cdb8732df2f4a3fb6b83bfc3982a871",
+      "session_id": "40e5148a5c084ff2b9aeb713bb68e2c3"
+    },
+    {
+      "actor": "omp-sqlglot-fork-cleanup-20261208",
+      "at": "2026-12-08T16:59:38Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "bb17fab1ee07405e980198c7b45dbf7a",
       "session_id": "40e5148a5c084ff2b9aeb713bb68e2c3"
     }
   ]
