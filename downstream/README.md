@@ -333,6 +333,11 @@ execute them (ENGINE-GAPS.md lists SingleStore, which has no engine in CI).
   become `CROSS JOIN` (a left join added after `FROM a, b` binds to `b` only), and a correlated subquery that
   correlates through anything but equality is left in place instead of becoming array functions. Scalar,
   correlated and `IN` subqueries become cross or left joins against derived tables.
+  With `scalar_operands=True`, an uncorrelated scalar subquery that is an operand in `WHERE` or `HAVING` and that
+  `unnest_subqueries` keeps (a grouped one, or `SELECT *` of a one-column CTE) becomes a cross join of
+  `(SELECT MAX(v) AS v FROM (<subquery>) AS _q)`, which has one row, NULL when the subquery has none, as the scalar has;
+  `HAVING` reads it as `MAX(alias.v)`. A subquery that returns several rows is an error as a scalar and its largest
+  value here. QuestDB, which rejects a subquery as an operand of arithmetic, is the caller.
 - `aggregate_correlated_scalar_subqueries(expression)` makes the value of a correlated scalar subquery that is not
   an aggregate an aggregate that fails on several rows: `(SELECT Value FROM Audit WHERE BatchID = a.BatchID)` becomes
   `(SELECT CASE WHEN CAST(CASE WHEN COUNT(*) > 1 THEN CONCAT('scalar subquery returned ', CAST(COUNT(*) AS TEXT), ' rows')

@@ -164,6 +164,7 @@ def decorrelate_subqueries(
     schema: t.Mapping[str, t.Mapping[str, str]],
     dialect: DialectType = None,
     copy: bool = True,
+    scalar_operands: bool = False,
 ) -> E:
     """Turn scalar, correlated and ``IN`` subqueries into joins against derived tables.
 
@@ -186,6 +187,8 @@ def decorrelate_subqueries(
         schema: table name to ``{column: type}``, covering every table the expression reads.
         dialect: the dialect the expression is written in, used for name resolution.
         copy: rewrite a copy instead of mutating ``expression``.
+        scalar_operands: also turn an uncorrelated scalar subquery that is an operand in ``WHERE`` or
+            ``HAVING`` and that ``unnest_subqueries`` keeps (see ``_scalar_operands_to_joins``).
 
     Returns:
         The rewritten expression.
@@ -219,7 +222,135 @@ def decorrelate_subqueries(
                 decorrelate(inner, parent, scope.external_columns, next_alias_name)
         elif scope.scope_type == ScopeType.SUBQUERY:
             unnest(inner, parent, next_alias_name)
+    if scalar_operands:
+        _scalar_operands_to_joins(expression, next_alias_name)
     return expression
+
+
+_NOT_OPERAND_CONTEXT = (
+    exp.Exists,
+    exp.In,
+    exp.Any,
+    exp.All,
+    exp.Lambda,
+    exp.Window,
+    exp.Unnest,
+    exp.Subquery,
+)
+
+
+def _scalar_operand_placement(subquery: exp.Subquery) -> tuple[exp.Select, bool] | None:
+    """The ``SELECT`` whose ``WHERE`` or ``HAVING`` holds ``subquery`` as an operand, and whether an aggregate encloses it."""
+    in_aggregate = False
+    child: exp.Expr = subquery
+    node = subquery.parent
+    while node is not None and not isinstance(node, exp.Select):
+        if isinstance(node, _NOT_OPERAND_CONTEXT):
+            return None
+        in_aggregate = in_aggregate or isinstance(node, exp.AggFunc)
+        child = node
+        node = node.parent
+    if node is None or child.arg_key not in ("where", "having") or not node.args.get("from_"):
+        return None
+    if in_aggregate and child.arg_key == "having":
+        return None
+    return node, child.arg_key == "having"
+
+
+def _scalar_output_name(scope: Scope, query: exp.Select) -> str | None:
+    if len(query.selects) != 1:
+        return None
+    projection = query.selects[0]
+    if isinstance(projection, exp.Star):
+        from_ = query.args.get("from_")
+        source = (
+            scope.sources.get(from_.this.alias_or_name)
+            if from_ and not query.args.get("joins")
+            else None
+        )
+        outputs = source.expression if isinstance(source, Scope) else None
+        names = outputs.named_selects if isinstance(outputs, exp.Query) else []
+        name = names[0] if len(names) == 1 else ""
+    else:
+        name = projection.alias_or_name
+    return name if name and name != "*" else None
+
+
+def _has_unqualified_column(query: exp.Select) -> bool:
+    outputs = set(query.named_selects)
+    return any(
+        not column.table
+        and not (
+            column.name in outputs
+            and column.find_ancestor(exp.Order, exp.Select) is query.args.get("order")
+        )
+        for column in query.find_all(exp.Column)
+    )
+
+
+def _hoist_scalar_operand(
+    scope: Scope, subquery: exp.Subquery, next_alias_name: t.Callable[[], str]
+) -> bool:
+    query = scope.expression
+    if (
+        not isinstance(query, exp.Select)
+        or subquery.args.get("alias")
+        or not _is_scalar_position(subquery)
+        or _external_columns(subquery)
+        or _has_unqualified_column(query)
+    ):
+        return False
+    name = _scalar_output_name(scope, query)
+    placement = _scalar_operand_placement(subquery)
+    if name is None or placement is None:
+        return False
+    outer, in_having = placement
+    alias = next_alias_name()
+    one_row = exp.select(exp.alias_(exp.Max(this=exp.column(name, table="_q")), name)).from_(
+        exp.Subquery(this=query, alias=exp.TableAlias(this=exp.to_identifier("_q"))), copy=False
+    )
+    reference: exp.Expr = exp.column(name, table=alias)
+    subquery.replace(exp.Max(this=reference) if in_having else reference)
+    outer.append(
+        "joins",
+        exp.Join(
+            this=exp.Subquery(this=one_row, alias=exp.TableAlias(this=exp.to_identifier(alias))),
+            kind="CROSS",
+        ),
+    )
+    return True
+
+
+def _scalar_operands_to_joins(expression: exp.Expr, next_alias_name: t.Callable[[], str]) -> None:
+    """Replace an uncorrelated scalar subquery in ``WHERE`` or ``HAVING`` by a column of a one-row derived table.
+
+    ``unnest_subqueries`` keeps a scalar subquery unless it is an aggregate without ``GROUP BY``,
+    because its cross join would drop every outer row when the subquery returns no row. Here the
+    subquery is wrapped as ``(SELECT MAX(v) AS v FROM (<subquery>) AS _q)``, which returns exactly one
+    row, NULL when the subquery returns none, as the scalar subquery evaluates, so the cross join
+    keeps the outer rows and the comparison sees the same value. In ``HAVING`` the column is read
+    as ``MAX(alias.v)``, which is the value itself because the table has one row. A subquery that returns
+    several rows is an error as a scalar and is its largest value here. The subquery must read no
+    column of an enclosing query and have qualified columns (the caller's schema qualifies them),
+    one named output (a ``SELECT *`` of a one-column CTE or derived table counts) and sit as an operand
+    of its own ``SELECT``'s ``WHERE`` or ``HAVING``, outside an aggregate argument of ``HAVING``.
+    """
+    declined: set[int] = set()
+    progress = True
+    while progress:
+        progress = False
+        for scope in traverse_scope(expression):
+            subquery = scope.expression.parent
+            if (
+                scope.scope_type != ScopeType.SUBQUERY
+                or not isinstance(subquery, exp.Subquery)
+                or id(subquery) in declined
+            ):
+                continue
+            if _hoist_scalar_operand(scope, subquery, next_alias_name):
+                progress = True
+                break
+            declined.add(id(subquery))
 
 
 _NOT_SCALAR_PARENTS = (
