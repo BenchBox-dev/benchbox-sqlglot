@@ -127,15 +127,10 @@
       "title": "Fork review workflows end in startup_failure on pull_request_target, so PRs get no automatic review"
     },
     "fork-scheduled-runs-dropped-and-late-20261203": {
-      "claim": {
-        "expires_at": "2026-12-09T16:11:12Z",
-        "generation": "313d678363a341dda7186daa74f942a8",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637"
-      },
+      "claim": null,
       "needs": [],
       "priority": "medium",
-      "status": "active",
+      "status": "done",
       "title": "Fork scheduled workflows start hours late or not at all: measure, document the real latency, and decide on another trigger"
     },
     "fork-stale-branch-hygiene-20261203": {
