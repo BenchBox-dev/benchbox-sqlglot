@@ -126,6 +126,25 @@ class TestDataFusion(Validator):
             "SELECT GET_FIELD(MAX(CASE WHEN NOT b IS NULL AND NOT a IS NULL THEN NAMED_STRUCT('k', b, 'v', a) END), 'v') FROM t",
         )
 
+    def test_named_struct_keeps_its_field_names(self):
+        for read, source in (
+            ("duckdb", "SELECT STRUCT(c_name AS name, c_acctbal AS balance) AS info"),
+            ("netezza", "SELECT STRUCT(c_name AS name, c_acctbal AS balance) AS info"),
+            ("duckdb", "SELECT {'name': c_name, 'balance': c_acctbal} AS info"),
+        ):
+            with self.subTest(read=read, source=source):
+                self.assertEqual(
+                    parse_one(source, read=read).sql("datafusion"),
+                    "SELECT NAMED_STRUCT('name', c_name, 'balance', c_acctbal) AS info",
+                )
+        self.assertEqual(
+            parse_one("SELECT STRUCT(a AS x, b)", read="duckdb").sql("datafusion"),
+            "SELECT NAMED_STRUCT('x', a, 'c1', b)",
+        )
+        self.assertEqual(
+            parse_one("SELECT STRUCT(a, b)", read="duckdb").sql("datafusion"), "SELECT ROW(a, b)"
+        )
+
     def test_arg_max_with_a_count_is_unsupported(self):
         with self.assertRaises(UnsupportedError):
             self.datafusion_from_duckdb("SELECT arg_max(a, b, 3) FROM t")

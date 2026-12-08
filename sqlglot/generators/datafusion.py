@@ -46,6 +46,21 @@ class DataFusionGenerator(DateLiteralPadding, PostgresGenerator):
         exp.TemporaryProperty: lambda *_: "",
     }
 
+    def struct_sql(self, expression: exp.Struct) -> str:
+        fields = expression.expressions
+        if not any(isinstance(field, (exp.PropertyEQ, exp.Alias)) for field in fields):
+            return super().struct_sql(expression)
+        arguments: list[exp.Expr] = []
+        for index, field in enumerate(fields):
+            if isinstance(field, exp.PropertyEQ):
+                name, value = field.this.name, field.expression
+            elif isinstance(field, exp.Alias):
+                name, value = field.alias, field.this
+            else:
+                name, value = f"c{index}", field
+            arguments.extend((exp.Literal.string(name), value))
+        return self.func("NAMED_STRUCT", *arguments)
+
     def preprocess(self, expression: exp.Expr) -> exp.Expr:
         expression = lower_pivots(expression, copy=False)
         expression = self._lower_arg_extremes(expression)

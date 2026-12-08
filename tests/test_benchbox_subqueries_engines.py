@@ -70,6 +70,15 @@ QUERIES = {
         "GROUP BY i_supplier HAVING SUM(i_qty) > (SELECT SUM(i_qty) * 0.3 FROM items, suppliers "
         "WHERE i_supplier = s_id AND s_region = 'north')"
     ),
+    "having_grouped_scalar": (
+        "SELECT i_supplier, SUM(i_qty) AS v FROM items GROUP BY i_supplier HAVING SUM(i_qty) > 0.5 * "
+        "(SELECT SUM(i_qty) FROM items WHERE i_supplier = 10 GROUP BY i_supplier)"
+    ),
+    "where_cte_scalar": (
+        "WITH top AS (SELECT MAX(i_qty) AS top_qty FROM items) "
+        "SELECT i_id FROM items WHERE i_qty > 0.5 * (SELECT * FROM top)"
+    ),
+    "where_empty_scalar": "SELECT i_id FROM items WHERE i_qty > 1 + (SELECT i_qty FROM items WHERE i_id = 99)",
     "not_in": (
         "SELECT i_id FROM items WHERE i_qty > 1 AND i_supplier NOT IN "
         "(SELECT s_id FROM suppliers WHERE s_comment LIKE '%bad%')"
@@ -164,6 +173,26 @@ class SubqueriesOnEngine:
     def test_decorrelated_having_scalar(self):
         rewritten = self.assert_equivalent("having_scalar", self.decorrelate)
         self.assertIn("CROSS JOIN", rewritten)
+
+    def hoist(self, tree):
+        return decorrelate_subqueries(tree, self.schema(), self.DIALECT, scalar_operands=True)
+
+    def test_grouped_scalar_in_having_is_a_one_row_cross_join(self):
+        rewritten = self.assert_equivalent("having_grouped_scalar", self.hoist)
+        self.assertIn("CROSS JOIN", rewritten)
+        self.assertNotIn("0.5 * (SELECT", rewritten)
+
+    def test_cte_star_scalar_in_where_is_a_one_row_cross_join(self):
+        rewritten = self.assert_equivalent("where_cte_scalar", self.hoist)
+        self.assertIn("CROSS JOIN", rewritten)
+
+    def test_scalar_without_rows_filters_every_row_as_a_null_does(self):
+        tree = self.parse(QUERIES["where_empty_scalar"])
+        original = tree.sql(self.DIALECT)
+        rewritten = self.hoist(tree).sql(self.DIALECT)
+        self.assertIn("CROSS JOIN", rewritten)
+        self.assertEqual(self.rows(original), [])
+        self.assertEqual(self.rows(rewritten), [])
 
     def test_decorrelated_in_having_with_comma_joins(self):
         rewritten = self.assert_equivalent("in_having", self.decorrelate)

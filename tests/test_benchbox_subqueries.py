@@ -201,6 +201,60 @@ class TestDecorrelateSubqueries(unittest.TestCase):
             "GROUP BY items.i_supplier HAVING SUM(items.i_qty) > MAX(_u_0._col_0)",
         )
 
+    def hoist(self, query):
+        return sql(
+            decorrelate_subqueries, query, schema=SCHEMA, dialect="postgres", scalar_operands=True
+        )
+
+    def test_grouped_scalar_subquery_in_having_stays_by_default(self):
+        query = (
+            "SELECT i_supplier FROM items GROUP BY i_supplier HAVING SUM(i_qty) > 0.5 * "
+            "(SELECT SUM(i_qty) FROM items WHERE i_supplier = 10 GROUP BY i_supplier)"
+        )
+        self.assertNotIn("CROSS JOIN", self.rewrite(query))
+        self.assertEqual(
+            self.hoist(query),
+            "SELECT items.i_supplier AS i_supplier FROM items AS items CROSS JOIN "
+            "(SELECT MAX(_q._col_0) AS _col_0 FROM (SELECT SUM(items.i_qty) AS _col_0 FROM items AS items "
+            "WHERE items.i_supplier = 10 GROUP BY items.i_supplier) AS _q) AS _u_1 "
+            "GROUP BY items.i_supplier HAVING SUM(items.i_qty) > 0.5 * MAX(_u_1._col_0)",
+        )
+
+    def test_star_scalar_subquery_of_a_one_column_cte_is_named(self):
+        self.assertEqual(
+            self.hoist(
+                "WITH top AS (SELECT MAX(i_qty) AS top_qty FROM items) "
+                "SELECT i_supplier FROM items GROUP BY i_supplier HAVING SUM(i_qty) > (95 / 100.0) * (SELECT * FROM top)"
+            ),
+            "WITH top AS (SELECT MAX(items.i_qty) AS top_qty FROM items AS items) "
+            "SELECT items.i_supplier AS i_supplier FROM items AS items CROSS JOIN "
+            "(SELECT MAX(_q.top_qty) AS top_qty FROM (SELECT * FROM top AS top) AS _q) AS _u_1 "
+            "GROUP BY items.i_supplier HAVING SUM(items.i_qty) > (95 / 100.0) * MAX(_u_1.top_qty)",
+        )
+
+    def test_scalar_subquery_in_where_is_read_as_a_plain_column(self):
+        rewritten = self.hoist(
+            "SELECT i_id FROM items WHERE i_qty > 2 * (SELECT i_qty FROM items ORDER BY i_qty LIMIT 1)"
+        )
+        self.assertIn(
+            "CROSS JOIN (SELECT MAX(_q.i_qty) AS i_qty FROM (SELECT items.i_qty AS i_qty", rewritten
+        )
+        self.assertTrue(rewritten.endswith("WHERE items.i_qty > 2 * _u_1.i_qty"))
+
+    def test_scalar_subqueries_that_cannot_be_one_row_joins_are_left_in_place(self):
+        for query in (
+            "SELECT o_id FROM orders WHERE o_total > (SELECT l_qty FROM order_lines WHERE l_order = o_id LIMIT 1)",
+            "SELECT i_supplier FROM items GROUP BY i_supplier HAVING SUM(i_qty * (SELECT MAX(l_qty) FROM order_lines "
+            "GROUP BY l_order LIMIT 1)) > 1",
+            "SELECT i_id, (SELECT l_qty FROM order_lines LIMIT 1) AS q FROM items",
+            "SELECT * FROM items WHERE i_qty > (SELECT l_qty FROM order_lines ORDER BY l_qty LIMIT 1)",
+            "SELECT items.* FROM items WHERE i_qty > (SELECT l_qty FROM order_lines ORDER BY l_qty LIMIT 1)",
+            "SELECT i_id FROM items WHERE i_qty IN (SELECT l_qty FROM order_lines LIMIT 3)",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT l_qty, l_order FROM order_lines LIMIT 1)",
+        ):
+            with self.subTest(query=query):
+                self.assertNotIn("CROSS JOIN", self.hoist(query))
+
     def test_comma_joins_become_cross_joins_so_the_left_join_binds_correctly(self):
         rewritten = self.rewrite(
             "SELECT o_customer FROM orders, suppliers WHERE o_id = s_id AND o_id IN "

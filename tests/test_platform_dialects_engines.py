@@ -123,6 +123,16 @@ class TestDataFusionDialectExecution(unittest.TestCase):
         )
         self.assertEqual(rows, [(datetime.date(2000, 3, 1),)])
 
+    def test_named_struct_fields_are_read_by_name(self):
+        sql = (
+            "WITH t AS (SELECT 1 AS k, 'a' AS n, 6000.5 AS b UNION ALL SELECT 2, 'b', 10.0), "
+            "i AS (SELECT k, STRUCT(n AS name, b AS balance) AS info, STRUCT(n AS name, b) AS mixed FROM t) "
+            "SELECT k, info.name, info.balance, mixed.name, mixed.c1 FROM i WHERE info.balance > 5000"
+        )
+        expected = [(1, "a", 6000.5, "a", 6000.5)]
+        self.assertEqual(self.run_dialect(sql, read="duckdb"), expected)
+        self.assertEqual(self.run_dialect(sql, read="netezza"), expected)
+
     def test_rewritten_day_intervals_execute(self):
         sql = (
             "WITH t AS (SELECT CAST('2000-02-27' AS DATE) AS d_date) "
