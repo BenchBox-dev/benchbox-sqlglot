@@ -52,9 +52,12 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
   - Have the owner comment `/review` on the pull request.
   - Push a commit to the pull request branch, which reviews the new head.
 
-  `review-verdict.yml` schedules a sweep every hour (cron `23 * * * *`), but
-  GitHub starts scheduled runs late and skips many of them: from 2026-12-03 to
-  2026-12-05 only a few ran each day. Do not wait for one; use a way above.
+  `review-verdict.yml` schedules a sweep every hour (cron `23 * * * *`) and
+  `review-gate.yml` at `41 * * * *`, but GitHub starts only a few of them: from
+  2026-12-04 to 2026-12-08 each ran about 3 times a day, with gaps of up to 14
+  hours. A review that fails for a passing reason (gateway or provider) can
+  therefore wait about 14 hours for its automatic retry; every push to `main`
+  also runs a sweep. Do not wait for one; use a way above.
 - Both callers run on `pull_request_target`, which GitHub blocks by default in
   public repositories since 2026-12-02. The repository Actions policy
   `allow-pull-request-target-review-gate` (id 24394, the same rule BenchBox uses)
@@ -635,16 +638,22 @@ and no upstream logic. The controller never releases or submits upstream PRs;
 wheel delivery stays with `benchbox-delivery.yml`, which runs after the merged
 refresh's required workflows succeed.
 
-**Timing.** The fork controller is scheduled for 05:41 UTC, but GitHub can
-delay scheduled runs by hours. After the fork delivers a wheel, BenchBox
+**Timing.** The fork controller is scheduled for 05:41 UTC, but GitHub starts
+it late or not at all. From 2026-12-01 to 2026-12-07 it ran 6 times for 7 daily
+slots: 0.7, 9, 9, 12, 19 and 24 hours after 05:41, and the 2026-12-03 slot never
+ran. Consecutive runs were 24 to 32 hours apart, so an upstream tag published
+just after a run waits up to about 32 hours for its refresh to start. To start
+it at once, run
+`gh workflow run benchbox-upstream.yml -R BenchBox-dev/benchbox-sqlglot --ref main -f dry_run=false -f retry=false`.
+After the fork delivers a wheel, BenchBox
 core's `sqlglot-delivery.yml` checks for it when a `Trunk` run started by a
 push to `develop` completes. The next such completion can start adoption
 without waiting for cron. From 2026-11-28 to 2026-12-05, `Trunk` ran 63 times
 on `develop` pushes, and GitHub started only 10 of 28 scheduled delivery
 runs. Core still schedules delivery checks at :37 past 00, 06, 12 and 18 UTC
-as a fallback when `develop` is quiet. That schedule is not a six-hour
-guarantee. The controller and core delivery workflows also support manual
-dispatch when the maintainer needs to intervene.
+as a fallback when `develop` is quiet; from 2026-12-04 to 2026-12-08 about 2 of
+the 4 daily slots ran, up to 18 hours apart. Start it by hand with
+`gh workflow run sqlglot-delivery.yml -R BenchBox-dev/BenchBox --ref develop -f dry_run=false -f retry=false`.
 
 Refresh itself is `python -m downstream.refresh auto --tag TAG --work-dir DIR
 --report FILE` in a clean checkout of `main`. `auto` fetches the tag, builds the
