@@ -614,15 +614,20 @@ def _decimal_scale(data_type: exp.DataType) -> int | None:
     return int(values[1].name)
 
 
-def _scaled_integer(operand: exp.Expr, operand_scale: int) -> exp.Expr:
-    """``CAST(operand * 10^operand_scale AS HUGEINT)``."""
+def _scaled_integer(operand: exp.Expr, operand_scale: int, integer_type: exp.DataType) -> exp.Expr:
     if not isinstance(operand, (exp.Literal, exp.Column, exp.Paren, exp.Func)):
         operand = exp.paren(operand, copy=False)
     scaled = exp.Mul(this=operand, expression=exp.Literal.number(10**operand_scale))
-    return exp.Cast(this=scaled, to=exp.DataType.build(exp.DType.INT128))
+    return exp.Cast(this=scaled, to=integer_type.copy())
 
 
-def exact_decimal_quotients(expression: E, operand_scale: int = 6, copy: bool = True) -> E:
+def exact_decimal_quotients(
+    expression: E,
+    operand_scale: int = 6,
+    copy: bool = True,
+    *,
+    decimal_scaled_integers: bool = False,
+) -> E:
     """Make ``CAST(x / y AS DECIMAL(p, s))`` exact on engines that divide decimals in ``DOUBLE``.
 
     DuckDB computes ``DECIMAL / DECIMAL`` as ``DOUBLE`` at any width, so
@@ -656,6 +661,7 @@ def exact_decimal_quotients(expression: E, operand_scale: int = 6, copy: bool = 
     """
     if copy:
         expression = expression.copy()
+    integer_type = exp.DataType.build("DECIMAL(38, 0)" if decimal_scaled_integers else "INT128")
     casts = [
         node
         for node in expression.find_all(exp.Cast)
@@ -665,8 +671,8 @@ def exact_decimal_quotients(expression: E, operand_scale: int = 6, copy: bool = 
     for node in reversed(casts):
         scale = t.cast(int, _decimal_scale(node.to))
         quotient = node.this.unnest()
-        dividend = _scaled_integer(quotient.this, operand_scale)
-        divisor = _scaled_integer(quotient.expression, operand_scale)
+        dividend = _scaled_integer(quotient.this, operand_scale, integer_type)
+        divisor = _scaled_integer(quotient.expression, operand_scale, integer_type)
 
         def zero_below(operand: exp.Expr) -> exp.Expr:
             return exp.paren(exp.LT(this=operand.copy(), expression=exp.Literal.number(0)))
@@ -695,10 +701,19 @@ def exact_decimal_quotients(expression: E, operand_scale: int = 6, copy: bool = 
                 ),
             )
         )
-        signed = exp.Mul(
-            this=exp.paren(sign),
-            expression=exp.paren(exp.IntDiv(this=exp.paren(numerator), expression=denominator)),
-        )
+        rounded: exp.Expr
+        if decimal_scaled_integers:
+            remainder = exp.Mod(this=exp.paren(numerator.copy()), expression=denominator.copy())
+            multiple = exp.Sub(this=exp.paren(numerator), expression=exp.paren(remainder))
+            wide_integer = exp.DataType.build("DECIMAL(76, 0)")
+            rounded = exp.Div(
+                this=exp.Cast(this=multiple, to=wide_integer.copy()),
+                expression=exp.Cast(this=denominator, to=wide_integer),
+                typed=True,
+            )
+        else:
+            rounded = exp.IntDiv(this=exp.paren(numerator), expression=denominator)
+        signed = exp.Mul(this=exp.paren(sign), expression=exp.paren(rounded))
         result: exp.Expr = exp.Cast(
             this=signed, to=exp.DataType.build("DECIMAL(38, 0)", dialect="duckdb")
         )

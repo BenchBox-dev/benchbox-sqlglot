@@ -176,6 +176,8 @@ takes an expression and options (every name or number it matches is an argument)
   explicit precision and scale whose operand is a `/` is rewritten; bare divisions and other casts are untouched, and
   applying the rewrite twice changes nothing. NULL operands and a zero divisor give NULL on every engine (DuckDB 2.0
   raises on integer division by zero and earlier releases return NULL, so the divisor is guarded).
+  On DataFusion, pass `decimal_scaled_integers=True`: the rewrite uses `DECIMAL(38, 0)` scaled integers and removes the
+  remainder before division. The scaled intermediate values must fit the engine's decimal precision.
 - `use_nulls_for_rollups(expression)` adds `SETTINGS group_by_use_nulls = 1` to a ClickHouse query with `ROLLUP`, `CUBE` or
   `GROUPING SETS`. Without it ClickHouse writes `''` or `0` in a rolled-up key whose column is not `Nullable` (a literal from a
   `UNION ALL` branch, TPC-DS Q5, Q14, Q77 and Q80), where SQL has NULL. Other queries are unchanged.

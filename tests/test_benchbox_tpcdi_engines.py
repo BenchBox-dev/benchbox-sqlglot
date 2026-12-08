@@ -17,6 +17,7 @@ from sqlglot import exp
 from sqlglot.benchbox.engine_rewrites import (
     arg_extremes_to_array_agg,
     cast_compared_columns,
+    exact_decimal_quotients,
     expand_star_exclude,
     ignore_nulls_to_array_agg,
     lowercase_identifiers,
@@ -92,6 +93,43 @@ class TestDataFusionDialectAgainstDuckDB(unittest.TestCase):
         self.assertEqual(actual, expected)
         if expected_rows is not None:
             self.assertEqual(expected, sorted(expected_rows, key=sort_key))
+
+    def test_null_safe_predicates_in_boolean_expressions(self):
+        self.assertSameRows(
+            "SELECT 1 IS DISTINCT FROM 2 OR 2 IS DISTINCT FROM 1, "
+            "NULL IS NOT DISTINCT FROM NULL AND 1 IS NOT DISTINCT FROM 2, "
+            "NULL IS DISTINCT FROM 1 AND NULL IS NOT DISTINCT FROM NULL",
+            [(True, False, True)],
+        )
+
+    def test_exact_decimals_without_int128(self):
+        tree = sqlglot.parse_one(
+            "SELECT CAST(x / y AS DECIMAL(14, 2)) "
+            "FROM (VALUES (1, 1.71, 6.00), (2, -1.71, 6.00), (3, 2.00, 6.00), "
+            "(4, 1.00, 0.00), (5, NULL, 6.00), (6, 999999999.99, 2.00)) AS v(i, x, y) "
+            "ORDER BY i",
+            read="duckdb",
+        )
+        reference = exact_decimal_quotients(tree).sql(
+            "duckdb", unsupported_level=sqlglot.ErrorLevel.RAISE
+        )
+        translated = exact_decimal_quotients(tree, decimal_scaled_integers=True).sql(
+            "datafusion", unsupported_level=sqlglot.ErrorLevel.RAISE
+        )
+        with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
+            self.assertEqual(fusion.execute(translated), duck.execute(reference))
+
+    def test_large_exact_decimal_division(self):
+        tree = sqlglot.parse_one(
+            f"SELECT CAST(CAST('{10**29}' AS DECIMAL(30, 0)) / "
+            f"CAST('{10**28}' AS DECIMAL(29, 0)) AS DECIMAL(10, 2))",
+            read="duckdb",
+        )
+        translated = exact_decimal_quotients(tree, decimal_scaled_integers=True).sql(
+            "datafusion", unsupported_level=sqlglot.ErrorLevel.RAISE
+        )
+        with engines.connect("datafusion") as fusion:
+            self.assertEqual(fusion.execute(translated), [(10,)])
 
     def test_ignore_nulls_window(self):
         self.assertSameRows(
