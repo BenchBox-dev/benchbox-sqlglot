@@ -874,15 +874,7 @@ def _split_and(node: exp.Expr) -> list[exp.Expr]:
     return [node]
 
 
-def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> exp.Subquery | None:
-    """Move an uncorrelated scalar subquery out of a correlated subquery's body.
-
-    ``(SELECT Date FROM t WHERE k = 1)`` inside the ``WHERE`` of a correlated scalar subquery becomes
-    a column of a one-row derived table (fail-closed on several rows, so no row gives NULL)
-    cross-joined into that body, where the decorrelation can carry it into the grouped derived table.
-    Returns the correlated subquery it was moved out of, or ``None`` (nothing changed) when it is not
-    such a subquery. The caller decides whether to keep the change.
-    """
+def _uncorrelated_hoist_parts(subquery: exp.Subquery) -> tuple[exp.Select, exp.Expr] | None:
     select = subquery.this
     if (
         not _is_scalar_position(subquery)
@@ -916,14 +908,21 @@ def _hoist_uncorrelated(subquery: exp.Subquery, alias: str) -> exp.Subquery | No
     value = projection.this if isinstance(projection, exp.Alias) else projection
     if value.find(exp.Window):
         return None
+    return body, value
+
+
+def _hoist_uncorrelated(
+    subquery: exp.Subquery, alias: str, parts: tuple[exp.Select, exp.Expr]
+) -> exp.Subquery:
+    body, value = parts
     if not value.find(exp.AggFunc):
         value.replace(_at_most_one_row(value))
-    one_row = select.copy()
+    one_row = subquery.this.copy()
     one_row.set("expressions", [exp.alias_(one_row.expressions[0].unalias(), "v")])
     derived = exp.Subquery(this=one_row, alias=exp.TableAlias(this=exp.to_identifier(alias)))
     body.append("joins", exp.Join(this=derived, kind="CROSS"))
     subquery.replace(exp.column("v", table=alias))
-    return body.parent
+    return t.cast(exp.Subquery, body.parent)
 
 
 def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) -> E:
@@ -989,8 +988,9 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
         for index, subquery in enumerate(subqueries):
             if any(subquery is other for other in skipped):
                 continue
-            if not _external_columns(subquery) and _hoist_pays_off(expression, index):
-                _hoist_uncorrelated(subquery, f"__u{hoisted}")
+            parts = _uncorrelated_hoist_parts(subquery)
+            if parts is not None and _hoist_pays_off(expression, index):
+                _hoist_uncorrelated(subquery, f"__u{hoisted}", parts)
                 hoisted += 1
             elif _decorrelate_one(subquery, f"__d{used}"):
                 used += 1
@@ -1009,5 +1009,8 @@ def _hoist_pays_off(expression: exp.Expr, index: int) -> bool:
     Tried on a copy, so a hoist whose enclosing subquery would be declined leaves ``expression`` as it was.
     """
     trial = expression.copy()
-    parent = _hoist_uncorrelated(list(trial.find_all(exp.Subquery))[index], "__u0")
-    return parent is not None and _decorrelate_one(parent, "__d0")
+    subquery = list(trial.find_all(exp.Subquery))[index]
+    parts = _uncorrelated_hoist_parts(subquery)
+    return parts is not None and _decorrelate_one(
+        _hoist_uncorrelated(subquery, "__u0", parts), "__d0"
+    )
