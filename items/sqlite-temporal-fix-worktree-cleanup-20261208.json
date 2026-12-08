@@ -5,7 +5,7 @@
     "`o2ctl mcp list` shows tractable-fork either unmounted or running from a directory that still exists."
   ],
   "context": "Follow-up from the annotated-translation research close-out, 2026-12-08.",
-  "description": "## Problem\nTwo fork worktrees remain after their fixes merged and shipped:\n- `~/Developer/worktrees/benchbox-sqlglot.wt-fix-sqlite-current-date-subday` (branch `fix/sqlite-current-date-subday` at b8708d5f; squash-merged as #219; remote branch already deleted).\n- `~/Developer/worktrees/benchbox-sqlglot.wt-fix-sqlite-postgres-extract-seconds` (branch `fix/sqlite-postgres-extract-seconds` at e988f6da; merged in #220 as f978cd13; remote branch already deleted).\nBoth are clean. The `tractable-fork` mount was started with that worktree as its working directory.\n\n## Decision gate\nRemoval is destructive: get the owner's approval in the turn (choice dialog), listing paths, branches and their verified state.\n\n## Guardrails\n- Re-check `git status --porcelain` is empty before removal; stop if not.\n- Because #219 was squash-merged, `git branch -d` may refuse `fix/sqlite-current-date-subday`. Delete it only after confirming its tree equals the parent tree of e6d364c8's change (`git diff b8708d5f e6d364c8 -- . ':!downstream'` shows no source difference) and the owner approves `-D` for that one branch.\n- `git worktree remove` without `--force`; never `prune` or `gc`.\n- Re-mount `tractable-fork` from the primary fork checkout (read-only use) or unmount it before removing its working directory.",
+  "description": "## Problem\nTwo fork worktrees remain after their fixes merged and shipped:\n- `~/Developer/worktrees/benchbox-sqlglot.wt-fix-sqlite-current-date-subday` (branch `fix/sqlite-current-date-subday` at b8708d5f; squash-merged as #219; remote branch already deleted).\n- `~/Developer/worktrees/benchbox-sqlglot.wt-fix-sqlite-postgres-extract-seconds` (branch `fix/sqlite-postgres-extract-seconds` at e988f6da; merged in #220 as f978cd13; remote branch already deleted).\nBoth are clean. The `tractable-fork` mount was started with that worktree as its working directory.\n\n## Decision gate\nRemoval is destructive: get the owner's approval in the turn (choice dialog), listing paths, branches and their verified state.\n\n## Guardrails\n- Re-check `git status --porcelain` is empty before removal; stop if not.\n- Because #219 was squash-merged, `git branch -d` may refuse `fix/sqlite-current-date-subday`. Delete it with `-D` only after the owner approves and the branch's change matches the squash commit: `git diff $(git merge-base b8708d5f e6d364c8^) b8708d5f | git patch-id --stable` must equal `git diff e6d364c8^ e6d364c8 | git patch-id --stable` (both were a82ba28d on 2026-12-08).\n- `git worktree remove` without `--force`; never `prune` or `gc`.\n- Re-mount `tractable-fork` from the primary fork checkout (read-only use) or unmount it before removing its working directory.",
   "sessions": [
     {
       "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:81caa347ae7aed530cf911c5",
@@ -13,6 +13,14 @@
       "client": "omp-coding-agent",
       "op": "create",
       "op_id": "6f2e60029d6d4356bb33e83561d92f8d",
+      "session_id": "860ecc405387411a8347d647c7eaf053"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:81caa347ae7aed530cf911c5",
+      "at": "2026-12-08T16:18:53Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "61530f776a724fa6975bec84dc8319cd",
       "session_id": "860ecc405387411a8347d647c7eaf053"
     }
   ]
