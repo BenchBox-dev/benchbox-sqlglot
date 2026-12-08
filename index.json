@@ -406,6 +406,13 @@
       "status": "done",
       "title": "Preserve PostgreSQL fractional EXTRACT seconds in SQLite"
     },
+    "sqlite-temporal-fix-worktree-cleanup-20261208": {
+      "claim": null,
+      "needs": [],
+      "priority": "low",
+      "status": "open",
+      "title": "Remove the fork worktrees left by the merged SQLite CURRENT_DATE and EXTRACT-seconds fixes"
+    },
     "sqlite-untyped-timestamp-interval-drops-time-20261128": {
       "claim": null,
       "needs": [
