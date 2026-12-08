@@ -252,6 +252,12 @@ def _scalar_operand_placement(subquery: exp.Subquery) -> tuple[exp.Select, bool]
         node = node.parent
     if node is None or child.arg_key not in ("where", "having") or not node.args.get("from_"):
         return None
+    if any(
+        isinstance(projection, exp.Star)
+        or (isinstance(projection, exp.Column) and projection.is_star)
+        for projection in node.selects
+    ):
+        return None
     if in_aggregate and child.arg_key == "having":
         return None
     return node, child.arg_key == "having"

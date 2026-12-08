@@ -247,6 +247,8 @@ class TestDecorrelateSubqueries(unittest.TestCase):
             "SELECT i_supplier FROM items GROUP BY i_supplier HAVING SUM(i_qty * (SELECT MAX(l_qty) FROM order_lines "
             "GROUP BY l_order LIMIT 1)) > 1",
             "SELECT i_id, (SELECT l_qty FROM order_lines LIMIT 1) AS q FROM items",
+            "SELECT * FROM items WHERE i_qty > (SELECT l_qty FROM order_lines ORDER BY l_qty LIMIT 1)",
+            "SELECT items.* FROM items WHERE i_qty > (SELECT l_qty FROM order_lines ORDER BY l_qty LIMIT 1)",
             "SELECT i_id FROM items WHERE i_qty IN (SELECT l_qty FROM order_lines LIMIT 3)",
             "SELECT i_id FROM items WHERE i_qty > (SELECT l_qty, l_order FROM order_lines LIMIT 1)",
         ):
