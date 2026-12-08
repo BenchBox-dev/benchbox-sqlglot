@@ -119,6 +119,18 @@ class TestDataFusionDialectAgainstDuckDB(unittest.TestCase):
         with engines.connect("duckdb") as duck, engines.connect("datafusion") as fusion:
             self.assertEqual(fusion.execute(translated), duck.execute(reference))
 
+    def test_large_exact_decimal_division(self):
+        tree = sqlglot.parse_one(
+            f"SELECT CAST(CAST('{10**29}' AS DECIMAL(30, 0)) / "
+            f"CAST('{10**28}' AS DECIMAL(29, 0)) AS DECIMAL(10, 2))",
+            read="duckdb",
+        )
+        translated = exact_decimal_quotients(tree, decimal_scaled_integers=True).sql(
+            "datafusion", unsupported_level=sqlglot.ErrorLevel.RAISE
+        )
+        with engines.connect("datafusion") as fusion:
+            self.assertEqual(fusion.execute(translated), [(10,)])
+
     def test_ignore_nulls_window(self):
         self.assertSameRows(
             "SELECT i, last_value(x IGNORE NULLS) OVER (PARTITION BY g ORDER BY i), "

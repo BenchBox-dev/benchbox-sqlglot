@@ -705,7 +705,12 @@ def exact_decimal_quotients(
         if decimal_scaled_integers:
             remainder = exp.Mod(this=exp.paren(numerator.copy()), expression=denominator.copy())
             multiple = exp.Sub(this=exp.paren(numerator), expression=exp.paren(remainder))
-            rounded = exp.Div(this=exp.paren(multiple), expression=denominator, typed=True)
+            wide_integer = exp.DataType.build("DECIMAL(76, 0)")
+            rounded = exp.Div(
+                this=exp.Cast(this=multiple, to=wide_integer.copy()),
+                expression=exp.Cast(this=denominator, to=wide_integer),
+                typed=True,
+            )
         else:
             rounded = exp.IntDiv(this=exp.paren(numerator), expression=denominator)
         signed = exp.Mul(this=exp.paren(sign), expression=exp.paren(rounded))
