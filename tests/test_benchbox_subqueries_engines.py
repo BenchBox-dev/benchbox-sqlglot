@@ -78,7 +78,7 @@ QUERIES = {
         "WITH top AS (SELECT MAX(i_qty) AS top_qty FROM items) "
         "SELECT i_id FROM items WHERE i_qty > 0.5 * (SELECT * FROM top)"
     ),
-    "where_empty_scalar": "SELECT i_id FROM items WHERE i_qty > 1 + (SELECT i_qty FROM items WHERE i_id = 99)",
+    "where_empty_scalar": "SELECT i_id FROM items WHERE i_qty > 1 + (SELECT i_qty FROM items WHERE i_id = 99 LIMIT 1)",
     "not_in": (
         "SELECT i_id FROM items WHERE i_qty > 1 AND i_supplier NOT IN "
         "(SELECT s_id FROM suppliers WHERE s_comment LIKE '%bad%')"

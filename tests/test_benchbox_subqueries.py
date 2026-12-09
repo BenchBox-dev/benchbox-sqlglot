@@ -250,6 +250,16 @@ class TestDecorrelateSubqueries(unittest.TestCase):
             "SELECT * FROM items WHERE i_qty > (SELECT l_qty FROM order_lines ORDER BY l_qty LIMIT 1)",
             "SELECT items.* FROM items WHERE i_qty > (SELECT l_qty FROM order_lines ORDER BY l_qty LIMIT 1)",
             "SELECT i_id FROM items WHERE i_qty IN (SELECT l_qty FROM order_lines LIMIT 3)",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT l_qty FROM order_lines)",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT l_qty FROM order_lines LIMIT 2)",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT SUM(l_qty) FROM order_lines GROUP BY l_order)",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT SUM(l_qty) FROM order_lines WHERE l_order > 1 GROUP BY l_order)",
+            "WITH m AS (SELECT l_qty FROM order_lines) SELECT i_id FROM items WHERE i_qty > (SELECT * FROM m)",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT SUM(l_qty) OVER () FROM order_lines)",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT SUM(l_qty) FROM order_lines WHERE l_order = 1 "
+            "GROUP BY ROLLUP (l_order))",
+            "SELECT i_id FROM items WHERE i_qty > (SELECT SUM(l_qty) FROM order_lines WHERE l_order = 1 "
+            "GROUP BY CUBE (l_order))",
             "SELECT i_id FROM items WHERE i_qty > (SELECT l_qty, l_order FROM order_lines LIMIT 1)",
         ):
             with self.subTest(query=query):
