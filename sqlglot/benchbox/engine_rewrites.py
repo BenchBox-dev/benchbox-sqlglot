@@ -1518,20 +1518,18 @@ def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E
         if _is_row_count_guard(outer):
             continue
         operand = aggregate.expressions[0] if aggregate.expressions else aggregate.this
-        count: exp.Expr = exp.Count(this=operand.copy())
-        wrappers = []
-        node = aggregate
-        while node.parent is not None and node is not outer:
-            node = node.parent
-            wrappers.append(node)
-        for wrapper in wrappers:
-            clone = wrapper.copy()
-            clone.set("this", count)
-            count = clone
-        original = outer.copy()
+        count_call = outer.copy()
+        inner = count_call
+        while isinstance(inner, (exp.Filter, exp.Window)):
+            inner = inner.this
+        count = exp.Count(this=operand.copy())
+        if inner is count_call:
+            count_call = count
+        else:
+            inner.replace(count)
         guarded = exp.If(
-            this=exp.GT(this=count, expression=exp.Literal.number(1)),
-            true=original,
+            this=exp.GT(this=count_call, expression=exp.Literal.number(1)),
+            true=outer.copy(),
             false=exp.null(),
         )
         outer.replace(guarded)
