@@ -5,7 +5,7 @@
     "If option 1: the next merged PR (controller refresh or ordinary) is a two-parent merge commit and its 'BenchBox verified delivery' run succeeds; the run id is recorded here.",
     "MAINTAINING.md's stranded-version section states that main enforces merge commits (or records the owner's decision to keep squash available)."
   ],
-  "context": "Found during the 2026-12-07 SQLite temporal fixes (#219, #220). Merge-method evidence read 2026-12-08: ruleset 25820829 parameters allowed_merge_methods [merge, squash, rebase]; repo allow_merge_commit, allow_squash_merge and allow_rebase_merge all true.\n\nBlocked 2026-12-08: waiting for the owner's choice between restricting main to merge commits (settings/ruleset change, owner-only) and keeping squash/rebase available. Unblock when the owner answers in a choice dialog; record the answer here.",
+  "context": "Found during the 2026-12-07 SQLite temporal fixes (#219, #220). Merge-method evidence read 2026-12-08: ruleset 25820829 parameters allowed_merge_methods [merge, squash, rebase]; repo allow_merge_commit, allow_squash_merge and allow_rebase_merge all true.\n\nBlocked 2026-12-08: waiting for the owner's choice between restricting main to merge commits (settings/ruleset change, owner-only) and keeping squash/rebase available. Unblock when the owner answers in a choice dialog; record the answer here.\n\n2026-12-09 owner decision (choice dialog, after a follow-up on tradeoffs): option A, allow only merge commits on main. Ruleset 25820829 allowed_merge_methods -> [\"merge\"]; repository settings allow_squash_merge and allow_rebase_merge -> false. Reason: squash merges stranded #155 (30.35.0.2) and #219 (30.38.0.4); the controller (merge_method merge, readiness needs 'merge' in allowed methods) and delivery already use merge commits. Accepted cost: main keeps per-PR commits (use git log --first-parent). Owner makes the settings change; the agent verifies with before/after reads. Before (read 2026-12-09): repo merge=true squash=true rebase=true; ruleset allowed_merge_methods [merge, squash, rebase].",
   "description": "## Problem\nVerified delivery (`downstream/delivery.py`) delivers only a source commit that is the merge commit of exactly one reviewed pull request, with the reviewed head as a parent. Ruleset 25820829 on `main` sets `allowed_merge_methods` to merge, squash and rebase, and the repository allows all three. Nothing stops a squash merge, and each one strands a version:\n- 2026-11-25: #155 (30.35.0.2) stranded; #156 (30.35.0.3) recovered it (MAINTAINING.md \"Stranded version\").\n- 2026-12-07: #219 was squash-merged as e6d364c8 (30.38.0.4). Delivery refused it (\"the merged head is unproven\"); the fix had to ship again in #220 as 30.38.0.5.\nItem guardrails say `gh pr merge --merge`, but that is advice, not enforcement.\n\n## Expected outcome\nOnly merge commits are possible on `main`, so every reviewed merge is deliverable.\n\n## Decision gate (owner-only)\nRepository settings and rulesets are owner-only. Ask the owner in a choice dialog to choose one:\n1. Restrict ruleset 25820829 `allowed_merge_methods` to `[\"merge\"]` and turn off squash and rebase in repository settings (recommended: smallest change, enforces the existing rule).\n2. Keep the settings and accept occasional stranded versions (document the decision here and close).\nChanging delivery to accept squash merges weakens its provenance check; that is a separate soundness decision and out of scope here.\n\n## Guardrails\n- Agents never change settings or rulesets themselves and never bypass review or delivery checks.\n- Do not change `downstream/delivery.py` verification in this item.\n- Any doc change to MAINTAINING.md follows the normal worktree, CI and hosted review-gate SHIP merge rules and is itself merged with `gh pr merge --merge --match-head-commit`.",
   "sessions": [
     {
@@ -23,6 +23,14 @@
       "op": "update",
       "op_id": "87792a67b81c4d37a29a23b2da94573b",
       "session_id": "860ecc405387411a8347d647c7eaf053"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637",
+      "at": "2026-12-09T14:25:58Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "b7921777b4994ad1b99dc71a7377dd7d",
+      "session_id": "25ee5dac85724d9987860a4b253d6512"
     }
   ]
 }
