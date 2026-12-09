@@ -236,6 +236,15 @@ merge commit of exactly one pull request merged into `main` and either the newes
 refuses that path when it is unset). A success from any other creator or app is
 ignored. `delivery.json` records the path taken under `reviewGate`.
 
+**Merge commits only.** Delivery needs a merge commit whose second parent is the
+reviewed head, so `main` accepts only merge commits: repository settings turn off
+squash and rebase merging, and ruleset `main-protection` (id 25820829) allows only
+`merge`. A squash or rebase merge writes a commit no review covered, and its version
+could never be delivered: on 2026-12-07 #219 was squash-merged, delivery refused
+30.38.0.4, and the fix shipped again in #220 as 30.38.0.5. Tidy a branch's commits
+before review, not at merge, and use `git log --first-parent main` for one line per
+pull request.
+
 **Delivery.** Artifact `benchbox-sqlglot-delivery-a<run attempt>` of the publisher run
 (retained 90 days) holds `delivery.json`, the wheel, sdist and `SHA256SUMS`.
 `delivery.json` (`schema` 1, `kind` `benchbox-sqlglot-verified-delivery`) carries the
