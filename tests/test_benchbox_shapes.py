@@ -330,7 +330,7 @@ OUTPUT_CASES = [
         "SELECT a, COUNT(*), AVG(x) FROM t GROUP BY ROLLUP (a)",
         "spark",
         {"strategy": "join"},
-        "SELECT rollup_rows.a AS a, COALESCE(rollup_rows._c1, 0) AS _c1, rollup_rows._c2 AS _c2 FROM (SELECT 1) AS rollup_dual LEFT JOIN (SELECT a, COUNT(*) AS _c1, AVG(x) AS _c2 FROM t GROUP BY ROLLUP (a)) AS rollup_rows ON TRUE",
+        "WITH rollup_rows AS (SELECT a, COUNT(*), AVG(x) FROM t GROUP BY ROLLUP (a)) SELECT * FROM (SELECT * FROM rollup_rows UNION ALL SELECT NULL AS a, CAST(0 AS BIGINT), NULL FROM (SELECT 1) AS rollup_dual WHERE NOT EXISTS(SELECT 1 FROM rollup_rows)) AS rollup_union",
     ),
     (
         "rollup_empty_input_row",

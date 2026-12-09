@@ -406,3 +406,26 @@ class TestShapesOnDoris(MySqlFamilyShapes, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@requires_engine("chdb")
+class TestSinglePassRollupOnClickHouse(unittest.TestCase):
+    def test_grouping_sets_return_the_grand_total_row_over_empty_input(self):
+        data = (
+            "(SELECT toNullable('x') AS a, toNullable(2) AS x UNION ALL SELECT 'x', 4 "
+            "UNION ALL SELECT 'y', 6) AS t"
+        )
+        for where, expected in (
+            ("WHERE x > 100", [("\\N", "0", "\\N")]),
+            ("", [("x", "2", "6"), ("y", "1", "6"), ("\\N", "3", "12")]),
+        ):
+            with self.subTest(where=where):
+                sql = (
+                    f"SELECT a, COUNT(*) AS n, SUM(x) AS s FROM {data} {where} "
+                    "GROUP BY ROLLUP (a) ORDER BY a NULLS LAST"
+                )
+                rewritten = rollup_empty_input_row(
+                    sqlglot.parse_one(sql, read="clickhouse"), strategy="grouping_sets"
+                ).sql("clickhouse")
+                self.assertIn("GROUPING SETS", rewritten)
+                self.assertEqual(engines.execute("chdb", rewritten), expected)

@@ -307,7 +307,7 @@ argument; the text each writes is the text BenchBox wrote. Names are the ones Be
   strategy="union")` and `hoist_aggregate_subqueries`. `rollup_empty_input_row` restores the grand-total row of a `ROLLUP`
   over empty input: `union` adds a `UNION ALL` branch and evaluates the rollup twice; `join` left-joins the rollup to a
   one-row driver and evaluates it once (`COUNT` is wrapped in `COALESCE(..., 0)`; a select whose projections are not all
-  keys or bare aggregates, or whose `ORDER BY` names more than output columns, falls back to `union`); `grouping_sets`
+  keys or aliased aggregates, or whose `ORDER BY` names more than output columns, falls back to `union`); `grouping_sets`
   writes `ROLLUP (a, b)` as `GROUPING SETS ((a, b), (a), ())`, for engines that answer that form correctly.
 - `dialect_rewrites`: `alias_outer_table_references(expression, table, alias)`, `alias_derived_tables(expression,
   prefix="_dt")` (unquoted `_dt1`, `_dt2`, ... in breadth-first order, which `compat`'s and `engine_rewrites`'s

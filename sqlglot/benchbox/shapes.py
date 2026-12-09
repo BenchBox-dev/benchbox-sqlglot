@@ -472,9 +472,11 @@ def _projection_name(projection: exp.Expr) -> str:
 
 
 def _joinable_projections(select: exp.Select, keys: set[str]) -> list[str] | None:
-    """The kind of every projection (``key``, ``count`` or ``other``), or ``None`` when any is not one of these."""
+    """The kind of every projection (``key``, ``count`` or ``other``), or ``None`` when any is unnamed or not one of these."""
     kinds: list[str] = []
     for projection in select.expressions:
+        if not _projection_name(projection):
+            return None
         inner = projection.this if isinstance(projection, exp.Alias) else projection
         if isinstance(inner, exp.Column) and inner.sql() in keys:
             kinds.append("key")
@@ -497,11 +499,8 @@ def _joined_wrapper(select: exp.Select, kinds: list[str], dual: str, name: str) 
     for clause in ("order", "limit", "offset", "with_"):
         select.set(clause, None)
     outputs: list[exp.Expr] = []
-    for index, (projection, kind) in enumerate(zip(list(select.expressions), kinds)):
+    for projection, kind in zip(select.expressions, kinds):
         column_name = _projection_name(projection)
-        if not column_name:
-            column_name = f"_c{index}"
-            select.expressions[index] = exp.alias_(projection.copy(), column_name)
         reference: exp.Expr = exp.column(column_name, table=name)
         if kind == "count":
             reference = exp.Coalesce(this=reference, expressions=[exp.Literal.number(0)])
@@ -570,7 +569,7 @@ def rollup_empty_input_row(expression: E, copy: bool = True, strategy: str = "un
         A one-row driver left-joined to the rollup, so the rollup is evaluated once: it
         yields its rows, or the single row of ``NULL`` keys and aggregates with
         ``COUNT`` wrapped in ``COALESCE(..., 0)`` when it is empty. Used when every
-        projection is a key column or a bare aggregate and ``ORDER BY`` names only output
+        projection is a key column or an aliased aggregate and ``ORDER BY`` names only output
         columns; any other select falls back to ``union``.
     ``grouping_sets``
         ``ROLLUP (a, b)`` becomes ``GROUPING SETS ((a, b), (a), ())``, which returns the
