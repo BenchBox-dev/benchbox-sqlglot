@@ -186,10 +186,15 @@
       "title": "Documented local mypy check misses errors CI's Python 3.9 job (mypy 1.x) reports"
     },
     "main-ruleset-allows-squash-strands-delivery-20261208": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-10T14:56:21Z",
+        "generation": "62e6698c9fe7474680cdb396d9c92419",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:46dbbe846d8fbdc9bda88637"
+      },
       "needs": [],
       "priority": "medium",
-      "status": "blocked",
+      "status": "active",
       "title": "main allows squash and rebase merges that verified delivery refuses, stranding fork versions"
     },
     "merged-refresh-branches-never-deleted-20261112": {
