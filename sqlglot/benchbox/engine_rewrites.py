@@ -1473,19 +1473,28 @@ def _is_sample_aggregate(node: exp.Expr) -> bool:
     )
 
 
-def _is_row_count_guard(node: exp.Expr) -> bool:
-    parent = node.parent
-    if not (
+def _non_null_count(outer: exp.Expr, operand: exp.Expr) -> exp.Expr:
+    count_call = outer.copy()
+    inner = count_call
+    while isinstance(inner, (exp.Filter, exp.Window)):
+        inner = inner.this
+    count = exp.Count(this=operand.copy())
+    if inner is count_call:
+        return count
+    inner.replace(count)
+    return count_call
+
+
+def _is_row_count_guard(outer: exp.Expr, count_call: exp.Expr) -> bool:
+    parent = outer.parent
+    return (
         isinstance(parent, exp.If)
-        and parent.args.get("true") is node
+        and parent.args.get("true") is outer
         and isinstance(parent.args.get("false"), exp.Null)
         and isinstance(parent.this, exp.GT)
-    ):
-        return False
-    counted = parent.this.this
-    while isinstance(counted, (exp.Filter, exp.Window)):
-        counted = counted.this
-    return isinstance(counted, exp.Count)
+        and parent.this.this == count_call
+        and parent.this.expression == exp.Literal.number(1)
+    )
 
 
 def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E:
@@ -1496,7 +1505,7 @@ def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E
     TPC-DS Q17 reads such groups. Each call becomes ``if(count(x) > 1, stddevSamp(x), NULL)``;
     the count carries the same ``FILTER`` and window as the aggregate, so a NULL input does not
     count and a windowed call guards each frame. Population aggregates are not touched, and a call
-    that is already guarded is left alone.
+    that already carries this exact guard is left alone.
 
     Args:
         expression: the expression to rewrite.
@@ -1515,18 +1524,10 @@ def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E
         outer: exp.Expr = aggregate
         while isinstance(outer.parent, (exp.Filter, exp.Window)) and outer.parent.this is outer:
             outer = outer.parent
-        if _is_row_count_guard(outer):
-            continue
         operand = aggregate.expressions[0] if aggregate.expressions else aggregate.this
-        count_call = outer.copy()
-        inner = count_call
-        while isinstance(inner, (exp.Filter, exp.Window)):
-            inner = inner.this
-        count = exp.Count(this=operand.copy())
-        if inner is count_call:
-            count_call = count
-        else:
-            inner.replace(count)
+        count_call = _non_null_count(outer, operand)
+        if _is_row_count_guard(outer, count_call):
+            continue
         guarded = exp.If(
             this=exp.GT(this=count_call, expression=exp.Literal.number(1)),
             true=outer.copy(),

@@ -752,6 +752,15 @@ class TestNullForSingleRowSampleAggregates(unittest.TestCase):
             null_for_single_row_sample_aggregates(once).sql("clickhouse"), once.sql("clickhouse")
         )
 
+    def test_a_guard_that_does_not_match_is_not_trusted(self):
+        for sql in (
+            "SELECT CASE WHEN COUNT(x) > 0 THEN STDDEV_SAMP(x) ELSE NULL END FROM t",
+            "SELECT CASE WHEN COUNT(y) > 1 THEN STDDEV_SAMP(x) ELSE NULL END FROM t",
+            "SELECT CASE WHEN COUNT(x) > 1 THEN STDDEV_SAMP(x) FILTER (WHERE y > 1) ELSE NULL END FROM t",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.rewrite(sql).count("CASE WHEN"), 2)
+
     def test_input_is_not_mutated_by_default(self):
         tree = parse_one("SELECT STDDEV_SAMP(x) FROM t", read="clickhouse")
         null_for_single_row_sample_aggregates(tree)
