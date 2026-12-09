@@ -303,8 +303,12 @@ argument; the text each writes is the text BenchBox wrote. Names are the ones Be
   `GROUP BY` gone), `fold_scalar_having_into_case`, `qualify_aggregated_columns(expression, tables)` (aggregate
   arguments only), `wrap_order_by_subquery_aliases`, `alias_order_by_projections`,
   `date_column_integer_arithmetic(expression, suffix)` (a column whose name ends with `suffix` plus or minus an
-  integer becomes `DATE_ADD`/`DATE_SUB` in days; the caller names the convention), `rollup_empty_input_row` and
-  `hoist_aggregate_subqueries`.
+  integer becomes `DATE_ADD`/`DATE_SUB` in days; the caller names the convention), `rollup_empty_input_row(expression,
+  strategy="union")` and `hoist_aggregate_subqueries`. `rollup_empty_input_row` restores the grand-total row of a `ROLLUP`
+  over empty input: `union` adds a `UNION ALL` branch and evaluates the rollup twice; `join` left-joins the rollup to a
+  one-row driver and evaluates it once (`COUNT` is wrapped in `COALESCE(..., 0)`; a select whose projections are not all
+  keys or bare aggregates, or whose `ORDER BY` names more than output columns, falls back to `union`); `grouping_sets`
+  writes `ROLLUP (a, b)` as `GROUPING SETS ((a, b), (a), ())`, for engines that answer that form correctly.
 - `dialect_rewrites`: `alias_outer_table_references(expression, table, alias)`, `alias_derived_tables(expression,
   prefix="_dt")` (unquoted `_dt1`, `_dt2`, ... in breadth-first order, which `compat`'s and `engine_rewrites`'s
   derived-table aliases do not write), `coalesce_count_subqueries`, `trim_char_case_comparisons`,

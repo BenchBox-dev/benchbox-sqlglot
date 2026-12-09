@@ -212,6 +212,19 @@ class TestEquivalenceOnDuckDB(unittest.TestCase):
                 self.assertIn("NOT EXISTS", rewritten.sql("duckdb"))
                 self.assert_same_rows(sql, rewritten)
 
+    def test_single_pass_rollup_strategies_keep_the_rows_over_empty_and_filled_input(self):
+        for strategy, marker in (("join", "LEFT JOIN"), ("grouping_sets", "GROUPING SETS")):
+            for table in ("empty_t", "some_t"):
+                with self.subTest(strategy=strategy, table=table):
+                    sql = (
+                        f"SELECT a, COUNT(*) AS n, SUM(x) AS s FROM {table} "
+                        "GROUP BY ROLLUP (a) ORDER BY a NULLS LAST LIMIT 5"
+                    )
+                    rewritten = rollup_empty_input_row(parse(sql), strategy=strategy)
+                    self.assertIn(marker, rewritten.sql("duckdb"))
+                    self.assertNotIn("NOT EXISTS", rewritten.sql("duckdb"))
+                    self.assert_same_rows(sql, rewritten)
+
     def test_empty_group_by_is_dropped_without_changing_the_row(self):
         sql = "SELECT SUM(v) AS s FROM t GROUP BY () HAVING SUM(v) IS NOT NULL"
         rewritten = drop_empty_group_by(parse(sql))
@@ -353,6 +366,19 @@ class MySqlFamilyShapes:
                     "GROUP BY ROLLUP (a) ORDER BY a NULLS LAST"
                 )
                 rewritten = rollup_empty_input_row(parse(sql))
+                self.assertEqual(self.values(self.write(rewritten)), expected)
+
+    def test_single_pass_rollup_over_empty_input_emits_the_grand_total_row(self):
+        for where, expected in (
+            ("WHERE x > 100", [(None, 0.0, None)]),
+            ("", [(1.0, 2.0, 6.0), (2.0, 1.0, 6.0), (None, 3.0, 12.0)]),
+        ):
+            with self.subTest(where=where):
+                sql = (
+                    f"SELECT a, COUNT(*) AS n, SUM(x) AS s FROM {ROLLUP_DATA} {where} "
+                    "GROUP BY ROLLUP (a) ORDER BY a NULLS LAST"
+                )
+                rewritten = rollup_empty_input_row(parse(sql), strategy="join")
                 self.assertEqual(self.values(self.write(rewritten)), expected)
 
     def test_date_arithmetic_on_a_date_column_runs(self):
