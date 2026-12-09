@@ -401,6 +401,9 @@ class PostgresGenerator(generator.Generator):
         exp.DatetimeAdd: _date_add_sql("+"),
         exp.DatetimeSub: _date_add_sql("-"),
         exp.Day: _day_month_year_sql,
+        exp.DayOfWeekIso: lambda self, e: self.sql(
+            exp.Extract(this=exp.var("ISODOW"), expression=e.this)
+        ),
         exp.Explode: rename_func("UNNEST"),
         exp.ExplodingGenerateSeries: rename_func("GENERATE_SERIES"),
         exp.GenerateSeries: generate_series_sql("GENERATE_SERIES"),
@@ -539,6 +542,42 @@ class PostgresGenerator(generator.Generator):
             exp.Literal.string(expression.this.encode("latin-1").hex()),
             exp.Literal.string("hex"),
         )
+
+    def hexstring_sql(
+        self, expression: exp.HexString, binary_function_repr: str | None = None
+    ) -> str:
+        # PostgreSQL's X'...' syntax denotes bits, even when the digits form whole bytes.
+        if (
+            self.dialect.HEX_START
+            and not binary_function_repr
+            and expression.literal_type == exp.DType.BINARY
+        ):
+            digits = expression.this
+            if len(digits) % 2:
+                digits = f"0{digits}"
+            return self.func("DECODE", exp.Literal.string(digits), exp.Literal.string("hex"))
+        return super().hexstring_sql(expression, binary_function_repr)
+
+    def encode_sql(self, expression: exp.Encode) -> str:
+        charset = expression.args.get("charset")
+        # PostgreSQL ENCODE takes a binary output format. CONVERT_TO encodes text as bytes.
+        if charset and charset.is_string and charset.name.lower() in ("utf-8", "utf8"):
+            return self.func("CONVERT_TO", expression.this, charset)
+        return self.function_fallback_sql(expression)
+
+    def _hex_md5_sql(self, expression: exp.Hex) -> str | None:
+        digest = expression.this.unnest()
+        if isinstance(digest, exp.MD5Digest) and not digest.expressions:
+            return self.func("MD5", digest.this)
+        return None
+
+    def hex_sql(self, expression: exp.Hex) -> str:
+        self._warn_unsupported_arg(expression, "case")
+        md5 = self._hex_md5_sql(expression)
+        return self.func("UPPER", md5) if md5 else super().hex_sql(expression)
+
+    def lowerhex_sql(self, expression: exp.LowerHex) -> str:
+        return self._hex_md5_sql(expression) or super().lowerhex_sql(expression)
 
     def jsonobjectagg_sql(self, expression: exp.JSONObjectAgg) -> str:
         args = expression.expressions

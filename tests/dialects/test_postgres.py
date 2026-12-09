@@ -82,6 +82,35 @@ class TestPostgres(Validator):
             annotate_types(expression, dialect="postgres").type, exp.DataType.build("VARBINARY")
         )
 
+    def test_hex_md5_digest(self):
+        self.validate_all(
+            "SELECT UPPER(MD5(CONVERT_TO(x, 'utf-8'))) FROM t",
+            read={"trino": "SELECT TO_HEX(MD5(TO_UTF8(x))) FROM t"},
+        )
+        self.validate_all(
+            "SELECT UPPER(MD5(b)) FROM t",
+            read={"trino": "SELECT TO_HEX(MD5(b)) FROM t"},
+        )
+        for trino, postgres in (
+            ("LOWER(TO_HEX(MD5(TO_UTF8('abc'))))", "MD5(CONVERT_TO('abc', 'utf-8'))"),
+            ("TO_HEX(MD5(X'00FF'))", "UPPER(MD5(DECODE('00FF', 'hex')))"),
+            ("TO_HEX(MD5(X' FF'))", "UPPER(MD5(DECODE('FF', 'hex')))"),
+            ("LOWER(TO_HEX(MD5(X'')))", "MD5(DECODE('', 'hex'))"),
+        ):
+            with self.subTest(trino=trino):
+                self.validate_all(postgres, read={"trino": trino})
+                typed = annotate_types(parse_one(trino, read="trino"), dialect="trino")
+                self.assertEqual(typed.sql("postgres"), postgres)
+
+    def test_hex_literals(self):
+        bits = self.validate_identity("x'00F'")
+        self.assertTrue(annotate_types(bits, dialect="postgres").is_type(exp.DType.BIT))
+        binary = parse_one("X'00FF'", read="trino")
+        self.assertTrue(annotate_types(binary, dialect="trino").is_type(exp.DType.BINARY))
+        self.validate_all("DECODE('00FF', 'hex')", read={"trino": "X'00FF'"})
+        self.validate_identity("0xFF", "255")
+        self.validate_identity("0x_FF", "255")
+
     def test_generate_series_steps(self):
         for sql in (
             "SELECT COUNT(*) FROM GENERATE_SERIES(1, 3, '1')",
@@ -433,6 +462,10 @@ class TestPostgres(Validator):
 
         with self.assertRaises(ParseError):
             self.parse_one("SELECT @")
+
+    def test_numeric_separators(self):
+        self.validate_identity("SELECT SUM(2) > 1_000_000", "SELECT SUM(2) > 1000000")
+        self.validate_identity("SELECT 1_000 AS x", "SELECT 1000 AS x")
 
     def test_postgres(self):
         self.validate_identity("-(+2147483648)")
@@ -2745,6 +2778,11 @@ CROSS JOIN JSON_ARRAY_ELEMENTS(CAST(JSON_EXTRACT_PATH(tbox, 'boxes') AS JSON)) A
         )
 
     def test_extract_date_parts(self):
+        self.validate_all(
+            "SELECT EXTRACT(ISODOW FROM CURRENT_DATE)",
+            read={"trino": "SELECT DAY_OF_WEEK(CURRENT_DATE)"},
+        )
+
         spark_sql = "SELECT EXTRACT(DOW_ISO FROM CAST('2024-06-16' AS DATE))"
         for part in ("ISODOW", "'isodow'"):
             self.validate_all(

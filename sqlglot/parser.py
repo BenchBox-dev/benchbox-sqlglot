@@ -1281,12 +1281,7 @@ class Parser:
             ),
             token,
         ),
-        TokenType.HEX_STRING: lambda self, token: self.expression(
-            exp.HexString(
-                this=token.text, is_integer=self.dialect.HEX_STRING_IS_INTEGER_TYPE or None
-            ),
-            token,
-        ),
+        TokenType.HEX_STRING: lambda self, token: self._parse_hex_string(token),
         TokenType.NUMBER: lambda self, token: self.expression(
             exp.Literal(this=token.text, is_string=False), token
         ),
@@ -2203,7 +2198,7 @@ class Parser:
     def _find_sql(self, start: Token, end: Token) -> str:
         return self.sql[start.start : end.end + 1]
 
-    def raise_error(self, message: str, token: Token = SENTINEL_NONE) -> None:
+    def _make_error(self, message: str, token: Token = SENTINEL_NONE) -> ParseError:
         token = token or self._curr or self._prev or Token.string("")
         formatted_sql, start_context, highlight, end_context = highlight_sql(
             sql=self.sql,
@@ -2212,7 +2207,7 @@ class Parser:
         )
         formatted_message = f"{message}. Line {token.line}, Col: {token.col}.\n  {formatted_sql}"
 
-        error = ParseError.new(
+        return ParseError.new(
             formatted_message,
             description=message,
             line=token.line,
@@ -2222,6 +2217,8 @@ class Parser:
             end_context=end_context,
         )
 
+    def raise_error(self, message: str, token: Token = SENTINEL_NONE) -> None:
+        error = self._make_error(message, token)
         if self.error_level == ErrorLevel.IMMEDIATE:
             raise error
 
@@ -2408,7 +2405,10 @@ class Parser:
 
         self._chunks = chunks
 
-        return self._parse_batch_statements(parse_method=parse_method, sep_first_statement=False)
+        try:
+            return self._parse_batch_statements(parse_method, sep_first_statement=False)
+        except RecursionError as e:
+            raise self._make_error("Maximum recursion depth exceeded while parsing") from e
 
     def _warn_unsupported(self) -> None:
         if self._tokens_size <= 1:
@@ -9487,6 +9487,14 @@ class Parser:
         output = exp.to_identifier(self._prev.text, quoted=True)
         output.update_positions(self._prev)
         return output
+
+    def _parse_hex_string(self, token: Token) -> exp.Expr:
+        return self.expression(
+            exp.HexString(
+                this=token.text, is_integer=self.dialect.HEX_STRING_IS_INTEGER_TYPE or None
+            ),
+            token,
+        )
 
     def _parse_number(self) -> exp.Expr | None:
         if self._match_set(self.NUMERIC_PARSERS):

@@ -1,8 +1,8 @@
 diff --git a/sqlglot/expressions/math.py b/sqlglot/expressions/math.py
-index 0c60cfcf9..c025a0de3 100644
+index 13a586b68..d1871fc8a 100644
 --- a/sqlglot/expressions/math.py
 +++ b/sqlglot/expressions/math.py
-@@ -99,12 +99,18 @@ class CosineDistance(Expression, Func):
+@@ -98,12 +98,18 @@ class CosineDistance(Expression, Func):
      arg_types = {"this": True, "expression": True}
  
  
@@ -23,7 +23,7 @@ index 0c60cfcf9..c025a0de3 100644
  
  class JarowinklerSimilarity(Expression, Func):
 diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
-index 241599abd..d7fa1a1c3 100644
+index 2956d3d59..50e372e06 100644
 --- a/sqlglot/generators/duckdb.py
 +++ b/sqlglot/generators/duckdb.py
 @@ -1785,7 +1785,6 @@ class DuckDBGenerator(generator.Generator):
@@ -52,7 +52,7 @@ index 241599abd..d7fa1a1c3 100644
          if expression.is_type(exp.DType.ARRAY):
              return f"{self.expressions(expression, flat=True)}[{self.expressions(expression, key='values', flat=True)}]"
 diff --git a/sqlglot/generators/singlestore.py b/sqlglot/generators/singlestore.py
-index f83728de2..050d6a1ef 100644
+index e792d80da..a96e2a3ca 100644
 --- a/sqlglot/generators/singlestore.py
 +++ b/sqlglot/generators/singlestore.py
 @@ -26,6 +26,10 @@ def _unicode_substitute(m: re.Match[str]) -> str:

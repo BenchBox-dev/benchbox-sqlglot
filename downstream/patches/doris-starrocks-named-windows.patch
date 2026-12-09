@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
-index ff5dd9dbd..2052c74cd 100644
+index 694912ea8..5201de31b 100644
 --- a/sqlglot/generators/doris.py
 +++ b/sqlglot/generators/doris.py
-@@ -613,6 +613,12 @@ class DorisGenerator(MySQLGenerator):
+@@ -634,6 +634,12 @@ class DorisGenerator(MySQLGenerator):
              expression.set("side", "LEFT")
          return super().join_sql(expression, join_op=join_op)
  
@@ -12,14 +12,14 @@ index ff5dd9dbd..2052c74cd 100644
 +        transforms.eliminate_window_clause(expression)
 +        return super().select_sql(expression)
 +
-     def filter_sql(self, expression: exp.Filter) -> str:
-         agg = expression.this
-         arg = agg.this
+     def comment_sql(self, expression: exp.Comment) -> str:
+         self._warn_unsupported_arg(expression, "exists")
+         self._warn_unsupported_arg(expression, "materialized")
 diff --git a/sqlglot/generators/starrocks.py b/sqlglot/generators/starrocks.py
-index ad27b2db5..1cdae6017 100644
+index f3b863971..08ab16ef9 100644
 --- a/sqlglot/generators/starrocks.py
 +++ b/sqlglot/generators/starrocks.py
-@@ -131,6 +131,7 @@ class StarRocksGenerator(MySQLGenerator):
+@@ -132,6 +132,7 @@ class StarRocksGenerator(MySQLGenerator):
          # (QUALIFY, FULL OUTER JOIN, SEMI/ANTI JOIN)
          exp.Select: transforms.preprocess(
              [

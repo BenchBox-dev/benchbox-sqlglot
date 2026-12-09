@@ -75,6 +75,7 @@ class RedshiftGenerator(PostgresGenerator):
                 exp.Pivot,
                 exp.ParseJSON,
                 exp.AnyValue,
+                exp.DayOfWeekIso,
                 exp.LastDay,
                 exp.SHA2,
                 exp.Getbit,

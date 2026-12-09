@@ -110,10 +110,10 @@ index d6a427388..43be0fd48 100644
 +                    read={"clickhouse": f"DATE_TRUNC('{unit.lower()}', x)"},
 +                )
 diff --git a/tests/dialects/test_exasol.py b/tests/dialects/test_exasol.py
-index b265ba8fa..d08f9de60 100644
+index d62544bd5..bfb39721a 100644
 --- a/tests/dialects/test_exasol.py
 +++ b/tests/dialects/test_exasol.py
-@@ -570,6 +570,11 @@ class TestExasol(Validator):
+@@ -576,6 +576,11 @@ class TestExasol(Validator):
                              else f"SELECT DATE_TRUNC('{unit}', DATE '2006-12-31') AS TRUNC"
                          ),
                          "presto": f"SELECT DATE_TRUNC('{unit}', CAST('2006-12-31' AS DATE)) AS TRUNC",
