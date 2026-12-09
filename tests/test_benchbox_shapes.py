@@ -334,6 +334,13 @@ OUTPUT_CASES = [
     ),
     (
         "rollup_empty_input_row",
+        "SELECT a, SUM(x), MAX(x) FROM t GROUP BY ROLLUP (a) ORDER BY a",
+        "spark",
+        {"strategy": "join"},
+        "SELECT rollup_rows.* FROM (SELECT 1) AS rollup_dual LEFT JOIN (SELECT a, SUM(x), MAX(x) FROM t GROUP BY ROLLUP (a)) AS rollup_rows ON TRUE ORDER BY a",
+    ),
+    (
+        "rollup_empty_input_row",
         "SELECT a, COALESCE(SUM(x), 0) AS s FROM t GROUP BY ROLLUP (a) ORDER BY a",
         "spark",
         {"strategy": "join"},

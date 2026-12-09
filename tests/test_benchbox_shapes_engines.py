@@ -225,6 +225,14 @@ class TestEquivalenceOnDuckDB(unittest.TestCase):
                     self.assertNotIn("NOT EXISTS", rewritten.sql("duckdb"))
                     self.assert_same_rows(sql, rewritten)
 
+    def test_join_rollup_keeps_unaliased_aggregates_and_rows(self):
+        for table in ("empty_t", "some_t"):
+            with self.subTest(table=table):
+                sql = f"SELECT a, SUM(x), MAX(x) FROM {table} GROUP BY ROLLUP (a) ORDER BY a NULLS LAST"
+                rewritten = rollup_empty_input_row(parse(sql), strategy="join")
+                self.assertIn("rollup_rows.*", rewritten.sql("duckdb"))
+                self.assert_same_rows(sql, rewritten)
+
     def test_empty_group_by_is_dropped_without_changing_the_row(self):
         sql = "SELECT SUM(v) AS s FROM t GROUP BY () HAVING SUM(v) IS NOT NULL"
         rewritten = drop_empty_group_by(parse(sql))
