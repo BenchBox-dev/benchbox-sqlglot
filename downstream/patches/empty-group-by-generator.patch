@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index 2012a7c0c..18682694c 100644
+index de033f177..98b322f66 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -363,6 +363,9 @@ class Generator:
@@ -45,10 +45,10 @@ index 2012a7c0c..18682694c 100644
          if group_by_all is True:
              modifier = " ALL"
 diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
-index 5c2a97d18..ff5dd9dbd 100644
+index d9d77f827..694912ea8 100644
 --- a/sqlglot/generators/doris.py
 +++ b/sqlglot/generators/doris.py
-@@ -43,6 +43,7 @@ class DorisGenerator(MySQLGenerator):
+@@ -51,6 +51,7 @@ class DorisGenerator(MySQLGenerator):
      WITH_PROPERTIES_PREFIX = "PROPERTIES"
      RENAME_TABLE_WITH_DB = False
      UPDATE_STATEMENT_SUPPORTS_FROM = True
@@ -81,7 +81,7 @@ index 2cfdf78a0..be74702b5 100644
      NVL2_SUPPORTED = True
      CAN_IMPLEMENT_ARRAY_ANY = True
 diff --git a/sqlglot/generators/starrocks.py b/sqlglot/generators/starrocks.py
-index 8640977fe..ad27b2db5 100644
+index 38810fdd5..f3b863971 100644
 --- a/sqlglot/generators/starrocks.py
 +++ b/sqlglot/generators/starrocks.py
 @@ -62,6 +62,7 @@ class StarRocksGenerator(MySQLGenerator):

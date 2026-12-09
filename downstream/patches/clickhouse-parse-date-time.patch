@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
-index a2b241566..03a41c986 100644
+index ba174a51d..d62de2aab 100644
 --- a/sqlglot/generators/clickhouse.py
 +++ b/sqlglot/generators/clickhouse.py
-@@ -411,6 +411,9 @@ class ClickHouseGenerator(generator.Generator):
+@@ -415,6 +415,9 @@ class ClickHouseGenerator(generator.Generator):
          exp.ParseDatetime: lambda self, e: self.func(
              "parseDateTime", e.this, self.format_time(e), e.args.get("zone")
          ),
@@ -13,10 +13,10 @@ index a2b241566..03a41c986 100644
  
      PROPERTIES_LOCATION = {
 diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
-index 75897205c..0a8ec8db9 100644
+index e13bf2f75..a80204ae0 100644
 --- a/tests/dialects/test_clickhouse.py
 +++ b/tests/dialects/test_clickhouse.py
-@@ -2156,6 +2156,13 @@ LIFETIME(MIN 0 MAX 0)""",
+@@ -2175,6 +2175,13 @@ LIFETIME(MIN 0 MAX 0)""",
              "CAST('2020-01-01 00:00:01.000001' AS DateTime64(6, 'UTC'))",
          )
  

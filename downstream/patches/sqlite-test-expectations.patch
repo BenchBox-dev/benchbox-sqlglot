@@ -1,8 +1,8 @@
 diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
-index d65d5cb6c..af9217315 100644
+index df98226bc..a9ecf1a92 100644
 --- a/tests/dialects/test_sqlite.py
 +++ b/tests/dialects/test_sqlite.py
-@@ -292,13 +292,16 @@ class TestSQLite(Validator):
+@@ -295,13 +295,16 @@ class TestSQLite(Validator):
              read={"duckdb": "SELECT SUM(COUNT(*)) OVER () FROM t GROUP BY ()"},
          )
          self.validate_all(
@@ -21,7 +21,7 @@ index d65d5cb6c..af9217315 100644
              "SELECT COUNT(*) FILTER(WHERE TRUE) OVER () FROM t GROUP BY ()",
              "SELECT SUM(COUNT(*)) OVER () FROM t GROUP BY () HAVING COUNT(*) > 1",
              "SELECT (SELECT COUNT(*) FROM u) FROM t GROUP BY ()",
-@@ -314,7 +317,6 @@ class TestSQLite(Validator):
+@@ -317,7 +320,6 @@ class TestSQLite(Validator):
          for sql in (
              "SELECT MIN(x), MAX(y) FROM t GROUP BY ()",
              "SELECT MIN(COUNT(*), 7) FROM t GROUP BY ()",
@@ -29,7 +29,7 @@ index d65d5cb6c..af9217315 100644
              "SELECT ROW_NUMBER() OVER w FROM t GROUP BY () WINDOW w AS (ORDER BY MAX(0, SUM(x)))",
          ):
              with self.subTest(sql=sql):
-@@ -325,7 +327,6 @@ class TestSQLite(Validator):
+@@ -328,7 +330,6 @@ class TestSQLite(Validator):
  
          for dialect, sql in (
              ("", "SELECT MIN(x, y) FROM t GROUP BY ()"),
@@ -37,7 +37,7 @@ index d65d5cb6c..af9217315 100644
              ("", "SELECT ROW_NUMBER() OVER w FROM t GROUP BY () WINDOW w AS (ORDER BY MAX(1, 2))"),
              ("duckdb", "SELECT MIN(x, 2) FROM t GROUP BY ()"),
          ):
-@@ -444,18 +445,10 @@ class TestSQLite(Validator):
+@@ -447,17 +448,9 @@ class TestSQLite(Validator):
          connection = sqlite3.connect(":memory:")
          try:
              for read, sql, expected in (
@@ -48,7 +48,6 @@ index d65d5cb6c..af9217315 100644
 -                ),
 +                ("postgres", "SELECT CAST('2024-01-15' AS DATE) + INTERVAL '1 day'", "2024-01-16"),
                  ("mysql", "SELECT CAST('2024-01-15' AS DATE) + INTERVAL 1 DAY", "2024-01-16"),
-                 ("mysql", "SELECT CAST('2024-01-15' AS DATE) - INTERVAL 1 MONTH", "2023-12-15"),
 -                (
 -                    "duckdb",
 -                    "SELECT INTERVAL 1 DAY + CAST('2024-01-15' AS DATE)",
@@ -58,7 +57,7 @@ index d65d5cb6c..af9217315 100644
                  ("postgres", "SELECT TIME '14:30:00' - INTERVAL '1 hour'", "13:30:00"),
                  (
                      "postgres",
-@@ -525,16 +518,18 @@ class TestSQLite(Validator):
+@@ -527,16 +520,18 @@ class TestSQLite(Validator):
      @unittest.skipIf(sqlite3.sqlite_version_info < (3, 46), "Requires SQLite's floor modifier")
      def test_month_end_interval_arithmetic(self):
          with closing(sqlite3.connect(":memory:")) as connection:
@@ -79,7 +78,21 @@ index d65d5cb6c..af9217315 100644
                  ),
                  (
                      "postgres",
-@@ -1531,7 +1526,7 @@ class TestSQLite(Validator):
+@@ -560,9 +555,11 @@ class TestSQLite(Validator):
+ 
+     def test_month_end_interval_before_sqlite_3_46(self):
+         expression = parse_one("SELECT DATE '2024-01-15' - INTERVAL 1 MONTH", read="mysql")
++        # A DATE literal whose day of month is at most 28 cannot clamp, so the fork accepts it.
++        month_end = parse_one("SELECT DATE '2024-01-31' - INTERVAL 1 MONTH", read="mysql")
+         with self.assertRaisesRegex(UnsupportedError, "Clamping month-end"):
+-            expression.sql("sqlite, version=3.45", unsupported_level=ErrorLevel.RAISE)
+-        sql = expression.sql("sqlite, version=3.45", unsupported_level=ErrorLevel.IGNORE)
++            month_end.sql("sqlite, version=3.45", unsupported_level=ErrorLevel.RAISE)
++        sql = expression.sql("sqlite, version=3.45", unsupported_level=ErrorLevel.RAISE)
+         self.assertEqual(sql, "SELECT DATE(DATE('2024-01-15'), '-1 MONTH')")
+         with closing(sqlite3.connect(":memory:")) as connection:
+             self.assertEqual(connection.execute(sql).fetchone(), ("2023-12-15",))
+@@ -1534,7 +1531,7 @@ class TestSQLite(Validator):
      def test_extract_date_parts(self):
          for part, fmt in (("YEAR", "%Y"), ("MONTH", "%m"), ("DAY", "%d")):
              self.validate_all(
@@ -88,7 +101,7 @@ index d65d5cb6c..af9217315 100644
                  read={
                      "postgres": f"SELECT EXTRACT('{part.lower()}' FROM DATE '2024-03-05')",
                      "duckdb": f"SELECT EXTRACT({part} FROM DATE '2024-03-05')",
-@@ -1539,28 +1534,28 @@ class TestSQLite(Validator):
+@@ -1542,28 +1539,28 @@ class TestSQLite(Validator):
              )
  
          self.validate_all(

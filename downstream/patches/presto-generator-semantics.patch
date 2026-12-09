@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/presto.py b/sqlglot/generators/presto.py
-index 3c07f8e75..85725f7a1 100644
+index a6ce38f3b..a391ef78a 100644
 --- a/sqlglot/generators/presto.py
 +++ b/sqlglot/generators/presto.py
 @@ -3,6 +3,8 @@ from __future__ import annotations
@@ -19,7 +19,7 @@ index 3c07f8e75..85725f7a1 100644
      no_timestamp_sql,
      regexp_extract_sql,
      rename_func,
-@@ -264,7 +265,10 @@ def amend_exploded_column_table(expression: exp.Expr) -> exp.Expr:
+@@ -251,7 +252,10 @@ def amend_exploded_column_table(expression: exp.Expr) -> exp.Expr:
      return expression
  
  
@@ -31,7 +31,7 @@ index 3c07f8e75..85725f7a1 100644
      DAYOFWEEK_ZERO_BASED = True
      SELECT_KINDS = ()
      SUPPORTS_EXECUTE_IMMEDIATE = False
-@@ -389,7 +393,7 @@ class PrestoGenerator(generator.Generator):
+@@ -376,7 +380,7 @@ class PrestoGenerator(generator.Generator):
          ),
          exp.LogicalAnd: rename_func("BOOL_AND"),
          exp.LogicalOr: rename_func("BOOL_OR"),
@@ -40,7 +40,7 @@ index 3c07f8e75..85725f7a1 100644
          exp.Quantile: _quantile_sql,
          exp.RegexpExtract: regexp_extract_sql,
          exp.RegexpExtractAll: regexp_extract_sql,
-@@ -438,7 +442,6 @@ class PrestoGenerator(generator.Generator):
+@@ -425,7 +429,6 @@ class PrestoGenerator(generator.Generator):
          exp.UnixToTimeStr: lambda self, e: f"CAST(FROM_UNIXTIME({self.sql(e, 'this')}) AS VARCHAR)",
          exp.VariancePop: rename_func("VAR_POP"),
          exp.With: transforms.preprocess([transforms.add_recursive_cte_column_names]),
@@ -48,7 +48,7 @@ index 3c07f8e75..85725f7a1 100644
          # Note: Presto's TRUNCATE always returns DOUBLE, even with decimals=0, whereas
          # most dialects return INT (SQLite also returns REAL, see sqlite.py). This creates
          # a bidirectional transpilation gap: Presto→Other may change float division to int
-@@ -514,6 +517,47 @@ class PrestoGenerator(generator.Generator):
+@@ -501,6 +504,47 @@ class PrestoGenerator(generator.Generator):
          "with",
      }
  
@@ -96,7 +96,7 @@ index 3c07f8e75..85725f7a1 100644
      def datatype_sql(self, expression: exp.DataType) -> str:
          if not self.SUPPORTS_TEMPORAL_PRECISION and expression.this in exp.DataType.TEMPORAL_TYPES:
              if expression.expressions and expression.expressions[0].name != "3":
-@@ -547,6 +591,19 @@ class PrestoGenerator(generator.Generator):
+@@ -534,6 +578,19 @@ class PrestoGenerator(generator.Generator):
              scale = None
  
          value = expression.expression
@@ -131,10 +131,10 @@ index 163d0c6a1..86d75acf7 100644
          if query := transforms.unnest_with_offset(
              expression, input_columns=("_value", "_ordinality")
 diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
-index 4db8abef7..3421f762c 100644
+index 9efd13e7b..f255cfc9c 100644
 --- a/tests/dialects/test_postgres.py
 +++ b/tests/dialects/test_postgres.py
-@@ -1228,9 +1228,9 @@ FROM json_data, field_ids""",
+@@ -1261,9 +1261,9 @@ FROM json_data, field_ids""",
              write={
                  "databricks": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
                  "postgres": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)",

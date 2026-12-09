@@ -30,7 +30,7 @@ index 1709d68b8..e1453bec0 100644
          if expression.this.name.upper() == "SUNDAY":
              # BigQuery specific optimization since WEEK(SUNDAY) == WEEK
 diff --git a/sqlglot/generators/singlestore.py b/sqlglot/generators/singlestore.py
-index b251b091d..f83728de2 100644
+index 458d0bee3..e792d80da 100644
 --- a/sqlglot/generators/singlestore.py
 +++ b/sqlglot/generators/singlestore.py
 @@ -4,6 +4,7 @@ import re

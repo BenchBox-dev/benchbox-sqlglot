@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index bd0c356e5..f63109e56 100644
+index a5ead9736..2c0624342 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -301,6 +301,10 @@ class Generator:
@@ -132,7 +132,7 @@ index bd0c356e5..f63109e56 100644
  
          with_fill = self.sql(expression, "with_fill")
 diff --git a/tests/dialects/test_bigquery.py b/tests/dialects/test_bigquery.py
-index 7901548c0..fa3321c56 100644
+index 52de4bfac..f2fdc21d7 100644
 --- a/tests/dialects/test_bigquery.py
 +++ b/tests/dialects/test_bigquery.py
 @@ -3483,29 +3483,56 @@ OPTIONS (
@@ -203,7 +203,7 @@ index 7901548c0..fa3321c56 100644
          for func_call in (
              "FIRST_VALUE(col1)",
 diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
-index e3414abca..f8f9a237b 100644
+index c649b5160..955a50762 100644
 --- a/tests/dialects/test_dialect.py
 +++ b/tests/dialects/test_dialect.py
 @@ -1285,7 +1285,7 @@ class TestDialect(Validator):
@@ -228,7 +228,7 @@ index e3414abca..f8f9a237b 100644
              (
                  "",
 diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
-index 011ade3e6..6f1b737cb 100644
+index 730443450..31a1c7eaa 100644
 --- a/tests/dialects/test_duckdb.py
 +++ b/tests/dialects/test_duckdb.py
 @@ -849,7 +849,7 @@ class TestDuckDB(Validator):
@@ -241,10 +241,10 @@ index 011ade3e6..6f1b737cb 100644
                  "mysql": "SELECT SUM(X) OVER (ORDER BY CASE WHEN x IS NULL THEN 1 ELSE 0 END, x)",
              },
 diff --git a/tests/dialects/test_mysql.py b/tests/dialects/test_mysql.py
-index dd06c0634..0535a6164 100644
+index de4643574..8f5052a10 100644
 --- a/tests/dialects/test_mysql.py
 +++ b/tests/dialects/test_mysql.py
-@@ -2443,10 +2443,14 @@ COMMENT='客户账户表'"""
+@@ -2444,10 +2444,14 @@ COMMENT='客户账户表'"""
  
      def test_ignore_respect_nulls(self):
          self.validate_all(
@@ -260,7 +260,7 @@ index dd06c0634..0535a6164 100644
              write={
                  "mysql": "SELECT FIRST_VALUE(col1) OVER (ORDER BY col2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM table1",
                  "oracle": "SELECT FIRST_VALUE(col1) OVER (ORDER BY col2 NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM table1",
-@@ -2465,10 +2469,14 @@ COMMENT='客户账户表'"""
+@@ -2466,10 +2470,14 @@ COMMENT='客户账户表'"""
          )
  
          self.validate_all(

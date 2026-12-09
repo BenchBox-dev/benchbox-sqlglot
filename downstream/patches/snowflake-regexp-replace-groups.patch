@@ -102,10 +102,10 @@ index a082716c0..dc12d31b0 100644
          # Snowflake's MODE doesn't support the ordered-set syntax, i.e. it only
          # accepts the value to aggregate as an argument: MODE(<expr>)
 diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
-index 0f191e0b9..7a5d12338 100644
+index ee24e5d68..b1a6f497e 100644
 --- a/tests/dialects/test_snowflake.py
 +++ b/tests/dialects/test_snowflake.py
-@@ -7754,3 +7754,51 @@ FROM SEMANTIC_VIEW(
+@@ -7771,3 +7771,51 @@ FROM SEMANTIC_VIEW(
          self.validate_identity("UNDROP TABLE db.schema.my_table")
          self.validate_identity("UNDROP SNAPSHOT IDENTIFIER('my_snap')")
          self.validate_identity("UNDROP SNAPSHOT my_snap RENAME TO new_snap")

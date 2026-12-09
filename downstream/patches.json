@@ -2,11 +2,11 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.38.0.10",
+  "version": "30.39.0.1",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
-    "tag": "v30.38.0",
-    "sha": "647920df8d0d0529a05e8b0d308c89bca743a9f7"
+    "tag": "v30.39.0",
+    "sha": "e43bababbeb93cfe3449c2d5c4e313ec34d16bfa"
   },
   "infrastructure": [
     {
@@ -400,8 +400,12 @@
       "id": "sqlite-postgres-extract-source",
       "source": "e6d8ac782f1a5834e60f33b0f14a2377f57b04fd",
       "status": "carried",
-      "depends": ["postgres-extract-return-types"],
-      "paths": ["sqlglot/parsers/postgres.py"],
+      "depends": [
+        "postgres-extract-return-types"
+      ],
+      "paths": [
+        "sqlglot/parsers/postgres.py"
+      ],
       "patch": "downstream/patches/sqlite-postgres-extract-source.patch",
       "tests": [
         "tests.test_sqlite_generator.TestSQLiteGenerator.test_extract_time_parts_and_unknown_input_execution"

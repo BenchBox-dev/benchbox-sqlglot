@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index 18682694c..bd0c356e5 100644
+index 98b322f66..a5ead9736 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -8,6 +8,7 @@ from decimal import Decimal
@@ -31,7 +31,7 @@ index 18682694c..bd0c356e5 100644
          self.nullif_zero_divisor(expression)
  
 diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
-index 21c80c9f1..d81b6a009 100644
+index a18c97866..4e3279bb0 100644
 --- a/sqlglot/generators/postgres.py
 +++ b/sqlglot/generators/postgres.py
 @@ -302,6 +302,7 @@ class PostgresGenerator(generator.Generator):
@@ -43,7 +43,7 @@ index 21c80c9f1..d81b6a009 100644
      AFTER_HAVING_MODIFIER_TRANSFORMS = generator.AFTER_HAVING_MODIFIER_TRANSFORMS
  
 diff --git a/sqlglot/generators/redshift.py b/sqlglot/generators/redshift.py
-index 80a50e059..74e20f8bf 100644
+index f9640f51a..e74e2809d 100644
 --- a/sqlglot/generators/redshift.py
 +++ b/sqlglot/generators/redshift.py
 @@ -21,6 +21,7 @@ from sqlglot.helper import seq_get
