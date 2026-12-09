@@ -1456,3 +1456,83 @@ def regexp_extract_to_regexp_match(expression: E, copy: bool = True) -> E:
         )
         node.replace(replacement)
     return expression
+
+
+_SAMPLE_AGGREGATE_TYPES = (exp.Stddev, exp.StddevSamp, exp.Variance)
+_NATIVE_SAMPLE_AGGREGATES = frozenset({"stddevsamp", "varsamp"})
+
+
+def _is_sample_aggregate(node: exp.Expr) -> bool:
+    if isinstance(node, _SAMPLE_AGGREGATE_TYPES):
+        return True
+    return (
+        isinstance(node, (exp.Anonymous, exp.AnonymousAggFunc))
+        and isinstance(node.this, str)
+        and node.this.lower() in _NATIVE_SAMPLE_AGGREGATES
+        and len(node.expressions) == 1
+    )
+
+
+def _is_row_count_guard(node: exp.Expr) -> bool:
+    parent = node.parent
+    if not (
+        isinstance(parent, exp.If)
+        and parent.args.get("true") is node
+        and isinstance(parent.args.get("false"), exp.Null)
+        and isinstance(parent.this, exp.GT)
+    ):
+        return False
+    counted = parent.this.this
+    while isinstance(counted, (exp.Filter, exp.Window)):
+        counted = counted.this
+    return isinstance(counted, exp.Count)
+
+
+def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E:
+    """Guard ``STDDEV_SAMP``, ``VAR_SAMP`` and their ``STDDEV`` and ``VARIANCE`` aliases against ClickHouse's ``nan``.
+
+    ClickHouse returns ``nan`` from ``stddevSamp`` and ``varSamp`` over a group with a single
+    non-NULL value (and for a group with none), where SQL, and every other engine, returns NULL.
+    TPC-DS Q17 reads such groups. Each call becomes ``if(count(x) > 1, stddevSamp(x), NULL)``;
+    the count carries the same ``FILTER`` and window as the aggregate, so a NULL input does not
+    count and a windowed call guards each frame. Population aggregates are not touched, and a call
+    that is already guarded is left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for aggregate in list(
+        expression.find_all(*_SAMPLE_AGGREGATE_TYPES, exp.Anonymous, exp.AnonymousAggFunc)
+    ):
+        if not _is_sample_aggregate(aggregate):
+            continue
+        outer: exp.Expr = aggregate
+        while isinstance(outer.parent, (exp.Filter, exp.Window)) and outer.parent.this is outer:
+            outer = outer.parent
+        if _is_row_count_guard(outer):
+            continue
+        operand = aggregate.expressions[0] if aggregate.expressions else aggregate.this
+        count: exp.Expr = exp.Count(this=operand.copy())
+        wrappers = []
+        node = aggregate
+        while node.parent is not None and node is not outer:
+            node = node.parent
+            wrappers.append(node)
+        for wrapper in wrappers:
+            clone = wrapper.copy()
+            clone.set("this", count)
+            count = clone
+        original = outer.copy()
+        guarded = exp.If(
+            this=exp.GT(this=count, expression=exp.Literal.number(1)),
+            true=original,
+            false=exp.null(),
+        )
+        outer.replace(guarded)
+    return expression

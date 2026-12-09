@@ -18,6 +18,7 @@ from sqlglot.benchbox.engine_rewrites import (
     decimal_zero_literals,
     exact_decimal_quotients,
     lowercase_identifiers,
+    null_for_single_row_sample_aggregates,
     qualify_order_by_columns,
 )
 from sqlglot.benchbox.rewrites import safe_division
@@ -442,6 +443,61 @@ class TestExactDecimalQuotientsOnDuckDB(unittest.TestCase):
         self.assertGreater(len(inside), 500)
         got = self.run_pairs(inside, "CAST(x * 100 / y AS DECIMAL(10, 2))")
         self.assertEqual(got, [exact_quotient(x, y, 2, 100) for x, y in inside])
+
+
+SAMPLE_DATA = with_data(
+    t=union_all(
+        ("g", "x"),
+        [(1, 2.0), (2, 2.0), (2, 4.0), (3, None), (3, None), (4, 5.0), (4, None)],
+    )
+)
+
+
+@requires_engine("chdb")
+class TestSampleAggregatesOnClickHouse(unittest.TestCase):
+    QUERY = "SELECT g, {agg} AS v FROM t GROUP BY g ORDER BY g"
+
+    def run_sql(self, aggregate, rewrite):
+        sql = SAMPLE_DATA + self.QUERY.format(agg=aggregate)
+        tree = sqlglot.parse_one(sql, read="clickhouse")
+        if rewrite:
+            tree = null_for_single_row_sample_aggregates(tree)
+        return engines.execute("chdb", tree.sql("clickhouse"))
+
+    def test_single_row_and_all_null_groups_are_null(self):
+        for aggregate in (
+            "stddev_samp(x)",
+            "var_samp(x)",
+            "stddev(x)",
+            "variance(x)",
+            "stddevSamp(x)",
+        ):
+            with self.subTest(aggregate=aggregate):
+                plain = self.run_sql(aggregate, False)
+                self.assertNotEqual(plain[0][1], "\\N")
+                rows = self.run_sql(aggregate, True)
+                self.assertEqual([r[0] for r in rows], ["1", "2", "3", "4"])
+                self.assertEqual([r[1] for r in rows if r[0] != "2"], ["\\N"] * 3)
+                self.assertNotIn(rows[1][1], ("\\N", "nan"))
+
+    def test_two_rows_keep_the_sample_value(self):
+        rows = self.run_sql("stddev_samp(x)", True)
+        self.assertAlmostEqual(float(rows[1][1]), 2.0**0.5, places=6)
+        rows = self.run_sql("var_samp(x)", True)
+        self.assertAlmostEqual(float(rows[1][1]), 2.0, places=6)
+
+    def test_windowed_and_filtered_calls_execute(self):
+        rows = engines.execute(
+            "chdb",
+            null_for_single_row_sample_aggregates(
+                sqlglot.parse_one(
+                    SAMPLE_DATA
+                    + "SELECT g, stddev_samp(x) FILTER (WHERE x > 3) FROM t GROUP BY g ORDER BY g",
+                    read="clickhouse",
+                )
+            ).sql("clickhouse"),
+        )
+        self.assertEqual([r[1] for r in rows], ["\\N"] * 4)
 
 
 if __name__ == "__main__":

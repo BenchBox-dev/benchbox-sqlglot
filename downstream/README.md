@@ -181,6 +181,10 @@ takes an expression and options (every name or number it matches is an argument)
 - `use_nulls_for_rollups(expression)` adds `SETTINGS group_by_use_nulls = 1` to a ClickHouse query with `ROLLUP`, `CUBE` or
   `GROUPING SETS`. Without it ClickHouse writes `''` or `0` in a rolled-up key whose column is not `Nullable` (a literal from a
   `UNION ALL` branch, TPC-DS Q5, Q14, Q77 and Q80), where SQL has NULL. Other queries are unchanged.
+- `null_for_single_row_sample_aggregates(expression)` guards `STDDEV_SAMP`, `VAR_SAMP` and their `STDDEV` and `VARIANCE` aliases
+  (and the native `stddevSamp` and `varSamp`) on ClickHouse. Over a group with fewer than two non-NULL values ClickHouse
+  returns `nan`, where SQL has NULL (TPC-DS Q17). Each call becomes `if(count(x) > 1, stddevSamp(x), NULL)`; the count carries
+  the call's `FILTER` and window. Population aggregates are unchanged and a guarded call is left alone.
 - `fold_between_literal_arithmetic(expression)` folds literal-only sums and differences in `BETWEEN` bounds and in the operands of
   `=`, `<>`, `<`, `<=`, `>`, `>=` to exact decimals, for every table and column. SQLite (`REAL`) and ClickHouse (`Float64`)
   read `0.07 - 0.01` as a double, so TPC-H Q6 (`l_discount BETWEEN 0.07 - 0.01 AND 0.07 + 0.01`) and its Data Vault form

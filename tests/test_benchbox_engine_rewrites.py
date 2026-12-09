@@ -14,6 +14,7 @@ from sqlglot.benchbox.engine_rewrites import (
     expand_star_exclude,
     ignore_nulls_to_array_agg,
     lowercase_identifiers,
+    null_for_single_row_sample_aggregates,
     qualify_order_by_columns,
     range_windows_to_self_join,
     regexp_extract_to_regexp_match,
@@ -716,6 +717,45 @@ class TestPostgresTpcdiRewrites(unittest.TestCase):
                 duckdb_to("duckdb", regexp_extract_to_regexp_match, sql),
                 parse_one(sql, read="duckdb").sql("duckdb"),
             )
+
+
+class TestNullForSingleRowSampleAggregates(unittest.TestCase):
+    def rewrite(self, sql, read="clickhouse"):
+        return null_for_single_row_sample_aggregates(parse_one(sql, read=read)).sql("clickhouse")
+
+    def test_each_sample_spelling_is_guarded(self):
+        for spelling in ("STDDEV_SAMP", "VAR_SAMP", "STDDEV", "VARIANCE", "stddevSamp", "varSamp"):
+            with self.subTest(spelling=spelling):
+                out = self.rewrite(f"SELECT {spelling}(x) FROM t GROUP BY g")
+                self.assertTrue(out.startswith("SELECT CASE WHEN COUNT(x) > 1 THEN "), out)
+                self.assertTrue(out.endswith(" ELSE NULL END FROM t GROUP BY g"), out)
+
+    def test_population_aggregates_and_other_calls_are_untouched(self):
+        sql = "SELECT STDDEV_POP(x), VAR_POP(x), AVG(x) FROM t"
+        self.assertEqual(self.rewrite(sql), clickhouse(sql, lambda tree: tree))
+
+    def test_filter_and_window_are_copied_onto_the_count(self):
+        self.assertEqual(
+            self.rewrite("SELECT STDDEV_SAMP(x) FILTER (WHERE y > 1) FROM t", read="postgres"),
+            "SELECT CASE WHEN COUNT(x) FILTER(WHERE y > 1) > 1 THEN STDDEV_SAMP(x) FILTER(WHERE y > 1) ELSE NULL END FROM t",
+        )
+        self.assertIn(
+            "COUNT(x) OVER (PARTITION BY g) > 1",
+            self.rewrite("SELECT VAR_SAMP(x) OVER (PARTITION BY g) FROM t", read="postgres"),
+        )
+
+    def test_applying_twice_changes_nothing(self):
+        once = null_for_single_row_sample_aggregates(
+            parse_one("SELECT STDDEV_SAMP(x) / AVG(x) FROM t", read="clickhouse")
+        )
+        self.assertEqual(
+            null_for_single_row_sample_aggregates(once).sql("clickhouse"), once.sql("clickhouse")
+        )
+
+    def test_input_is_not_mutated_by_default(self):
+        tree = parse_one("SELECT STDDEV_SAMP(x) FROM t", read="clickhouse")
+        null_for_single_row_sample_aggregates(tree)
+        self.assertEqual(tree.sql("clickhouse"), "SELECT STDDEV_SAMP(x) FROM t")
 
 
 if __name__ == "__main__":
