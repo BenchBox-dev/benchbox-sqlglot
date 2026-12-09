@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.38.0.7",
+  "version": "30.38.0.8",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.38.0",
@@ -807,7 +807,7 @@
         "tests.test_benchbox_subqueries_engines",
         "tests.test_benchbox_tpcdi_engines"
       ],
-      "reason": "Subquery rewrites in sqlglot.benchbox.subqueries for engines that plan subqueries badly or wrongly: NOT IN to NOT EXISTS for columns the caller says are never NULL, IN over a grouped subquery to EXISTS, decorrelation (SQLGlot's unnest_subqueries after column qualification from a caller-passed schema and comma-join to CROSS JOIN conversion, skipping subqueries correlated by anything but equality), the MAX wrapper that lets DataFusion plan a correlated scalar subquery that returns a value, and decorrelate_aggregate_scalar_subqueries (a correlated aggregate scalar subquery, in a join condition, nested or correlated through an inequality, becomes a LEFT JOIN of a grouped derived table over the distinct outer values), the scalar_operands option of decorrelate_subqueries (an uncorrelated scalar subquery that is an operand in WHERE or HAVING and that unnest_subqueries keeps becomes a one-row derived table, for QuestDB, which accepts no subquery as an operand of arithmetic), with execution tests on Postgres, DuckDB, DataFusion and PySpark. test_benchbox_tpcdi_engines also runs the TPC-DI staging and UPDATE-rebuild rewrites (in benchbox-rewrites, which needs no further patch) and the DataFusion dialect's IGNORE NULLS, EXCLUDE, TRY_CAST, strptime/strftime, REGEXP_EXTRACT, ARG_MAX/ARG_MIN and $name constructs on DataFusion against DuckDB's results."
+      "reason": "Subquery rewrites in sqlglot.benchbox.subqueries for engines that plan subqueries badly or wrongly: NOT IN to NOT EXISTS for columns the caller says are never NULL, IN over a grouped subquery to EXISTS, decorrelation (SQLGlot's unnest_subqueries after column qualification from a caller-passed schema and comma-join to CROSS JOIN conversion, skipping subqueries correlated by anything but equality), the MAX wrapper that lets DataFusion plan a correlated scalar subquery that returns a value, and decorrelate_aggregate_scalar_subqueries (a correlated aggregate scalar subquery, in a join condition, nested or correlated through an inequality, becomes a LEFT JOIN of a grouped derived table over the distinct outer values), the scalar_operands option of decorrelate_subqueries (an uncorrelated scalar subquery that returns at most one row by its shape, is an operand in WHERE or HAVING and that unnest_subqueries keeps becomes a one-row derived table, for QuestDB, which accepts no subquery as an operand of arithmetic), with execution tests on Postgres, DuckDB, DataFusion and PySpark. test_benchbox_tpcdi_engines also runs the TPC-DI staging and UPDATE-rebuild rewrites (in benchbox-rewrites, which needs no further patch) and the DataFusion dialect's IGNORE NULLS, EXCLUDE, TRY_CAST, strptime/strftime, REGEXP_EXTRACT, ARG_MAX/ARG_MIN and $name constructs on DataFusion against DuckDB's results."
     },
     {
       "id": "benchbox-ddl-engines",

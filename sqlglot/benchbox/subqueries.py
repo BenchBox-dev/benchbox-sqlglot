@@ -282,6 +282,57 @@ def _scalar_output_name(scope: Scope, query: exp.Select) -> str | None:
     return name if name and name != "*" else None
 
 
+def _pinned_columns(where: exp.Where | None) -> set[str]:
+    pinned: set[str] = set()
+    for conjunct in _split_and(where.this) if where else []:
+        if isinstance(conjunct, exp.EQ):
+            for column, value in (
+                (conjunct.this, conjunct.expression),
+                (conjunct.expression, conjunct.this),
+            ):
+                if isinstance(column, exp.Column) and isinstance(value, exp.Literal):
+                    pinned.add(column.sql())
+    return pinned
+
+
+def _returns_at_most_one_row(scope: Scope, query: exp.Expr) -> bool:
+    """Whether ``query`` returns no more than one row, from its shape alone.
+
+    That is the case for ``LIMIT 1``, for aggregates without ``GROUP BY``, for a ``GROUP BY`` whose
+    columns are each fixed by an equality with a literal in ``WHERE``, and for ``SELECT *`` of a single
+    source that is itself such a query.
+    """
+    if not isinstance(query, exp.Select):
+        return False
+    limit = query.args.get("limit")
+    if (
+        limit is not None
+        and isinstance(limit.expression, exp.Literal)
+        and limit.expression.name == "1"
+    ):
+        return True
+    group = query.args.get("group")
+    if group is None:
+        aggregates = [
+            node
+            for projection in query.selects
+            for node in projection.find_all(exp.AggFunc)
+            if node.find_ancestor(exp.Window, exp.Select) is query
+        ]
+        if aggregates:
+            return True
+        projection = query.selects[0] if len(query.selects) == 1 else None
+        from_ = query.args.get("from_")
+        if isinstance(projection, exp.Star) and from_ and not query.args.get("joins"):
+            source = scope.sources.get(from_.this.alias_or_name)
+            return isinstance(source, Scope) and _returns_at_most_one_row(source, source.expression)
+        return False
+    if any(group.args.get(key) for key in ("grouping_sets", "rollup", "cube", "totals", "all")):
+        return False
+    pinned = _pinned_columns(query.args.get("where"))
+    return all(isinstance(key, exp.Column) and key.sql() in pinned for key in group.expressions)
+
+
 def _has_unqualified_column(query: exp.Select) -> bool:
     outputs = set(query.named_selects)
     return any(
@@ -304,6 +355,7 @@ def _hoist_scalar_operand(
         or not _is_scalar_position(subquery)
         or _external_columns(subquery)
         or _has_unqualified_column(query)
+        or not _returns_at_most_one_row(scope, query)
     ):
         return False
     name = _scalar_output_name(scope, query)
@@ -336,8 +388,9 @@ def _scalar_operands_to_joins(expression: exp.Expr, next_alias_name: t.Callable[
     row, NULL when the subquery returns none, as the scalar subquery evaluates, so the cross join
     keeps the outer rows and the comparison sees the same value. In ``HAVING`` the column is read
     as ``MAX(alias.v)``, which is the value itself because the table has one row. A subquery that returns
-    several rows is an error as a scalar and is its largest value here. The subquery must read no
-    column of an enclosing query and have qualified columns (the caller's schema qualifies them),
+    several rows is an error as a scalar, so only a subquery that returns at most one row by its shape
+    (see ``_returns_at_most_one_row``) is rewritten, and the ``MAX`` never picks among rows. The subquery
+    must read no column of an enclosing query and have qualified columns (the caller's schema qualifies them),
     one named output (a ``SELECT *`` of a one-column CTE or derived table counts) and sit as an operand
     of its own ``SELECT``'s ``WHERE`` or ``HAVING``, outside an aggregate argument of ``HAVING``.
     """
