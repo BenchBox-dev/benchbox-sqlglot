@@ -178,6 +178,13 @@
       "status": "done",
       "title": "Hand refresh onto upstream v30.37.0 (doris-starrocks-named-windows conflict), due 2026-12-10"
     },
+    "hand-refresh-v30-39-0-20261209": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Hand refresh onto upstream v30.39.0 (sqlite-test-expectations conflict), before BenchBox's grace period ends 2026-12-11 17:13 UTC"
+    },
     "local-mypy-parity-with-ci-python39-20261203": {
       "claim": null,
       "needs": [],
