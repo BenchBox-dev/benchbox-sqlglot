@@ -1456,3 +1456,82 @@ def regexp_extract_to_regexp_match(expression: E, copy: bool = True) -> E:
         )
         node.replace(replacement)
     return expression
+
+
+_SAMPLE_AGGREGATE_TYPES = (exp.Stddev, exp.StddevSamp, exp.Variance)
+_NATIVE_SAMPLE_AGGREGATES = frozenset({"stddevsamp", "varsamp"})
+
+
+def _is_sample_aggregate(node: exp.Expr) -> bool:
+    if isinstance(node, _SAMPLE_AGGREGATE_TYPES):
+        return True
+    return (
+        isinstance(node, (exp.Anonymous, exp.AnonymousAggFunc))
+        and isinstance(node.this, str)
+        and node.this.lower() in _NATIVE_SAMPLE_AGGREGATES
+        and len(node.expressions) == 1
+    )
+
+
+def _non_null_count(outer: exp.Expr, operand: exp.Expr) -> exp.Expr:
+    count_call = outer.copy()
+    inner = count_call
+    while isinstance(inner, (exp.Filter, exp.Window)):
+        inner = inner.this
+    count = exp.Count(this=operand.copy())
+    if inner is count_call:
+        return count
+    inner.replace(count)
+    return count_call
+
+
+def _is_row_count_guard(outer: exp.Expr, count_call: exp.Expr) -> bool:
+    parent = outer.parent
+    return (
+        isinstance(parent, exp.If)
+        and parent.args.get("true") is outer
+        and isinstance(parent.args.get("false"), exp.Null)
+        and isinstance(parent.this, exp.GT)
+        and parent.this.this == count_call
+        and parent.this.expression == exp.Literal.number(1)
+    )
+
+
+def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E:
+    """Guard ``STDDEV_SAMP``, ``VAR_SAMP`` and their ``STDDEV`` and ``VARIANCE`` aliases against ClickHouse's ``nan``.
+
+    ClickHouse returns ``nan`` from ``stddevSamp`` and ``varSamp`` over a group with a single
+    non-NULL value (and for a group with none), where SQL, and every other engine, returns NULL.
+    TPC-DS Q17 reads such groups. Each call becomes ``if(count(x) > 1, stddevSamp(x), NULL)``;
+    the count carries the same ``FILTER`` and window as the aggregate, so a NULL input does not
+    count and a windowed call guards each frame. Population aggregates are not touched, and a call
+    that already carries this exact guard is left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for aggregate in list(
+        expression.find_all(*_SAMPLE_AGGREGATE_TYPES, exp.Anonymous, exp.AnonymousAggFunc)
+    ):
+        if not _is_sample_aggregate(aggregate):
+            continue
+        outer: exp.Expr = aggregate
+        while isinstance(outer.parent, (exp.Filter, exp.Window)) and outer.parent.this is outer:
+            outer = outer.parent
+        operand = aggregate.expressions[0] if aggregate.expressions else aggregate.this
+        count_call = _non_null_count(outer, operand)
+        if _is_row_count_guard(outer, count_call):
+            continue
+        guarded = exp.If(
+            this=exp.GT(this=count_call, expression=exp.Literal.number(1)),
+            true=outer.copy(),
+            false=exp.null(),
+        )
+        outer.replace(guarded)
+    return expression
