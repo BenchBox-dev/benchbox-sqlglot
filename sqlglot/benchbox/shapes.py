@@ -449,78 +449,216 @@ def _empty_input_projection(select: exp.Select, keys: set[str]) -> exp.Select:
     return empty
 
 
-def rollup_empty_input_row(expression: E, copy: bool = True) -> E:
+_ROLLUP_STRATEGIES = ("union", "join", "grouping_sets")
+
+
+def _rollup_select(select: exp.Select) -> exp.Rollup | None:
+    group = select.args.get("group")
+    if group is None or len(group.expressions) != 1:
+        return None
+    rollup = group.expressions[0]
+    return rollup if isinstance(rollup, exp.Rollup) else None
+
+
+def _is_eligible_rollup(select: exp.Select) -> bool:
+    order = select.args.get("order")
+    if select.args.get("having") is not None or select.find(exp.Grouping) is not None:
+        return False
+    return order is None or not any(column.table for column in order.find_all(exp.Column))
+
+
+def _projection_name(projection: exp.Expr) -> str:
+    return projection.alias_or_name if isinstance(projection, (exp.Alias, exp.Column)) else ""
+
+
+def _joinable_projections(select: exp.Select, keys: set[str]) -> list[str] | None:
+    """The kind of every projection (``key``, ``count`` or ``other``), or ``None`` when any is not one of these or a ``COUNT`` is mixed with an unaliased projection."""
+    kinds: list[str] = []
+    for projection in select.expressions:
+        inner = projection.this if isinstance(projection, exp.Alias) else projection
+        if isinstance(inner, exp.Column) and inner.sql() in keys:
+            kinds.append("key")
+        elif isinstance(inner, exp.Count):
+            kinds.append("count")
+        elif isinstance(inner, exp.AggFunc) and not isinstance(inner, exp.Window):
+            kinds.append("other")
+        else:
+            return None
+    if "count" in kinds and not all(_projection_name(p) for p in select.expressions):
+        return None
+    return kinds
+
+
+def _joined_wrapper(select: exp.Select, kinds: list[str], dual: str, name: str) -> exp.Select:
+    order, limit, offset = (
+        select.args.get("order"),
+        select.args.get("limit"),
+        select.args.get("offset"),
+    )
+    with_clause = select.args.get("with_")
+    for clause in ("order", "limit", "offset", "with_"):
+        select.set(clause, None)
+    outputs: list[exp.Expr] = []
+    if "count" not in kinds:
+        outputs.append(exp.Column(this=exp.Star(), table=exp.to_identifier(name)))
+    for projection, kind in zip(select.expressions, kinds):
+        if "count" not in kinds:
+            break
+        column_name = _projection_name(projection)
+        reference: exp.Expr = exp.column(column_name, table=name)
+        if kind == "count":
+            reference = exp.Coalesce(this=reference, expressions=[exp.Literal.number(0)])
+        outputs.append(exp.alias_(reference, column_name))
+    wrapper = exp.Select(expressions=outputs)
+    wrapper.set(
+        "from_",
+        exp.From(
+            this=exp.Subquery(
+                this=exp.select("1"), alias=exp.TableAlias(this=exp.to_identifier(dual))
+            )
+        ),
+    )
+    wrapper.set(
+        "joins",
+        [
+            exp.Join(
+                this=exp.Subquery(
+                    this=select.copy(), alias=exp.TableAlias(this=exp.to_identifier(name))
+                ),
+                side="LEFT",
+                on=exp.true(),
+            )
+        ],
+    )
+    for clause, value in (
+        ("order", order),
+        ("limit", limit),
+        ("offset", offset),
+        ("with_", with_clause),
+    ):
+        if value is not None:
+            wrapper.set(clause, value)
+    return wrapper
+
+
+def _order_uses_only_outputs(select: exp.Select) -> bool:
+    order = select.args.get("order")
+    if order is None:
+        return True
+    names = {_projection_name(projection) for projection in select.expressions}
+    if order.find(exp.AggFunc, exp.Subquery, exp.Window) is not None:
+        return False
+    return all(column.name in names for column in order.find_all(exp.Column))
+
+
+def _rollup_to_grouping_sets(select: exp.Select, rollup: exp.Rollup) -> None:
+    keys = rollup.expressions
+    sets = [
+        exp.Tuple(expressions=[key.copy() for key in keys[:size]])
+        for size in range(len(keys), -1, -1)
+    ]
+    rollup.replace(exp.GroupingSets(expressions=sets))
+
+
+def rollup_empty_input_row(expression: E, copy: bool = True, strategy: str = "union") -> E:
     """Make a ``ROLLUP`` select return its grand-total row on empty input.
 
-    Engines whose ``ROLLUP`` returns no rows for empty input get a ``UNION ALL``
-    with one row (``NULL`` keys, ``0`` counts, ``NULL`` for other aggregates) that
-    only appears when the rollup produced none. ``ORDER BY``, ``LIMIT`` and
-    ``OFFSET`` move to the outer select. A select with ``HAVING`` or ``GROUPING()``,
-    or one that orders by a qualified column, is left alone.
+    The ``strategy`` picks how, for engines whose ``ROLLUP`` returns no rows for empty input:
+
+    ``union`` (the default)
+        A ``UNION ALL`` with one row (``NULL`` keys, ``0`` counts, ``NULL`` for other
+        aggregates) that only appears when the rollup produced none. ``ORDER BY``,
+        ``LIMIT`` and ``OFFSET`` move to the outer select. The rollup is evaluated twice.
+    ``join``
+        A one-row driver left-joined to the rollup, so the rollup is evaluated once: it
+        yields its rows, or the single row of ``NULL`` keys and aggregates with
+        ``COUNT`` wrapped in ``COALESCE(..., 0)`` when it is empty. Used when every
+        projection is a key column or an aggregate (every one aliased when a ``COUNT`` is present, so no output column is renamed) and ``ORDER BY`` names only output
+        columns; any other select falls back to ``union``.
+    ``grouping_sets``
+        ``ROLLUP (a, b)`` becomes ``GROUPING SETS ((a, b), (a), ())``, which returns the
+        grand-total row on engines that answer that form correctly. No other change is made,
+        so ``HAVING``, ``GROUPING()`` and ``ORDER BY`` keep their meaning.
+
+    A select with ``HAVING`` or ``GROUPING()``, or one that orders by a qualified column, is
+    left alone by ``union`` and ``join``.
 
     Args:
         expression: the expression to rewrite.
         copy: rewrite a copy instead of mutating ``expression``.
+        strategy: ``union``, ``join`` or ``grouping_sets``.
 
     Returns:
         The rewritten expression.
     """
+    if strategy not in _ROLLUP_STRATEGIES:
+        raise ValueError(
+            f"unknown rollup strategy {strategy!r}; expected one of {_ROLLUP_STRATEGIES}"
+        )
     tree = expression.copy() if copy else expression
+    if strategy == "grouping_sets":
+        for select in list(tree.find_all(exp.Select)):
+            rollup = _rollup_select(select)
+            if rollup is not None:
+                _rollup_to_grouping_sets(select, rollup)
+        return tree
     taken = {name.lower() for name in (cte.alias for cte in tree.find_all(exp.CTE))}
     taken |= {table.name.lower() for table in tree.find_all(exp.Table)}
     for select in reversed(list(tree.find_all(exp.Select))):
-        group = select.args.get("group")
-        if (
-            group is None
-            or len(group.expressions) != 1
-            or not isinstance(group.expressions[0], exp.Rollup)
-        ):
+        rollup = _rollup_select(select)
+        if rollup is None or not _is_eligible_rollup(select):
             continue
-        order = select.args.get("order")
-        if select.args.get("having") is not None or select.find(exp.Grouping) is not None:
-            continue
-        if order is not None and any(column.table for column in order.find_all(exp.Column)):
-            continue
-        keys = {key.sql() for key in group.expressions[0].expressions}
-        empty = _empty_input_projection(select, keys)
+        keys = {key.sql() for key in rollup.expressions}
         name = "rollup_rows"
         while name in taken:
             name += "_"
         taken.add(name)
-        limit, offset = select.args.get("limit"), select.args.get("offset")
-        with_clause = select.args.get("with_")
-        for clause in ("order", "limit", "offset", "with_"):
-            select.set(clause, None)
-        empty.set(
-            "from_",
-            exp.From(
-                this=exp.Subquery(
-                    this=exp.select("1"),
-                    alias=exp.TableAlias(this=exp.to_identifier("rollup_dual")),
-                )
-            ),
-        )
-        empty.set(
-            "where",
-            exp.Where(
-                this=exp.Not(this=exp.Exists(this=exp.select("1").from_(exp.to_table(name))))
-            ),
-        )
-        union = exp.Union(
-            this=exp.select("*").from_(exp.to_table(name)), expression=empty, distinct=False
-        )
-        wrapper = exp.select("*").from_(union.subquery("rollup_union"))
-        for clause, value in (("order", order), ("limit", limit), ("offset", offset)):
-            if value is not None:
-                wrapper.set(clause, value)
-        wrapper = wrapper.with_(name, as_=select.copy())
-        if with_clause is not None:
-            for cte in reversed(with_clause.expressions):
-                wrapper.args["with_"].expressions.insert(0, cte.copy())
+        kinds = _joinable_projections(select, keys) if strategy == "join" else None
+        if kinds is not None and _order_uses_only_outputs(select):
+            wrapper = _joined_wrapper(select, kinds, "rollup_dual", name)
+        else:
+            wrapper = _union_wrapper(select, keys, name)
         if select is tree:
             return t.cast(E, wrapper)
         select.replace(wrapper)
     return tree
+
+
+def _union_wrapper(select: exp.Select, keys: set[str], name: str) -> exp.Select:
+    empty = _empty_input_projection(select, keys)
+    order, limit, offset = (
+        select.args.get("order"),
+        select.args.get("limit"),
+        select.args.get("offset"),
+    )
+    with_clause = select.args.get("with_")
+    for clause in ("order", "limit", "offset", "with_"):
+        select.set(clause, None)
+    empty.set(
+        "from_",
+        exp.From(
+            this=exp.Subquery(
+                this=exp.select("1"),
+                alias=exp.TableAlias(this=exp.to_identifier("rollup_dual")),
+            )
+        ),
+    )
+    empty.set(
+        "where",
+        exp.Where(this=exp.Not(this=exp.Exists(this=exp.select("1").from_(exp.to_table(name))))),
+    )
+    union = exp.Union(
+        this=exp.select("*").from_(exp.to_table(name)), expression=empty, distinct=False
+    )
+    wrapper = exp.select("*").from_(union.subquery("rollup_union"))
+    for clause, value in (("order", order), ("limit", limit), ("offset", offset)):
+        if value is not None:
+            wrapper.set(clause, value)
+    wrapper = wrapper.with_(name, as_=select.copy())
+    if with_clause is not None:
+        for cte in reversed(with_clause.expressions):
+            wrapper.args["with_"].expressions.insert(0, cte.copy())
+    return wrapper
 
 
 def _is_hoistable(node: exp.Expr) -> bool:

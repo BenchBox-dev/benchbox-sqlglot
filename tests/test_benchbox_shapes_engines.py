@@ -212,6 +212,27 @@ class TestEquivalenceOnDuckDB(unittest.TestCase):
                 self.assertIn("NOT EXISTS", rewritten.sql("duckdb"))
                 self.assert_same_rows(sql, rewritten)
 
+    def test_single_pass_rollup_strategies_keep_the_rows_over_empty_and_filled_input(self):
+        for strategy, marker in (("join", "LEFT JOIN"), ("grouping_sets", "GROUPING SETS")):
+            for table in ("empty_t", "some_t"):
+                with self.subTest(strategy=strategy, table=table):
+                    sql = (
+                        f"SELECT a, COUNT(*) AS n, SUM(x) AS s FROM {table} "
+                        "GROUP BY ROLLUP (a) ORDER BY a NULLS LAST LIMIT 5"
+                    )
+                    rewritten = rollup_empty_input_row(parse(sql), strategy=strategy)
+                    self.assertIn(marker, rewritten.sql("duckdb"))
+                    self.assertNotIn("NOT EXISTS", rewritten.sql("duckdb"))
+                    self.assert_same_rows(sql, rewritten)
+
+    def test_join_rollup_keeps_unaliased_aggregates_and_rows(self):
+        for table in ("empty_t", "some_t"):
+            with self.subTest(table=table):
+                sql = f"SELECT a, SUM(x), MAX(x) FROM {table} GROUP BY ROLLUP (a) ORDER BY a NULLS LAST"
+                rewritten = rollup_empty_input_row(parse(sql), strategy="join")
+                self.assertIn("rollup_rows.*", rewritten.sql("duckdb"))
+                self.assert_same_rows(sql, rewritten)
+
     def test_empty_group_by_is_dropped_without_changing_the_row(self):
         sql = "SELECT SUM(v) AS s FROM t GROUP BY () HAVING SUM(v) IS NOT NULL"
         rewritten = drop_empty_group_by(parse(sql))
@@ -355,6 +376,19 @@ class MySqlFamilyShapes:
                 rewritten = rollup_empty_input_row(parse(sql))
                 self.assertEqual(self.values(self.write(rewritten)), expected)
 
+    def test_single_pass_rollup_over_empty_input_emits_the_grand_total_row(self):
+        for where, expected in (
+            ("WHERE x > 100", [(None, 0.0, None)]),
+            ("", [(1.0, 2.0, 6.0), (2.0, 1.0, 6.0), (None, 3.0, 12.0)]),
+        ):
+            with self.subTest(where=where):
+                sql = (
+                    f"SELECT a, COUNT(*) AS n, SUM(x) AS s FROM {ROLLUP_DATA} {where} "
+                    "GROUP BY ROLLUP (a) ORDER BY a NULLS LAST"
+                )
+                rewritten = rollup_empty_input_row(parse(sql), strategy="join")
+                self.assertEqual(self.values(self.write(rewritten)), expected)
+
     def test_date_arithmetic_on_a_date_column_runs(self):
         sql = "SELECT d_date + 5 AS later, d_date - 3 AS earlier FROM (SELECT DATE '2000-02-01' AS d_date) AS d"
         rewritten = date_column_integer_arithmetic(parse(sql), suffix="_date")
@@ -380,3 +414,26 @@ class TestShapesOnDoris(MySqlFamilyShapes, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@requires_engine("chdb")
+class TestSinglePassRollupOnClickHouse(unittest.TestCase):
+    def test_grouping_sets_return_the_grand_total_row_over_empty_input(self):
+        data = (
+            "(SELECT toNullable('x') AS a, toNullable(2) AS x UNION ALL SELECT 'x', 4 "
+            "UNION ALL SELECT 'y', 6) AS t"
+        )
+        for where, expected in (
+            ("WHERE x > 100", [("\\N", "0", "\\N")]),
+            ("", [("x", "2", "6"), ("y", "1", "6"), ("\\N", "3", "12")]),
+        ):
+            with self.subTest(where=where):
+                sql = (
+                    f"SELECT a, COUNT(*) AS n, SUM(x) AS s FROM {data} {where} "
+                    "GROUP BY ROLLUP (a) ORDER BY a NULLS LAST"
+                )
+                rewritten = rollup_empty_input_row(
+                    sqlglot.parse_one(sql, read="clickhouse"), strategy="grouping_sets"
+                ).sql("clickhouse")
+                self.assertIn("GROUPING SETS", rewritten)
+                self.assertEqual(engines.execute("chdb", rewritten), expected)
