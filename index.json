@@ -180,9 +180,9 @@
     },
     "hand-refresh-v30-39-0-20261209": {
       "claim": {
-        "expires_at": "2026-12-10T21:40:11Z",
+        "expires_at": "2026-12-11T12:41:54Z",
         "generation": "198e0a07c95d40bf8f1d80b54ebfff26",
-        "renewals": 0,
+        "renewals": 1,
         "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:19077a62e39993cef2c897ae"
       },
       "needs": [],
