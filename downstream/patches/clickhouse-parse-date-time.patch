@@ -13,7 +13,7 @@ index ba174a51d..d62de2aab 100644
  
      PROPERTIES_LOCATION = {
 diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
-index e13bf2f75..a80204ae0 100644
+index ad97a77b3..fbd6c6e0f 100644
 --- a/tests/dialects/test_clickhouse.py
 +++ b/tests/dialects/test_clickhouse.py
 @@ -2175,6 +2175,13 @@ LIFETIME(MIN 0 MAX 0)""",

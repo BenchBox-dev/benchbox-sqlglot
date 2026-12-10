@@ -1,5 +1,5 @@
 diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
-index df98226bc..a9ecf1a92 100644
+index d496a896a..cdb3100e9 100644
 --- a/tests/dialects/test_sqlite.py
 +++ b/tests/dialects/test_sqlite.py
 @@ -295,13 +295,16 @@ class TestSQLite(Validator):

@@ -126,10 +126,10 @@ index d62544bd5..bfb39721a 100644
                  )
  
 diff --git a/tests/dialects/test_oracle.py b/tests/dialects/test_oracle.py
-index 74a3f1e42..70496bf99 100644
+index c53e16bee..f40175507 100644
 --- a/tests/dialects/test_oracle.py
 +++ b/tests/dialects/test_oracle.py
-@@ -1268,6 +1268,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
+@@ -1277,6 +1277,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
                          "bigquery": f"DATE_TRUNC(CAST(x AS DATE), {unit})",
                          "duckdb": f"DATE_TRUNC('{unit}', CAST(x AS DATE))",
                          "tsql": f"DATETRUNC({unit}, CAST(x AS DATE))",
@@ -141,7 +141,7 @@ index 74a3f1e42..70496bf99 100644
                      },
                  )
  
-@@ -1279,6 +1284,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
+@@ -1288,6 +1293,11 @@ CONNECT BY PRIOR employee_id = manager_id AND LEVEL <= 4"""
                          "oracle": f"TRUNC(CAST(x AS TIMESTAMP), '{fmt}')",
                          "duckdb": f"DATE_TRUNC('{unit}', CAST(x AS TIMESTAMP))",
                          "tsql": f"DATETRUNC({unit}, CAST(x AS DATETIME2))",

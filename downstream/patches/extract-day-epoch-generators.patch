@@ -1,8 +1,8 @@
 diff --git a/sqlglot/generators/bigquery.py b/sqlglot/generators/bigquery.py
-index 1709d68b8..e1453bec0 100644
+index b2d0afeda..04f6d8e9c 100644
 --- a/sqlglot/generators/bigquery.py
 +++ b/sqlglot/generators/bigquery.py
-@@ -7,6 +7,7 @@ from decimal import Decimal
+@@ -6,6 +6,7 @@ from decimal import Decimal
  from fractions import Fraction
  
  from sqlglot import exp, generator, transforms
@@ -10,7 +10,7 @@ index 1709d68b8..e1453bec0 100644
  from sqlglot.dialects.dialect import (
      arg_max_or_min_no_count,
      array_sort_order,
-@@ -934,6 +935,18 @@ class BigQueryGenerator(generator.Generator):
+@@ -905,6 +906,18 @@ class BigQueryGenerator(generator.Generator):
          quantiles = exp.func("APPROX_QUANTILES", expression.this, fraction.denominator, copy=False)
          return self.sql(quantiles[fraction.numerator])
  
