@@ -3,6 +3,7 @@
     ".tractable/config.json is on main with state_remote https://github.com/BenchBox-dev/benchbox-sqlglot.git and state_branch todo-state",
     "A tractable-mcp started from a fresh clone of main reports this repository as its bound store"
   ],
+  "closing_note": "benchbox-sqlglot #235 merged (7e505556d): .tractable/config.json on main names https://github.com/BenchBox-dev/benchbox-sqlglot.git and todo-state, registered as fork infrastructure (task-tracker-config) in downstream/patches.json; tests/test_downstream_contract.py passed. Same bytes as the config this session's sqlglot tracker server was started with, which reported this repository as its bound store.",
   "context": "Guardrails: commit as Joe Harris <joeharris76@gmail.com>, no agent trailers; stage explicit paths; never force-push or bypass a gate; never print a token or secret; omp 19.4.9 is red, never pin it; post an omp candidate check line only if it reports result=releasable; an owner adjudication is 'Review adjudication: WITHDRAW D<n> - <reason>' with reason <=200 chars, posted only per the recorded owner decision; resolve the threads of fixed or withdrawn findings before merging.",
   "description": "The tracker on todo-state exists, but its config lives only untracked in one local clone (~/Developer/sqlglot), so fresh clones and agents cannot find it. Commit the two-key config (state_branch todo-state, state_remote this repository), as Theseus did in its #141.",
   "sessions": [
@@ -21,6 +22,15 @@
       "generation": "2aa32a09014a47ce9025276f10d0ad3d",
       "op": "take",
       "op_id": "d6b8c08987e8471295e3c12d2e6c313f",
+      "session_id": "1eae6667fa6145cda47efd29151b96f4"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:ca79f2a8929d2de9350c5789",
+      "at": "2026-12-11T19:34:48Z",
+      "client": "omp-coding-agent",
+      "generation": "2aa32a09014a47ce9025276f10d0ad3d",
+      "op": "finish",
+      "op_id": "b26c03baeb154deabbe25ca82f56c6ab",
       "session_id": "1eae6667fa6145cda47efd29151b96f4"
     }
   ]
