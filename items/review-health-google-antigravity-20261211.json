@@ -1,4 +1,5 @@
 {
+  "closing_note": "Merged in PR #237 (merge ffda0591) after a hosted SHIP (review-verdict run 48846092160, no open findings) and green CI. Removed the six google-antigravity entries from .github/review-omp-config.yml retry.fallbackChains; the anthropic and openai-codex entries keep their order, and the file is byte-identical to BenchBox's after BenchBox #4728. Proof: a hand-dispatched sweep on main after the merge (run 48861510237, queued about 50 minutes behind an Actions backlog) passed every job, and its health job reported \"review gateway health: every configured provider is served\". Checks before merge: tests.test_review_wiring and tests.test_downstream_contract pass. Not done: moving the remaining fallbacks to newer Codex models (BenchBox #4766) while the fork pins omp 18.20.0.",
   "description": "Every scheduled review-verdict sweep since 2026-12-05 fails in its health job (\"review gateway health: degraded, not served: google-antigravity\"; last success 2026-12-05 13:29Z, e.g. run 48779572725). .github/review-omp-config.yml still lists six google-antigravity models in retry.fallbackChains. omp paused that provider in 18.20.1 and removed it in 19.3.0 because Google may restrict accounts that use it outside its own apps, so the gateway no longer serves it. BenchBox removed the same entries on 2026-12-05 (BenchBox #4728). Reviews still return verdicts because the primaries are served, but a usage-limit fallback to those models would fail and the failing health run hides other problems.\nFix: remove every google-antigravity entry and keep the anthropic and openai-codex entries in order, as BenchBox #4728 did. Moving the remaining fallbacks to newer Codex models (BenchBox #4766, validated on omp 19.4.5) is out of scope while the fork pins omp 18.20.0.",
   "sessions": [
     {
@@ -16,6 +17,15 @@
       "generation": "f4a07e8c5b9b4f398c7906787bc53ecb",
       "op": "take",
       "op_id": "c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
+      "session_id": "be2c95b6c4d247159efdf829a7d84b96"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:19077a62e39993cef2c897ae",
+      "at": "2026-12-11T20:53:34Z",
+      "client": "omp-coding-agent",
+      "generation": "f4a07e8c5b9b4f398c7906787bc53ecb",
+      "op": "finish",
+      "op_id": "d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7",
       "session_id": "be2c95b6c4d247159efdf829a7d84b96"
     }
   ]
