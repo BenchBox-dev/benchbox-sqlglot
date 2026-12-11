@@ -79,6 +79,13 @@
         "tests/test_review_wiring.py"
       ],
       "reason": "Theseus review of every pull request into main, posted by the shared benchbox-review App: the review policy and its manifests, the pinned Theseus lock and first-stage installer, the three caller workflows and the check that keeps their pin one commit. None exists upstream and none is part of the runtime wheel."
+    },
+    {
+      "id": "task-tracker-config",
+      "paths": [
+        ".tractable/config.json"
+      ],
+      "reason": "Points agents and the tractable server at the fork's task tracker on its todo-state branch. It does not exist upstream and is not part of the runtime wheel."
     }
   ],
   "patches": [
