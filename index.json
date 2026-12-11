@@ -403,6 +403,13 @@
       "status": "open",
       "title": "Move reviewer fallbacks to GPT-6.2 to match BenchBox"
     },
+    "review-health-google-antigravity-20261211": {
+      "claim": null,
+      "needs": [],
+      "priority": "medium",
+      "status": "open",
+      "title": "Scheduled review health fails: omp fallback chains still name google-antigravity"
+    },
     "sqlglot-controller-mergeability-retry-misses-new-hold-20261107": {
       "claim": null,
       "needs": [],
