@@ -70,9 +70,11 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
   `gh workflow run review-verdict.yml -R BenchBox-dev/benchbox-sqlglot --ref main -f pr=<number> -f head=<sha> -f reason="<why>"`.
 - Conflict-free refresh pull requests with an empty drift report, opened by the controller App
   (`benchbox-sqlglot-upstream`) are not reviewed: the `review-gate` ruleset's
-  only bypass actor is that App (integration 5650791), and the callers skip its pull requests. A hand refresh is
-  reviewed like any other change; the guidance limits it to the fork's own
-  changes, not upstream's release.
+  only bypass actor is that App (integration 5650791), and the callers skip the events the App
+  sends on its own pull requests. A hand refresh is reviewed like any other change, including
+  one pushed to the App's refresh branch: a maintainer's push or comment there runs the review
+  and the gate, and the controller no longer merges that head. The guidance limits the review
+  to the fork's own changes, not upstream's release.
 - Only the owner posts `Stand-in review: APPROVE`, `Review adjudication:` or
   `Review backoff reset:` comments or runs `local-review --adjudicate`. Agents
   dispute a finding with `--rebuttals` and stop on a maintained one.
