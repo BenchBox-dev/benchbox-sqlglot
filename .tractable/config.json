@@ -1,0 +1,4 @@
+{
+  "state_branch": "todo-state",
+  "state_remote": "https://github.com/BenchBox-dev/benchbox-sqlglot.git"
+}
