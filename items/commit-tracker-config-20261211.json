@@ -1,0 +1,18 @@
+{
+  "acceptance": [
+    ".tractable/config.json is on main with state_remote https://github.com/BenchBox-dev/benchbox-sqlglot.git and state_branch todo-state",
+    "A tractable-mcp started from a fresh clone of main reports this repository as its bound store"
+  ],
+  "context": "Guardrails: commit as Joe Harris <joeharris76@gmail.com>, no agent trailers; stage explicit paths; never force-push or bypass a gate; never print a token or secret; omp 19.4.9 is red, never pin it; post an omp candidate check line only if it reports result=releasable; an owner adjudication is 'Review adjudication: WITHDRAW D<n> - <reason>' with reason <=200 chars, posted only per the recorded owner decision; resolve the threads of fixed or withdrawn findings before merging.",
+  "description": "The tracker on todo-state exists, but its config lives only untracked in one local clone (~/Developer/sqlglot), so fresh clones and agents cannot find it. Commit the two-key config (state_branch todo-state, state_remote this repository), as Theseus did in its #141.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:ca79f2a8929d2de9350c5789",
+      "at": "2026-12-11T17:52:03Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "67d9060ae96e48abad393188cfa3a227",
+      "session_id": "1eae6667fa6145cda47efd29151b96f4"
+    }
+  ]
+}

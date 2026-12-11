@@ -15,6 +15,13 @@
       "status": "done",
       "title": "Carried patches are first tested against upstream only when a release is tagged"
     },
+    "commit-tracker-config-20261211": {
+      "claim": null,
+      "needs": [],
+      "priority": "low",
+      "status": "open",
+      "title": "Commit .tractable/config.json so agents find this tracker"
+    },
     "compiled-vs-python-exception-divergence-20261203": {
       "claim": null,
       "needs": [],
