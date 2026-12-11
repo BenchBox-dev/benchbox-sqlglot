@@ -711,6 +711,27 @@ class TestClickHouseTpcdiRewritesOnChdb(unittest.TestCase):
         )
         self.assertEqual(actual, expected)
 
+    def test_try_cast_to_decimal_is_null_beyond_the_declared_integer_digits(self):
+        values = (
+            "3.15576E10",
+            "31557600000",
+            "9999999999.99999",
+            "-31557600000",
+            "1.5E3",
+            "abc",
+            "",
+        )
+        for value in values:
+            sql = f"SELECT TRY_CAST('{value}' AS DECIMAL(15, 5))"
+            with self.subTest(value):
+                (duck,) = engines.execute("duckdb", sql)[0]
+                (chdb,) = engines.execute(
+                    "chdb", sqlglot.transpile(sql, "duckdb", "clickhouse")[0]
+                )[0]
+                self.assertEqual(
+                    None if chdb == "\\N" else float(chdb), None if duck is None else float(duck)
+                )
+
     def test_dates_and_placeholders_keep_their_values(self):
         tree = sqlglot.parse_one(
             "SELECT CAST(strptime($s, '%Y%m%d-%H%M%S') AS TIMESTAMP), DATE '1800-01-01', "

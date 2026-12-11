@@ -416,7 +416,7 @@ class ClickHouseGenerator(generator.Generator):
             "parseDateTime", e.this, self.format_time(e), e.args.get("zone")
         ),
         exp.StrToTime: lambda self, e: self.func(
-            "parseDateTime", e.this, self.format_time(e), e.args.get("zone")
+            "parseDateTime64", e.this, self.format_time(e), e.args.get("zone")
         ),
     }
 
@@ -575,7 +575,34 @@ class ClickHouseGenerator(generator.Generator):
             # Casting x into Nullable(T) appears to behave similarly to TRY_CAST(x AS T)
             dtype.set("nullable", True)
 
-        return super().cast_sql(expression)
+        params = [param.this for param in dtype.expressions]
+        if not (
+            dtype.is_type(exp.DType.DECIMAL)
+            and params
+            and all(isinstance(param, exp.Literal) and param.is_int for param in params)
+        ):
+            return super().cast_sql(expression)
+
+        precision, scale = int(params[0].to_py()), int(params[1].to_py()) if len(params) > 1 else 0
+        bound = exp.func(
+            "toDecimal256",
+            exp.Literal.string(str(10 ** (precision - scale))),
+            exp.Literal.number(0),
+        )
+        value = exp.to_identifier("v")
+        in_range = exp.If(
+            this=exp.Abs(this=value.copy()) < bound, true=value.copy(), false=exp.null()
+        )
+        cast = exp.Cast(this=expression.this, to=dtype)
+        return self.func(
+            "arrayElement",
+            self.func(
+                "arrayMap",
+                exp.Lambda(this=in_range, expressions=[value]),
+                exp.Array(expressions=[cast]),
+            ),
+            exp.Literal.number(1),
+        )
 
     def _jsonpathsubscript_sql(self, expression: exp.JSONPathSubscript) -> str:
         this = self.json_path_part(expression.this)

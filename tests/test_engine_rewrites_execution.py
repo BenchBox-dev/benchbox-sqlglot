@@ -14,8 +14,10 @@ import sqlglot
 from sqlglot.benchbox.engine_rewrites import (
     add_derived_table_aliases,
     add_query_settings,
+    cast_union_null_columns,
     correlated_exists_to_in,
     decimal_zero_literals,
+    distinct_driver_to_derived_table,
     exact_decimal_quotients,
     lowercase_identifiers,
     null_for_single_row_sample_aggregates,
@@ -498,6 +500,33 @@ class TestSampleAggregatesOnClickHouse(unittest.TestCase):
             ).sql("clickhouse"),
         )
         self.assertEqual([r[1] for r in rows], ["\\N"] * 4)
+
+
+@requires_engine("duckdb")
+class TestPostgresAuditRewritesKeepResults(unittest.TestCase):
+    FIXTURE = (
+        "WITH Audit AS (SELECT 1 AS BatchID, 'x' AS Other UNION ALL SELECT 1, 'y' "
+        "UNION ALL SELECT 2, 'z' UNION ALL SELECT 3, 'z') "
+    )
+
+    def rows(self, sql):
+        return sorted(engines.execute("duckdb", sql), key=str)
+
+    def test_distinct_driver_returns_the_same_rows(self):
+        for where in ("", "WHERE BatchID >= 2", "WHERE a.BatchID IN (1, 3)"):
+            sql = f"{self.FIXTURE}SELECT DISTINCT 'Audit' AS t, a.BatchID * 10 AS v FROM Audit a {where}"
+            rewritten = distinct_driver_to_derived_table(
+                sqlglot.parse_one(sql, read="duckdb"), ["BatchID"]
+            )
+            self.assertIn("FROM (SELECT DISTINCT BatchID", rewritten.sql("duckdb"))
+            with self.subTest(where):
+                self.assertEqual(self.rows(rewritten.sql("duckdb")), self.rows(sql))
+
+    def test_union_null_columns_return_the_same_rows(self):
+        sql = "SELECT 'a' AS t, NULL AS b UNION SELECT 'b', NULL UNION SELECT 'c', 1"
+        rewritten = cast_union_null_columns(sqlglot.parse_one(sql, read="duckdb"), {"b": "INT"})
+        self.assertEqual(self.rows(rewritten.sql("duckdb")), self.rows(sql))
+        self.assertEqual(self.rows(sql), [("a", None), ("b", None), ("c", 1)])
 
 
 if __name__ == "__main__":

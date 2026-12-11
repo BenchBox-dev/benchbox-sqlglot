@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.40.0.1",
+  "version": "30.40.0.2",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.40.0",
@@ -635,7 +635,7 @@
       "tests": [
         "tests.test_benchbox_engine_rewrites"
       ],
-      "reason": "Expression rewrites for engines that reject SQL their peers accept, with every gate passed as an argument: lowercase_identifiers and decimal_zero_literals and add_query_settings for ClickHouse (division reuses safe_division), correlated_exists_to_in (fails closed on an unexpected count), add_derived_table_aliases for StarRocks and Doris, qualify_order_by_columns for ambiguous ORDER BY columns, null_for_single_row_sample_aggregates for ClickHouse, whose stddevSamp and varSamp return nan over a one-row group where SQL has NULL (each call becomes if(count(x) > 1, call, NULL)), and exact_decimal_quotients for DuckDB, which divides DECIMAL by DECIMAL in DOUBLE so CAST(x / y AS DECIMAL(p, s)) rounds ties the wrong way (it divides scaled HUGEINT values instead). The Netezza `+/- N days` reading lives in netezza-sqlite-idioms' parser and is tested here."
+      "reason": "Expression rewrites for engines that reject SQL their peers accept, with every gate passed as an argument: lowercase_identifiers and decimal_zero_literals and add_query_settings for ClickHouse (division reuses safe_division), correlated_exists_to_in (fails closed on an unexpected count), add_derived_table_aliases for StarRocks and Doris, qualify_order_by_columns for ambiguous ORDER BY columns, null_for_single_row_sample_aggregates for ClickHouse, whose stddevSamp and varSamp return nan over a one-row group where SQL has NULL (each call becomes if(count(x) > 1, call, NULL)), cast_union_null_columns (columns) and distinct_driver_to_derived_table (columns) for PostgreSQL, and exact_decimal_quotients for DuckDB, which divides DECIMAL by DECIMAL in DOUBLE so CAST(x / y AS DECIMAL(p, s)) rounds ties the wrong way (it divides scaled HUGEINT values instead). The Netezza `+/- N days` reading lives in netezza-sqlite-idioms' parser and is tested here."
     },
     {
       "id": "engine-rewrites-execution",
@@ -1017,8 +1017,27 @@
       "tests": [
         "tests.dialects.test_clickhouse"
       ],
-      "reason": "strptime (StrToTime) is written as parseDateTime(s, fmt), with the ClickHouse minute spelling %i from the existing time mapping, where it was written as the nonexistent STR_TO_TIME. The TPC-DI ETL parses FinWire timestamps this way; the execution test in tests/test_benchbox_tpcdi_engines.py runs it on chDB.",
+      "reason": "strptime (StrToTime) is written as parseDateTime64(s, fmt), with the ClickHouse minute spelling %i from the existing time mapping, where it was written as the nonexistent STR_TO_TIME. parseDateTime rejects years outside 1970-2106, and TPC-DI FinWire records carry 1967-1969 dates and 1800 and 9999 sentinels; parseDateTime64 reads 1800 through 9999, so the cast to Date32 or DateTime64(6) is exact. The execution test in tests/test_benchbox_tpcdi_engines.py runs it on chDB.",
       "patch": "downstream/patches/clickhouse-parse-date-time.patch"
+    },
+    {
+      "id": "clickhouse-try-cast-decimal-range",
+      "source": "a4c91e71dc555e9c371e2ba51bf790b9d2223403",
+      "status": "carried",
+      "upstream_state": "not_offered",
+      "upstream_reason": "Upstream writes TRY_CAST(x AS DECIMAL(p, s)) as CAST(x AS Nullable(Decimal(p, s))); no upstream issue exists yet, and the range guard is ClickHouse-specific behavior to propose separately.",
+      "depends": [
+        "clickhouse-parse-date-time"
+      ],
+      "paths": [
+        "sqlglot/generators/clickhouse.py",
+        "tests/dialects/test_clickhouse.py"
+      ],
+      "tests": [
+        "tests.dialects.test_clickhouse"
+      ],
+      "reason": "TRY_CAST to DECIMAL(p, s) is NULL on ClickHouse when the integer part has more than p - s digits, as it is on DuckDB: ClickHouse parses a string into Decimal(p, s) without checking p (it stores 31557600000 in Decimal(15, 5)). The generator writes arrayElement(arrayMap(v -> CASE WHEN ABS(v) < toDecimal256('10^(p-s)', 0) THEN v ELSE NULL END, [CAST(x AS Nullable(Decimal(p, s)))]), 1), which evaluates x once. Unparseable input stays NULL and exponent notation within range is accepted as before; the execution test in tests/test_benchbox_tpcdi_engines.py compares chDB with DuckDB.",
+      "patch": "downstream/patches/clickhouse-try-cast-decimal-range.patch"
     },
     {
       "id": "tpcdi-postgres-engines",
