@@ -186,10 +186,15 @@
       "title": "Hand refresh onto upstream v30.39.0 (sqlite-test-expectations conflict), before BenchBox's grace period ends 2026-12-11 17:13 UTC"
     },
     "hand-refresh-v30-40-0-20261211": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-12T15:41:56Z",
+        "generation": "6e32a95895434954a4417edaef244b60",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:19077a62e39993cef2c897ae"
+      },
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Hand refresh v30.40.0: rerecord SQLite identity after upstream #9569"
     },
     "local-mypy-parity-with-ci-python39-20261203": {
