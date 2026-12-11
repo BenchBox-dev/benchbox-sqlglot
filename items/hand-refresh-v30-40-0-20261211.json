@@ -1,4 +1,5 @@
 {
+  "closing_note": "Merged in PR #232 (merge c8794096, 2 parents, 2026-12-11 16:55Z) after a hosted SHIP (review-verdict run 48829146289, no open findings) and 22 passing checks; #233 closed. Version 30.40.0.1 on upstream v30.40.0 (dae69ec17).\nEffort: 0 conflicts; the controller's strict refresh (run 48595494147) was right except that tests.test_sqlite_identity failed. One commit (8616562bb) rerecorded tests/fixtures/sqlite_identity.jsonl: 7 statements, 38 dialect reads, all from upstream 91bce77b0 (#9569), which pushes subquery alias column names into projections for SQLite instead of dropping them; star subqueries keep their SQL and gain the \"Can't push down alias column names for star queries\" warning. Drift report empty (the change is in sqlglot/transforms.py, outside what the module overrides). Local check: full unittest discover on 3.11, 3685 OK (714 skipped); ruff pass.\nGap found: review-verdict skips every pull_request_target event on a PR authored by benchbox-sqlglot-upstream[bot], so a hand commit on the controller's PR gets no automatic review; the review was dispatched by hand. The scheduled review-verdict run of 12-11 12:08Z on main also failed (not investigated).\nDelivery: run 48835545952 delivered benchbox-sqlglot 30.40.0.1, sha256 04770f44633103e1a97b2c9c10bd4d5935c6724e036e1d8044f2e36a45183f2d. BenchBox delivery (dispatched, run 48837039926) passed its retirement and baseline check and opened BenchBox #5002; its arming checks were still waiting. BenchBox freshness deadline about 2026-12-13 01:00Z.",
   "context": "2026-12-11: commit 8616562bb (identity fixture rerecorded, 7 lines) pushed to refresh/upstream-30.40.0; PR #232 body rewritten as a hand refresh (Closes #233). Local: full unittest discover 3685 OK (714 skipped), ruff pass. CI 22 pass. The review-verdict pull_request_target runs were skipped: the workflow's job `if:` excludes PRs authored by benchbox-sqlglot-upstream[bot], so a hand commit on the controller's PR gets no automatic review. Dispatched review-verdict by hand (run 48829146289): SHIP, no open findings. Merged with merge commit c8794096 (2 parents); #233 closed. Waiting on the delivery run for 30.40.0.1.",
   "description": "The controller's v30.40.0 refresh (PR #232, head 2bfad322, run 48595494147) applied every carried patch strictly and its drift report was empty, but tests.test_sqlite_identity failed in CI: 7 recorded statements (38 dialect reads) changed output. Cause: upstream 91bce77b0 \"fix(bigquery, sqlite): push down subquery alias column names\" (#9569) now moves a subquery's table-alias column names into its projections (FROM (SELECT a, b FROM x) AS t(p, q) -> FROM (SELECT a AS p, b AS q FROM x) AS t) instead of dropping them with \"Named columns are not supported in table alias.\"; star subqueries gain the warning \"Can't push down alias column names for star queries...\". The drift report could not see it because the change is in sqlglot/transforms.py, which the fork module does not override. Other CI jobs were fail-fast cancellations of the same test. The controller raised issue #233 (outcome checks-failed).\nWork: on refresh/upstream-30.40.0, rerecord tests/fixtures/sqlite_identity.jsonl, review each changed line, run the SQLite gates, push, put the review notes in the PR body, get a hosted SHIP, merge with a merge commit, confirm delivery of 30.40.0.1. BenchBox freshness deadline about 2026-12-13 01:00 UTC.",
   "sessions": [
@@ -25,6 +26,15 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8",
+      "session_id": "be2c95b6c4d247159efdf829a7d84b96"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:19077a62e39993cef2c897ae",
+      "at": "2026-12-11T17:46:30Z",
+      "client": "omp-coding-agent",
+      "generation": "6e32a95895434954a4417edaef244b60",
+      "op": "finish",
+      "op_id": "b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9",
       "session_id": "be2c95b6c4d247159efdf829a7d84b96"
     }
   ]
