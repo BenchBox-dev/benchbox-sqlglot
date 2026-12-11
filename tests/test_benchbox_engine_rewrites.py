@@ -7,9 +7,11 @@ from sqlglot.benchbox.engine_rewrites import (
     add_query_settings,
     arg_extremes_to_array_agg,
     cast_compared_columns,
+    cast_union_null_columns,
     correlated_exists_to_in,
     create_or_replace_table_to_drop_create,
     decimal_zero_literals,
+    distinct_driver_to_derived_table,
     exact_decimal_quotients,
     expand_star_exclude,
     ignore_nulls_to_array_agg,
@@ -765,6 +767,73 @@ class TestNullForSingleRowSampleAggregates(unittest.TestCase):
         tree = parse_one("SELECT STDDEV_SAMP(x) FROM t", read="clickhouse")
         null_for_single_row_sample_aggregates(tree)
         self.assertEqual(tree.sql("clickhouse"), "SELECT STDDEV_SAMP(x) FROM t")
+
+
+class TestPostgresUnionAndDistinctDriver(unittest.TestCase):
+    def pg(self, func, sql, *args):
+        return func(parse_one(sql, read="duckdb"), *args).sql("postgres")
+
+    def test_union_null_columns_are_typed_in_every_branch(self):
+        self.assertEqual(
+            self.pg(
+                cast_union_null_columns,
+                "SELECT 'a' AS t, NULL AS b, NULL AS c UNION SELECT 'b', NULL, NULL "
+                "UNION ALL (SELECT 'c', 1, NULL)",
+                {"b": "INT"},
+            ),
+            "SELECT 'a' AS t, CAST(NULL AS INT) AS b, NULL AS c UNION SELECT 'b', "
+            "CAST(NULL AS INT), NULL UNION ALL (SELECT 'c', 1, NULL)",
+        )
+
+    def test_union_null_columns_leave_other_shapes_alone(self):
+        for sql in (
+            "SELECT NULL AS b",
+            "SELECT 'a' AS t, NULL AS c UNION SELECT 'b', NULL",
+            "SELECT NULL AS b INTERSECT SELECT NULL",
+            "SELECT * FROM (SELECT NULL AS b) AS s",
+            "SELECT 1 AS x, NULL AS b UNION SELECT * FROM t",
+        ):
+            with self.subTest(sql):
+                self.assertEqual(
+                    self.pg(cast_union_null_columns, sql, {"b": "INT"}),
+                    parse_one(sql, read="duckdb").sql("postgres"),
+                )
+
+    def test_distinct_driver_becomes_a_derived_table(self):
+        self.assertEqual(
+            self.pg(
+                distinct_driver_to_derived_table,
+                "SELECT DISTINCT 'x' AS t, a.BatchID + 1 FROM Audit a "
+                "WHERE BatchID > 1 AND a.BatchID < 9 ORDER BY 1",
+                ["BatchID"],
+            ),
+            "SELECT DISTINCT 'x' AS t, a.BatchID + 1 FROM (SELECT DISTINCT BatchID FROM Audit "
+            "WHERE BatchID > 1 AND BatchID < 9) AS a ORDER BY 1",
+        )
+        self.assertEqual(
+            self.pg(
+                distinct_driver_to_derived_table, "SELECT DISTINCT 1 FROM s.Audit", ["BatchID"]
+            ),
+            "SELECT DISTINCT 1 FROM (SELECT DISTINCT BatchID FROM s.Audit) AS Audit",
+        )
+
+    def test_distinct_driver_leaves_other_shapes_alone(self):
+        for sql in (
+            "SELECT DISTINCT a.BatchID, a.Other FROM Audit a WHERE BatchID = 1",
+            "SELECT DISTINCT BatchID FROM Audit a WHERE Other = 1",
+            "SELECT DISTINCT a.BatchID FROM Audit a JOIN b ON a.BatchID = b.BatchID",
+            "SELECT BatchID FROM Audit a WHERE BatchID = 1",
+            "SELECT DISTINCT BatchID FROM Audit a GROUP BY BatchID",
+            "SELECT DISTINCT * FROM Audit a",
+            "SELECT DISTINCT BatchID, (SELECT MAX(x) FROM t) FROM Audit a",
+            "SELECT DISTINCT BatchID, ROW_NUMBER() OVER (ORDER BY BatchID) FROM Audit a",
+            "SELECT DISTINCT BatchID FROM (SELECT BatchID FROM Audit) a",
+        ):
+            with self.subTest(sql):
+                self.assertEqual(
+                    self.pg(distinct_driver_to_derived_table, sql, ["BatchID"]),
+                    parse_one(sql, read="duckdb").sql("postgres"),
+                )
 
 
 if __name__ == "__main__":

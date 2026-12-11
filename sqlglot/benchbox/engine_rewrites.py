@@ -1535,3 +1535,147 @@ def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E
         )
         outer.replace(guarded)
     return expression
+
+
+def _union_branches(node: exp.Expr) -> list[exp.Expr]:
+    if isinstance(node, exp.Union):
+        return _union_branches(node.this) + _union_branches(node.expression)
+    if isinstance(node, exp.Subquery) and isinstance(node.this, (exp.Union, exp.Select)):
+        return _union_branches(node.this)
+    return [node]
+
+
+def _is_union_root(node: exp.Union) -> bool:
+    parent = node.parent
+    while isinstance(parent, exp.Subquery):
+        parent = parent.parent
+    return not isinstance(parent, exp.Union)
+
+
+def cast_union_null_columns(expression: E, columns: t.Mapping[str, str], copy: bool = True) -> E:
+    """Type the bare ``NULL`` literals of named ``UNION`` output columns.
+
+    PostgreSQL types a leading all-``NULL`` column as text, so
+    ``SELECT 'a' AS t, NULL AS b UNION SELECT 'b', NULL UNION SELECT 'c', 1`` fails with
+    ``UNION types text and integer cannot be matched``. In every ``UNION`` / ``UNION ALL`` chain, for
+    each output column whose first-branch name is a key of ``columns``, a bare ``NULL`` at that
+    position in any branch becomes ``CAST(NULL AS <type>)``. Other columns, ``NULL`` inside a larger
+    expression, ``INTERSECT`` / ``EXCEPT`` and selects outside a ``UNION`` are untouched; a chain
+    whose branches are not plain selects of equal width (``*``) is skipped.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: first-branch output column name (case-insensitive) to the type to cast to.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    types = {name.lower(): exp.DataType.build(type_) for name, type_ in columns.items()}
+    if copy:
+        expression = expression.copy()
+    for union in list(expression.find_all(exp.Union)):
+        if not _is_union_root(union):
+            continue
+        branches = _union_branches(union)
+        if not all(isinstance(b, exp.Select) for b in branches):
+            continue
+        width = len(branches[0].expressions)
+        if any(
+            len(b.expressions) != width or any(e.find(exp.Star) for e in b.expressions)
+            for b in branches
+        ):
+            continue
+        for position, projection in enumerate(branches[0].expressions):
+            data_type = types.get(projection.alias_or_name.lower())
+            if data_type is None:
+                continue
+            for branch in branches:
+                value = branch.expressions[position]
+                if isinstance(value, exp.Alias):
+                    value = value.this
+                if isinstance(value, exp.Null):
+                    value.replace(exp.Cast(this=exp.null(), to=data_type.copy()))
+    return expression
+
+
+def distinct_driver_to_derived_table(
+    expression: E, columns: t.Sequence[str], copy: bool = True
+) -> E:
+    """Filter a ``SELECT DISTINCT`` driver table inside a derived table.
+
+    For ``SELECT DISTINCT ... FROM T a [WHERE ...]`` where ``T a`` is the only source (no join) and
+    every column reference in the select is one of ``columns`` (qualified by ``a`` or unqualified),
+    the select list is a function of those columns alone, so the query reads
+    ``FROM (SELECT DISTINCT <columns> FROM T [WHERE <original where>]) AS a`` and the outer ``WHERE``
+    is dropped. The distinct values are computed before the select list, which stops an engine
+    from evaluating an expensive select list per row of ``T``. A select with any other column
+    reference (or a ``*``), a join, ``GROUP BY``, ``HAVING``, a window function, a subquery, or no
+    ``DISTINCT`` is untouched.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: the driver columns (case-insensitive).
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    wanted = {name.lower() for name in columns}
+    if copy:
+        expression = expression.copy()
+    for select in list(expression.find_all(exp.Select)):
+        table = select.args["from_"].this if select.args.get("from_") else None
+        if (
+            not select.args.get("distinct")
+            or not isinstance(table, exp.Table)
+            or select.args.get("joins")
+            or select.args.get("group")
+            or select.args.get("having")
+            or select.args.get("qualify")
+            or select.args.get("windows")
+            or any(_own_nodes(select, exp.Select, exp.Subquery, exp.Window, exp.Star))
+        ):
+            continue
+        refs = [c for c in _own_nodes(select, exp.Column) if isinstance(c, exp.Column)]
+        alias = table.alias_or_name
+        if any(ref.name.lower() not in wanted or ref.table not in ("", alias) for ref in refs):
+            continue
+        where = select.args.get("where")
+        inner_where = None
+        if where:
+            inner_where = where.copy()
+            for ref in inner_where.find_all(exp.Column):
+                ref.set("table", None)
+        inner = exp.Select(
+            distinct=exp.Distinct(),
+            expressions=[exp.column(name) for name in columns],
+            from_=exp.From(
+                this=exp.Table(
+                    this=table.this.copy(), db=_copy(table, "db"), catalog=_copy(table, "catalog")
+                )
+            ),
+        )
+        if inner_where is not None:
+            inner.set("where", inner_where)
+        select.set("where", None)
+        select.set(
+            "from_",
+            exp.From(
+                this=exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(alias)))
+            ),
+        )
+    return expression
+
+
+def _own_nodes(select: exp.Select, *types: type[exp.Expr]) -> t.Iterator[exp.Expr]:
+    for key, value in select.args.items():
+        if key != "with_":
+            for child in value if isinstance(value, list) else [value]:
+                if isinstance(child, exp.Expr):
+                    yield from child.find_all(*types)
+
+
+def _copy(node: exp.Expr, key: str) -> exp.Expr | None:
+    value = node.args.get(key)
+    return value.copy() if value else None

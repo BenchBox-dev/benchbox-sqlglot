@@ -181,6 +181,11 @@ takes an expression and options (every name or number it matches is an argument)
 - `use_nulls_for_rollups(expression)` adds `SETTINGS group_by_use_nulls = 1` to a ClickHouse query with `ROLLUP`, `CUBE` or
   `GROUPING SETS`. Without it ClickHouse writes `''` or `0` in a rolled-up key whose column is not `Nullable` (a literal from a
   `UNION ALL` branch, TPC-DS Q5, Q14, Q77 and Q80), where SQL has NULL. Other queries are unchanged.
+- `cast_union_null_columns(expression, columns)` writes a bare `NULL` at a `UNION` output column named in `columns` (by its first-branch
+  name; name to type) as `CAST(NULL AS type)`, because PostgreSQL types an all-`NULL` leading column as text and then rejects
+  `UNION types text and integer`. `distinct_driver_to_derived_table(expression, columns)` moves the `WHERE` of a
+  `SELECT DISTINCT` over one table, whose only column references are `columns`, into
+  `FROM (SELECT DISTINCT <columns> FROM T WHERE ...) AS T`; any other shape is left alone.
 - `null_for_single_row_sample_aggregates(expression)` guards `STDDEV_SAMP`, `VAR_SAMP` and their `STDDEV` and `VARIANCE` aliases
   (and the native `stddevSamp` and `varSamp`) on ClickHouse. Over a group with fewer than two non-NULL values ClickHouse
   returns `nan`, where SQL has NULL (TPC-DS Q17). Each call becomes `if(count(x) > 1, stddevSamp(x), NULL)`; the count carries
