@@ -366,6 +366,13 @@
       "status": "done",
       "title": "Refresh only on upstream tags: remove the upstream-main probe and staged resolutions"
     },
+    "review-chain-drop-google-20261211": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Remove google-antigravity models from the reviewer fallback chains"
+    },
     "sqlglot-controller-mergeability-retry-misses-new-hold-20261107": {
       "claim": null,
       "needs": [],
