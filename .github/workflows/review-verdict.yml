@@ -41,7 +41,9 @@ jobs:
   verdict:
     # Conflict-free refresh PRs from the controller App bypass review through the
     # review-gate ruleset; reviewing upstream's release would only spend reviewer budget.
-    if: ${{ github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]' }}
+    # Only events the App sends on its own PRs are skipped: a maintainer's push or comment
+    # on such a PR is reviewed like any other change, since the controller no longer merges it.
+    if: ${{ github.event.sender.login != 'benchbox-sqlglot-upstream[bot]' || (github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]') }}
     permissions:
       actions: write
       contents: read
@@ -66,7 +68,7 @@ jobs:
   posting-check:
     name: verdict posting check
     needs: [verdict]
-    if: ${{ always() && github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]' }}
+    if: ${{ always() && (github.event.sender.login != 'benchbox-sqlglot-upstream[bot]' || (github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

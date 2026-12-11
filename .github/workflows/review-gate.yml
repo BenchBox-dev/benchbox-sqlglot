@@ -33,8 +33,10 @@ concurrency:
 
 jobs:
   gate:
-    # Conflict-free refresh PRs from the controller App bypass the review-gate ruleset.
-    if: ${{ github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]' }}
+    # Conflict-free refresh PRs from the controller App bypass the review-gate ruleset, so
+    # events the App sends on its own PRs are skipped. A maintainer's push or comment on
+    # such a PR is gated like any other change: the controller no longer merges that head.
+    if: ${{ github.event.sender.login != 'benchbox-sqlglot-upstream[bot]' || (github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]') }}
     permissions:
       actions: write
       contents: read
@@ -52,7 +54,7 @@ jobs:
   posting-check:
     name: gate posting check
     needs: [gate]
-    if: ${{ always() && github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]' }}
+    if: ${{ always() && (github.event.sender.login != 'benchbox-sqlglot-upstream[bot]' || (github.event.pull_request.user.login != 'benchbox-sqlglot-upstream[bot]' && github.event.issue.user.login != 'benchbox-sqlglot-upstream[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
