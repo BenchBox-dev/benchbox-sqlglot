@@ -16,10 +16,15 @@
       "title": "Carried patches are first tested against upstream only when a release is tagged"
     },
     "commit-tracker-config-20261211": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-12T19:34:45Z",
+        "generation": "2aa32a09014a47ce9025276f10d0ad3d",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:ca79f2a8929d2de9350c5789"
+      },
       "needs": [],
       "priority": "low",
-      "status": "open",
+      "status": "active",
       "title": "Commit .tractable/config.json so agents find this tracker"
     },
     "compiled-vs-python-exception-divergence-20261203": {
