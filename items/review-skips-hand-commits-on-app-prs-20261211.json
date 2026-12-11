@@ -1,4 +1,5 @@
 {
+  "closing_note": "Merged in PR #236 (merge b949f744) after a hosted SHIP (review-verdict run 48846078029, no open findings) and green CI. review-verdict.yml and review-gate.yml now skip a job only when both github.event.sender.login and the PR/issue author are benchbox-sqlglot-upstream[bot]; any other actor's push, comment or reopen on a controller PR runs the review and gate. MAINTAINING.md updated. Checks: actionlint on both workflows, tests.test_review_wiring, tests/test_downstream*.py (3.11) all pass. Not yet observed live: the next maintainer push to a controller refresh PR should start review-verdict on its own; if it does not, reopen this item.",
   "context": "2026-12-11: PR #236 (branch fix/review-hand-commits-on-app-prs, commit 2893f8d2) changes the four job `if:` conditions in review-verdict.yml and review-gate.yml to skip only when both github.event.sender.login and the PR/issue author are the App, and updates MAINTAINING.md. actionlint, tests.test_review_wiring and tests/test_downstream*.py pass. Waiting on hosted SHIP + CI, then merge. Live proof is the next hand commit on a controller PR. Sibling fix: PR #237 for review-health-google-antigravity-20261211.",
   "description": "review-verdict.yml and review-gate.yml skip every event on a PR authored by benchbox-sqlglot-upstream[bot] (`if: github.event.pull_request.user.login != ... && github.event.issue.user.login != ...`), so conflict-free refreshes bypass review. But when a refresh fails a check and a maintainer pushes a fix to the App's branch (the controller then refuses the head as head-modified and the PR needs a normal review), the pull_request_target and issue_comment events for that push or for a /review comment are skipped too. Seen on #232 (v30.40.0): both review-verdict runs for head 8616562bb were skipped and the review had to be dispatched by hand (run 48829146289).\nFix: skip only events the App itself sent on its own PRs (sender and author both the App); a human push, comment or reopen on an App PR runs the normal review and gate. Update the paragraph in downstream/MAINTAINING.md that says the callers skip the App's pull requests.",
   "sessions": [
@@ -25,6 +26,15 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4",
+      "session_id": "be2c95b6c4d247159efdf829a7d84b96"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:19077a62e39993cef2c897ae",
+      "at": "2026-12-11T20:15:29Z",
+      "client": "omp-coding-agent",
+      "generation": "0cc6eaffa6704af7a940dd138310d9aa",
+      "op": "finish",
+      "op_id": "b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5",
       "session_id": "be2c95b6c4d247159efdf829a7d84b96"
     }
   ]
