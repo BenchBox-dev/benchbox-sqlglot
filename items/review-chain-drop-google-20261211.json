@@ -4,7 +4,7 @@
     "The PR merges through review-gate with no open finding",
     "The review-verdict sweep for the merge commit (push event), or a manual `gh workflow run review-verdict.yml -R BenchBox-dev/benchbox-sqlglot --ref main -f sweep=true`, concludes success with no 'not served' health error"
   ],
-  "context": "Guardrails: commit as Joe Harris <joeharris76@gmail.com>, no agent trailers; stage explicit paths; never force-push or bypass a gate; never print a token or secret; omp 19.4.9 is red, never pin it; post an omp candidate check line only if it reports result=releasable; an owner adjudication is 'Review adjudication: WITHDRAW D<n> - <reason>' with reason <=200 chars, posted only per the recorded owner decision; resolve the threads of fixed or withdrawn findings before merging.",
+  "context": "Guardrails: commit as Joe Harris <joeharris76@gmail.com>, no agent trailers; stage explicit paths; never force-push or bypass a gate; never print a token or secret; omp 19.4.9 is red, never pin it; post an omp candidate check line only if it reports result=releasable; an owner adjudication is 'Review adjudication: WITHDRAW D<n> - <reason>' with reason <=200 chars, posted only per the recorded owner decision; resolve the threads of fixed or withdrawn findings before merging.\n\n2026-12-11: #234 merged as 1f963eb2e. Remaining: a review-verdict sweep on main must succeed without 'not served'; sqlglot's Actions queue was stuck (21 queued, none running) at 19:40Z. Duplicate PR #237 from another session is now redundant.",
   "description": "Goal: no Google model in any omp reviewer chain. .github/review-omp-config.yml on main still routes six google-antigravity models. The review gateway denylists that provider, so every scheduled review-verdict run fails health with 'not served: google-antigravity' (13 straight failures since 2026-12-05). Change: delete those entries only; do not add GPT-6.2 here, because omp 18.20.0's catalog lacks it (that is review-fallbacks-gpt-6-2-20261211).",
   "sessions": [
     {
@@ -39,6 +39,14 @@
       "generation": "aefbeec1f77c40f6aa50b3f9aa23244d",
       "op": "release",
       "op_id": "0d081c9cb5e74995a2cb3e474ce1570a",
+      "session_id": "1eae6667fa6145cda47efd29151b96f4"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:ca79f2a8929d2de9350c5789",
+      "at": "2026-12-11T19:34:43Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "85adf65ff1e0473b8676aec21a6baa1b",
       "session_id": "1eae6667fa6145cda47efd29151b96f4"
     }
   ]
