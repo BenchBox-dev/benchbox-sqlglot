@@ -1014,6 +1014,25 @@
       "patch": "downstream/patches/clickhouse-parse-date-time.patch"
     },
     {
+      "id": "clickhouse-try-cast-decimal-range",
+      "source": "a4c91e71dc555e9c371e2ba51bf790b9d2223403",
+      "status": "carried",
+      "upstream_state": "not_offered",
+      "upstream_reason": "Upstream writes TRY_CAST(x AS DECIMAL(p, s)) as CAST(x AS Nullable(Decimal(p, s))); no upstream issue exists yet, and the range guard is ClickHouse-specific behavior to propose separately.",
+      "depends": [
+        "clickhouse-parse-date-time"
+      ],
+      "paths": [
+        "sqlglot/generators/clickhouse.py",
+        "tests/dialects/test_clickhouse.py"
+      ],
+      "tests": [
+        "tests.dialects.test_clickhouse"
+      ],
+      "reason": "TRY_CAST to DECIMAL(p, s) is NULL on ClickHouse when the integer part has more than p - s digits, as it is on DuckDB: ClickHouse parses a string into Decimal(p, s) without checking p (it stores 31557600000 in Decimal(15, 5)). The generator writes arrayElement(arrayMap(v -> CASE WHEN ABS(v) < toDecimal256('10^(p-s)', 0) THEN v ELSE NULL END, [CAST(x AS Nullable(Decimal(p, s)))]), 1), which evaluates x once. Unparseable input stays NULL and exponent notation within range is accepted as before; the execution test in tests/test_benchbox_tpcdi_engines.py compares chDB with DuckDB.",
+      "patch": "downstream/patches/clickhouse-try-cast-decimal-range.patch"
+    },
+    {
       "id": "tpcdi-postgres-engines",
       "source": "478a19e4fdb6f554d9a2062d17445e06ae55a687",
       "status": "original",

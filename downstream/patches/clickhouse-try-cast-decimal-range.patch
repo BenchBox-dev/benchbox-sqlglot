@@ -1,0 +1,70 @@
+diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
+index 079975cdb..78a67ab5a 100644
+--- a/sqlglot/generators/clickhouse.py
++++ b/sqlglot/generators/clickhouse.py
+@@ -575,7 +575,34 @@ class ClickHouseGenerator(generator.Generator):
+             # Casting x into Nullable(T) appears to behave similarly to TRY_CAST(x AS T)
+             dtype.set("nullable", True)
+ 
+-        return super().cast_sql(expression)
++        params = [param.this for param in dtype.expressions]
++        if not (
++            dtype.is_type(exp.DType.DECIMAL)
++            and params
++            and all(isinstance(param, exp.Literal) and param.is_int for param in params)
++        ):
++            return super().cast_sql(expression)
++
++        precision, scale = int(params[0].to_py()), int(params[1].to_py()) if len(params) > 1 else 0
++        bound = exp.func(
++            "toDecimal256",
++            exp.Literal.string(str(10 ** (precision - scale))),
++            exp.Literal.number(0),
++        )
++        value = exp.to_identifier("v")
++        in_range = exp.If(
++            this=exp.Abs(this=value.copy()) < bound, true=value.copy(), false=exp.null()
++        )
++        cast = exp.Cast(this=expression.this, to=dtype)
++        return self.func(
++            "arrayElement",
++            self.func(
++                "arrayMap",
++                exp.Lambda(this=in_range, expressions=[value]),
++                exp.Array(expressions=[cast]),
++            ),
++            exp.Literal.number(1),
++        )
+ 
+     def _jsonpathsubscript_sql(self, expression: exp.JSONPathSubscript) -> str:
+         this = self.json_path_part(expression.this)
+diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
+index 91d1e0171..611d0a2de 100644
+--- a/tests/dialects/test_clickhouse.py
++++ b/tests/dialects/test_clickhouse.py
+@@ -2193,6 +2193,25 @@ LIFETIME(MIN 0 MAX 0)""",
+             },
+         )
+ 
++    def test_try_cast_to_decimal_is_null_beyond_the_integer_digits(self):
++        # ClickHouse does not enforce the declared precision of Decimal(P, S) on a parsed string
++        in_range = "CASE WHEN ABS(v) < toDecimal256('{bound}', 0) THEN v ELSE NULL END"
++        for source, target, bound in (
++            ("DECIMAL(15, 5)", "Decimal(15, 5)", "10000000000"),
++            ("DECIMAL(10)", "Decimal(10)", "10000000000"),
++            ("DECIMAL(40, 2)", "Decimal(40, 2)", "1" + "0" * 38),
++        ):
++            with self.subTest(source):
++                self.validate_all(
++                    f"SELECT arrayElement(arrayMap(v -> {in_range.format(bound=bound)}, "
++                    f"[CAST(x AS Nullable({target}))]), 1)",
++                    read={"duckdb": f"SELECT TRY_CAST(x AS {source})"},
++                )
++        self.validate_all(
++            "SELECT CAST(x AS Nullable(Decimal(15, 5)))",
++            read={"duckdb": "SELECT CAST(x AS DECIMAL(15, 5))"},
++        )
++
+     def test_timestr_to_time(self):
+         # no fractional seconds
+         time_strings = [

@@ -193,6 +193,7 @@ takes an expression and options (every name or number it matches is an argument)
 - `type_placeholders(expression, types, default=None)` gives each `$name` placeholder the type ClickHouse's `{name:Type}` form
   needs (`{batch_id: Int32}`; the generator wrote `{batch_id: }`); an unnamed type raises `ValueError` unless `default` is set.
   The ClickHouse generator also writes `strptime` as `parseDateTime64(s, fmt)` (minutes are `%i`; `parseDateTime` rejects years outside 1970-2106), not the nonexistent `STR_TO_TIME`.
+  `TRY_CAST(x AS DECIMAL(p, s))` is NULL when the integer part has more than `p - s` digits, as on DuckDB; ClickHouse itself keeps the value.
 - `wide_date_types(expression)` casts to `Date32` and `DateTime64(6)` where a `CAST`, `TRY_CAST` or typed literal names `DATE` or
   `TIMESTAMP`. `Date` is 1970-01-01 to 2149-06-06 and `DateTime` 1970 to 2106 in whole seconds, so `CAST('1800-01-01' AS Date)` is
   silently 1970-01-01 and `'9999-12-31'` is 2149-06-06; ClickHouse 26.11 holds 1800-01-01 and 9999-12-31 in `Date32`

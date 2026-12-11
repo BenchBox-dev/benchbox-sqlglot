@@ -2193,6 +2193,25 @@ LIFETIME(MIN 0 MAX 0)""",
             },
         )
 
+    def test_try_cast_to_decimal_is_null_beyond_the_integer_digits(self):
+        # ClickHouse does not enforce the declared precision of Decimal(P, S) on a parsed string
+        in_range = "CASE WHEN ABS(v) < toDecimal256('{bound}', 0) THEN v ELSE NULL END"
+        for source, target, bound in (
+            ("DECIMAL(15, 5)", "Decimal(15, 5)", "10000000000"),
+            ("DECIMAL(10)", "Decimal(10)", "10000000000"),
+            ("DECIMAL(40, 2)", "Decimal(40, 2)", "1" + "0" * 38),
+        ):
+            with self.subTest(source):
+                self.validate_all(
+                    f"SELECT arrayElement(arrayMap(v -> {in_range.format(bound=bound)}, "
+                    f"[CAST(x AS Nullable({target}))]), 1)",
+                    read={"duckdb": f"SELECT TRY_CAST(x AS {source})"},
+                )
+        self.validate_all(
+            "SELECT CAST(x AS Nullable(Decimal(15, 5)))",
+            read={"duckdb": "SELECT CAST(x AS DECIMAL(15, 5))"},
+        )
+
     def test_timestr_to_time(self):
         # no fractional seconds
         time_strings = [
