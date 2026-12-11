@@ -410,6 +410,13 @@
       "status": "open",
       "title": "Scheduled review health fails: omp fallback chains still name google-antigravity"
     },
+    "review-skips-hand-commits-on-app-prs-20261211": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Review workflows skip hand commits pushed to the controller's refresh PRs"
+    },
     "sqlglot-controller-mergeability-retry-misses-new-hold-20261107": {
       "claim": null,
       "needs": [],
