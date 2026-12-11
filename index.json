@@ -399,10 +399,15 @@
       "title": "Move reviewer fallbacks to GPT-6.2 to match BenchBox"
     },
     "review-health-google-antigravity-20261211": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-12T20:53:25Z",
+        "generation": "f4a07e8c5b9b4f398c7906787bc53ecb",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:19077a62e39993cef2c897ae"
+      },
       "needs": [],
       "priority": "medium",
-      "status": "open",
+      "status": "active",
       "title": "Scheduled review health fails: omp fallback chains still name google-antigravity"
     },
     "review-skips-hand-commits-on-app-prs-20261211": {
