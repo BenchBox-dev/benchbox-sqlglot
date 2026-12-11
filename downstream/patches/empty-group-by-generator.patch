@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index de033f177..98b322f66 100644
+index afdb1e480..771434de9 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -363,6 +363,9 @@ class Generator:
@@ -12,7 +12,7 @@ index de033f177..98b322f66 100644
      # The string used for creating an index on a table
      INDEX_ON = "ON"
  
-@@ -3016,7 +3019,31 @@ class Generator:
+@@ -3017,7 +3020,31 @@ class Generator:
          expressions = self.expressions(expression, indent=False)
          return f"CUBE {self.wrap(expressions)}" if expressions else "WITH CUBE"
  

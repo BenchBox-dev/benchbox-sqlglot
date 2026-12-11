@@ -2,11 +2,11 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.39.0.1",
+  "version": "30.40.0.1",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
-    "tag": "v30.39.0",
-    "sha": "e43bababbeb93cfe3449c2d5c4e313ec34d16bfa"
+    "tag": "v30.40.0",
+    "sha": "dae69ec17e687d62b2c811152435e2beca01769e"
   },
   "infrastructure": [
     {

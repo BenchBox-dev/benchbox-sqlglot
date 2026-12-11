@@ -23,7 +23,7 @@ index 13a586b68..d1871fc8a 100644
  
  class JarowinklerSimilarity(Expression, Func):
 diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
-index 2956d3d59..50e372e06 100644
+index 27a4e4259..e9ff8284d 100644
 --- a/sqlglot/generators/duckdb.py
 +++ b/sqlglot/generators/duckdb.py
 @@ -1785,7 +1785,6 @@ class DuckDBGenerator(generator.Generator):
@@ -34,7 +34,7 @@ index 2956d3d59..50e372e06 100644
          exp.GenerateDateArray: _generate_datetime_array_sql,
          exp.GenerateSeries: generate_series_sql("GENERATE_SERIES", "RANGE"),
          exp.GenerateTimestampArray: _generate_datetime_array_sql,
-@@ -2447,6 +2446,16 @@ class DuckDBGenerator(generator.Generator):
+@@ -2448,6 +2447,16 @@ class DuckDBGenerator(generator.Generator):
      _TRYCAST_DATE_SLASH_FMT = "%m/%d/%Y"
      _TRYCAST_DATE_MON_FMT = "%d-%b-%Y"
  
@@ -93,7 +93,7 @@ index e792d80da..a96e2a3ca 100644
          return self.sql(
              exp.paren(expression.this.rlike(exp.Literal.string("^[\x00-\x7f]*$")), copy=False)
 diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
-index b9c6a8c04..b26386992 100644
+index 7efa9c20c..057092ea2 100644
 --- a/sqlglot/parsers/duckdb.py
 +++ b/sqlglot/parsers/duckdb.py
 @@ -90,6 +90,15 @@ def _build_generate_series(end_exclusive: bool = False) -> t.Callable[[list], ex
