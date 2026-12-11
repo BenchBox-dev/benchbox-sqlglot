@@ -933,7 +933,9 @@ def _frame_start(offset: exp.Expr, key: exp.Expr) -> exp.Expr | None:
     return start
 
 
-def range_windows_to_self_join(expression: E, copy: bool = True) -> E:
+def range_windows_to_self_join(
+    expression: E, copy: bool = True, partition_null_safe: bool = True
+) -> E:
     """Rewrite ``RANGE BETWEEN <offset> PRECEDING AND CURRENT ROW`` windows as a self-join with ``GROUP BY``.
 
     ClickHouse accepts only constant numeric offsets in a ``RANGE`` frame, so a frame measured in
@@ -966,6 +968,9 @@ def range_windows_to_self_join(expression: E, copy: bool = True) -> E:
     Args:
         expression: the expression to rewrite.
         copy: rewrite a copy instead of mutating ``expression``.
+        partition_null_safe: match the ``PARTITION BY`` columns with ``IS NOT DISTINCT FROM``. ``False``
+            writes ``=``, which engines such as PostgreSQL can hash or merge join; the result is the same
+            when the partition columns are never ``NULL``. The ``ORDER BY`` key is not affected.
 
     Returns:
         The rewritten expression.
@@ -974,12 +979,14 @@ def range_windows_to_self_join(expression: E, copy: bool = True) -> E:
         expression = expression.copy()
     counter = 0
     for select in list(expression.find_all(exp.Select)):
-        if _rewrite_range_select(select, f"__w{counter}"):
+        if _rewrite_range_select(select, f"__w{counter}", partition_null_safe):
             counter += 1
     return expression
 
 
-def _rewrite_range_select(select: exp.Select, cte_name: str) -> bool:
+def _rewrite_range_select(
+    select: exp.Select, cte_name: str, partition_null_safe: bool = True
+) -> bool:
     from_ = select.args.get("from_")
     if (
         from_ is None
@@ -1060,7 +1067,11 @@ def _rewrite_range_select(select: exp.Select, cte_name: str) -> bool:
         cur_part, prev_part = qualify(part, "cur"), qualify(part, "prev")
         if cur_part is None or prev_part is None:
             return False
-        conditions.append(exp.Paren(this=exp.NullSafeEQ(this=prev_part, expression=cur_part)))
+        conditions.append(
+            exp.Paren(this=exp.NullSafeEQ(this=prev_part, expression=cur_part))
+            if partition_null_safe
+            else exp.EQ(this=prev_part, expression=cur_part)
+        )
     conditions.append(exp.LTE(this=prev_key.copy(), expression=cur_key.copy()))
     conditions.append(exp.GTE(this=prev_key.copy(), expression=start))
 

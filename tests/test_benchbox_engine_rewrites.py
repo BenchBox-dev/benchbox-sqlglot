@@ -573,6 +573,21 @@ class TestClickHouseTpcdiRewrites(unittest.TestCase):
             "prev.d >= cur.d - INTERVAL 1 YEAR + INTERVAL 1 DAY GROUP BY cur.__rid, cur.d",
         )
 
+    def test_partition_columns_match_with_plain_equality_when_not_null_safe(self):
+        self.assertEqual(
+            duckdb_to(
+                "duckdb",
+                range_windows_to_self_join,
+                "SELECT d, max(h) OVER (PARTITION BY s, r ORDER BY d RANGE BETWEEN 7 PRECEDING "
+                "AND CURRENT ROW) AS hi FROM t",
+                partition_null_safe=False,
+            ),
+            "WITH __w0 AS (SELECT *, ROW_NUMBER() OVER () AS __rid FROM t) "
+            "SELECT cur.d AS d, MAX(prev.h) AS hi FROM __w0 AS cur JOIN __w0 AS prev "
+            "ON prev.s = cur.s AND prev.r = cur.r AND prev.d <= cur.d AND prev.d >= cur.d - 7 "
+            "GROUP BY cur.__rid, cur.d",
+        )
+
     def test_numeric_frame_offset(self):
         self.assertEqual(
             duckdb_to(
