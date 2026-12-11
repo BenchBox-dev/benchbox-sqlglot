@@ -1,4 +1,5 @@
 {
+  "context": "2026-12-11: commit 8616562bb (identity fixture rerecorded, 7 lines) pushed to refresh/upstream-30.40.0; PR #232 body rewritten as a hand refresh (Closes #233). Local: full unittest discover 3685 OK (714 skipped), ruff pass. CI 22 pass. The review-verdict pull_request_target runs were skipped: the workflow's job `if:` excludes PRs authored by benchbox-sqlglot-upstream[bot], so a hand commit on the controller's PR gets no automatic review. Dispatched review-verdict by hand (run 48829146289): SHIP, no open findings. Merged with merge commit c8794096 (2 parents); #233 closed. Waiting on the delivery run for 30.40.0.1.",
   "description": "The controller's v30.40.0 refresh (PR #232, head 2bfad322, run 48595494147) applied every carried patch strictly and its drift report was empty, but tests.test_sqlite_identity failed in CI: 7 recorded statements (38 dialect reads) changed output. Cause: upstream 91bce77b0 \"fix(bigquery, sqlite): push down subquery alias column names\" (#9569) now moves a subquery's table-alias column names into its projections (FROM (SELECT a, b FROM x) AS t(p, q) -> FROM (SELECT a AS p, b AS q FROM x) AS t) instead of dropping them with \"Named columns are not supported in table alias.\"; star subqueries gain the warning \"Can't push down alias column names for star queries...\". The drift report could not see it because the change is in sqlglot/transforms.py, which the fork module does not override. Other CI jobs were fail-fast cancellations of the same test. The controller raised issue #233 (outcome checks-failed).\nWork: on refresh/upstream-30.40.0, rerecord tests/fixtures/sqlite_identity.jsonl, review each changed line, run the SQLite gates, push, put the review notes in the PR body, get a hosted SHIP, merge with a merge commit, confirm delivery of 30.40.0.1. BenchBox freshness deadline about 2026-12-13 01:00 UTC.",
   "sessions": [
     {
@@ -16,6 +17,14 @@
       "generation": "6e32a95895434954a4417edaef244b60",
       "op": "take",
       "op_id": "f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7",
+      "session_id": "be2c95b6c4d247159efdf829a7d84b96"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:19077a62e39993cef2c897ae",
+      "at": "2026-12-11T16:56:55Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8",
       "session_id": "be2c95b6c4d247159efdf829a7d84b96"
     }
   ]
