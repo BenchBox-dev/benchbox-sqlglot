@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.40.0.1",
+  "version": "30.40.0.2",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.40.0",
@@ -1010,7 +1010,7 @@
       "tests": [
         "tests.dialects.test_clickhouse"
       ],
-      "reason": "strptime (StrToTime) is written as parseDateTime(s, fmt), with the ClickHouse minute spelling %i from the existing time mapping, where it was written as the nonexistent STR_TO_TIME. The TPC-DI ETL parses FinWire timestamps this way; the execution test in tests/test_benchbox_tpcdi_engines.py runs it on chDB.",
+      "reason": "strptime (StrToTime) is written as parseDateTime64(s, fmt), with the ClickHouse minute spelling %i from the existing time mapping, where it was written as the nonexistent STR_TO_TIME. parseDateTime rejects years outside 1970-2106, and TPC-DI FinWire records carry 1967-1969 dates and 1800 and 9999 sentinels; parseDateTime64 reads 1800 through 9999, so the cast to Date32 or DateTime64(6) is exact. The execution test in tests/test_benchbox_tpcdi_engines.py runs it on chDB.",
       "patch": "downstream/patches/clickhouse-parse-date-time.patch"
     },
     {

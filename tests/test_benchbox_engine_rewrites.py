@@ -511,12 +511,12 @@ class TestClickHouseTpcdiRewrites(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No type for placeholder 'p'"):
             type_placeholders(parse_one("SELECT $p", read="duckdb"), {})
 
-    def test_strptime_is_parse_date_time(self):
+    def test_strptime_is_parse_date_time64(self):
         self.assertEqual(
             parse_one(
                 "SELECT strptime(l, '%Y%m%d'), strptime(l, '%Y%m%d-%H%M%S')", read="duckdb"
             ).sql("clickhouse"),
-            "SELECT parseDateTime(l, '%Y%m%d'), parseDateTime(l, '%Y%m%d-%H%i%S')",
+            "SELECT parseDateTime64(l, '%Y%m%d'), parseDateTime64(l, '%Y%m%d-%H%i%S')",
         )
 
     def test_text_columns_compared_with_numbers_are_cast(self):

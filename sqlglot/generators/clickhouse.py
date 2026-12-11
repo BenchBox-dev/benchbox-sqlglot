@@ -416,7 +416,7 @@ class ClickHouseGenerator(generator.Generator):
             "parseDateTime", e.this, self.format_time(e), e.args.get("zone")
         ),
         exp.StrToTime: lambda self, e: self.func(
-            "parseDateTime", e.this, self.format_time(e), e.args.get("zone")
+            "parseDateTime64", e.this, self.format_time(e), e.args.get("zone")
         ),
     }
 
