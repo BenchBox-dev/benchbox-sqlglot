@@ -389,6 +389,15 @@
       "status": "open",
       "title": "Remove google-antigravity models from the reviewer fallback chains"
     },
+    "review-fallbacks-gpt-6-2-20261211": {
+      "claim": null,
+      "needs": [
+        "omp-pin-19-4-8-20261211"
+      ],
+      "priority": "medium",
+      "status": "open",
+      "title": "Move reviewer fallbacks to GPT-6.2 to match BenchBox"
+    },
     "sqlglot-controller-mergeability-retry-misses-new-hold-20261107": {
       "claim": null,
       "needs": [],
