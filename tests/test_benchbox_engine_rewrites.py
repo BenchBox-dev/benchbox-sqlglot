@@ -840,6 +840,8 @@ class TestPostgresUnionAndDistinctDriver(unittest.TestCase):
             "SELECT BatchID FROM Audit a WHERE BatchID = 1",
             "SELECT DISTINCT BatchID FROM Audit a GROUP BY BatchID",
             "SELECT DISTINCT * FROM Audit a",
+            "SELECT DISTINCT COUNT(BatchID) FROM Audit a WHERE BatchID > 1",
+            "SELECT DISTINCT BatchID FROM Audit a TABLESAMPLE (10 PERCENT)",
             "SELECT DISTINCT BatchID, (SELECT MAX(x) FROM t) FROM Audit a",
             "SELECT DISTINCT BatchID, ROW_NUMBER() OVER (ORDER BY BatchID) FROM Audit a",
             "SELECT DISTINCT BatchID FROM (SELECT BatchID FROM Audit) a",

@@ -1621,7 +1621,8 @@ def distinct_driver_to_derived_table(
     ``FROM (SELECT DISTINCT <columns> FROM T [WHERE <original where>]) AS a`` and the outer ``WHERE``
     is dropped. The distinct values are computed before the select list, which stops an engine
     from evaluating an expensive select list per row of ``T``. A select with any other column
-    reference (or a ``*``), a join, ``GROUP BY``, ``HAVING``, a window function, a subquery, or no
+    reference (or a ``*``), a join, ``GROUP BY``, ``HAVING``, an aggregate or window function, a
+    subquery, a table modifier such as ``TABLESAMPLE``, or no
     ``DISTINCT`` is untouched.
 
     Args:
@@ -1645,7 +1646,8 @@ def distinct_driver_to_derived_table(
             or select.args.get("having")
             or select.args.get("qualify")
             or select.args.get("windows")
-            or any(_own_nodes(select, exp.Select, exp.Subquery, exp.Window, exp.Star))
+            or any(value for key, value in table.args.items() if key not in _PLAIN_TABLE_ARGS)
+            or any(_own_nodes(select, exp.Select, exp.Subquery, exp.Window, exp.Star, exp.AggFunc))
         ):
             continue
         refs = [c for c in _own_nodes(select, exp.Column) if isinstance(c, exp.Column)]
@@ -1677,6 +1679,9 @@ def distinct_driver_to_derived_table(
             ),
         )
     return expression
+
+
+_PLAIN_TABLE_ARGS = ("this", "db", "catalog", "alias")
 
 
 def _own_nodes(select: exp.Select, *types: type[exp.Expr]) -> t.Iterator[exp.Expr]:
