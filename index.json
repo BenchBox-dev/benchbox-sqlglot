@@ -309,6 +309,15 @@
       "status": "done",
       "title": "Offer the sqlite-set-operation-operands carried patch upstream"
     },
+    "omp-pin-19-4-8-20261211": {
+      "claim": null,
+      "needs": [
+        "theseus-lock-0-3-7-20261211"
+      ],
+      "priority": "medium",
+      "status": "open",
+      "title": "Pin omp 19.4.8 (pin-only change)"
+    },
     "publish-patch-preimage-blobs-20261201": {
       "claim": null,
       "needs": [
