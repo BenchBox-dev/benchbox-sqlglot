@@ -800,6 +800,16 @@ class TestPostgresUnionAndDistinctDriver(unittest.TestCase):
             "CAST(NULL AS INT), NULL UNION ALL (SELECT 'c', 1, NULL)",
         )
 
+    def test_union_null_columns_ignore_stars_inside_aggregates(self):
+        self.assertEqual(
+            self.pg(
+                cast_union_null_columns,
+                "SELECT 'a' AS t, NULL AS Batch UNION SELECT 'b', count(*) FROM x",
+                {"Batch": "INT"},
+            ),
+            "SELECT 'a' AS t, CAST(NULL AS INT) AS Batch UNION SELECT 'b', COUNT(*) FROM x",
+        )
+
     def test_union_null_columns_leave_other_shapes_alone(self):
         for sql in (
             "SELECT NULL AS b",
@@ -807,6 +817,7 @@ class TestPostgresUnionAndDistinctDriver(unittest.TestCase):
             "SELECT NULL AS b INTERSECT SELECT NULL",
             "SELECT * FROM (SELECT NULL AS b) AS s",
             "SELECT 1 AS x, NULL AS b UNION SELECT * FROM t",
+            "SELECT 1 AS x, NULL AS b UNION SELECT t.* FROM t",
         ):
             with self.subTest(sql):
                 self.assertEqual(
