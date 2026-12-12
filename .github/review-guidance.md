@@ -22,6 +22,10 @@ A pull request titled `chore: refresh SQLGlot from upstream v<version>` moves th
 - the version files and the runbook;
 - for a refresh the drift report sent to a hand review: the `## Drift report` hunks, the decision recorded for each, and any change to `sqlglot/generators/sqlite_benchbox.py` or `tests/fixtures/sqlite_identity.jsonl`. These are the fork's part even though the hunks are upstream code: compare each hunk with the module's version of the same name.
 
+## Theseus lock changes
+
+From Theseus 0.3.x on, a change to `.github/theseus-lock.json` is reviewed as an ordinary change: the review reads the lock diff and never Theseus source (Theseus decision 0001, amendment of 2026-12-03). The fork relies on Theseus's own review gate and branch ruleset for the Theseus code it pins. A lock change is accepted only when the pinned release's merged pull request passed that gate on a reviewer verdict, never on a stand-in or an exempt pass. That verdict may include the owner's rulings: the owner may withdraw any finding open on the latest head (Theseus 0.3.7), and the owner treats such rulings as intended authority. The lock check does not verify the commits between two locked releases. The model-free lock checks still verify the source, delta and wheel hashes.
+
 ## Do not flag
 
 - Formatting, import order and lint style that Ruff and mypy already enforce.
