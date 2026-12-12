@@ -1563,6 +1563,12 @@ def _is_union_root(node: exp.Union) -> bool:
     return not isinstance(parent, exp.Union)
 
 
+def _is_star_projection(node: exp.Expr) -> bool:
+    return isinstance(node, exp.Star) or (
+        isinstance(node, exp.Column) and isinstance(node.this, exp.Star)
+    )
+
+
 def cast_union_null_columns(expression: E, columns: t.Mapping[str, str], copy: bool = True) -> E:
     """Type the bare ``NULL`` literals of named ``UNION`` output columns.
 
@@ -1593,7 +1599,7 @@ def cast_union_null_columns(expression: E, columns: t.Mapping[str, str], copy: b
             continue
         width = len(branches[0].expressions)
         if any(
-            len(b.expressions) != width or any(e.find(exp.Star) for e in b.expressions)
+            len(b.expressions) != width or any(_is_star_projection(e) for e in b.expressions)
             for b in branches
         ):
             continue

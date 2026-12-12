@@ -12,7 +12,7 @@ import unittest
 from decimal import Decimal
 
 import sqlglot
-from sqlglot.benchbox.engine_rewrites import try_cast_to_input_check
+from sqlglot.benchbox.engine_rewrites import cast_union_null_columns, try_cast_to_input_check
 from tests import engines
 from tests.engines import requires_engine
 
@@ -90,6 +90,27 @@ class TestTryCastToInputCheckOnPostgres(unittest.TestCase):
             for (type_, value), (expected, _) in DIFFERENCES.items():
                 with self.subTest(type=type_, value=value):
                     self.assertEqual(self.run_case(postgres, type_, {value: None})[value], expected)
+
+
+@requires_engine("postgres")
+class TestCastUnionNullColumnsOnPostgres(unittest.TestCase):
+    QUERY = (
+        "SELECT 'a' AS t, NULL AS Batch UNION SELECT 'b', NULL UNION SELECT 'c', count(*) FROM x"
+    )
+
+    def test_a_count_star_branch_still_gets_a_typed_null(self):
+        with engines.connect("postgres") as postgres:
+            postgres.execute("DROP TABLE IF EXISTS x")
+            postgres.execute("CREATE TABLE x (i INT)")
+            postgres.execute("INSERT INTO x VALUES (1), (2)")
+            try:
+                rewritten = cast_union_null_columns(
+                    sqlglot.parse_one(self.QUERY, read="duckdb"), {"Batch": "INT"}
+                )
+                rows = postgres.execute(rewritten.sql("postgres") + " ORDER BY 1")
+            finally:
+                postgres.execute("DROP TABLE x")
+        self.assertEqual([tuple(r) for r in rows], [("a", None), ("b", None), ("c", 2)])
 
 
 @requires_engine("duckdb")
