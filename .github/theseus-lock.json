@@ -14,9 +14,5 @@
     ]
   },
   "dependencies": [],
-  "workflow_sha": "3ff78aa874e8583ae5ee13fcf031bf7a9f116443",
-  "matcher": {
-    "path": "_project/scripts/soundness_paths.py",
-    "sha256": "eab7c989245187504215795af169ed0cd6ba2006b8d2fac9ae4b25417283124c"
-  }
+  "workflow_sha": "3ff78aa874e8583ae5ee13fcf031bf7a9f116443"
 }
