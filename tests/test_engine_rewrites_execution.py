@@ -15,6 +15,7 @@ from sqlglot.benchbox.engine_rewrites import (
     add_derived_table_aliases,
     add_query_settings,
     cast_union_null_columns,
+    clickhouse_statement_timestamp,
     correlated_exists_to_in,
     decimal_zero_literals,
     distinct_driver_to_derived_table,
@@ -113,6 +114,17 @@ class TestSemiJoinOnDuckDB(unittest.TestCase):
 class TestClickHouseRewrites(unittest.TestCase):
     def run_sql(self, tree):
         return engines.execute("chdb", tree.sql("clickhouse"))
+
+    def test_current_timestamp_is_microsecond_precision_and_statement_constant(self):
+        tree = sqlglot.parse_one(
+            "SELECT min(toTypeName(CURRENT_TIMESTAMP)), uniqExact(CURRENT_TIMESTAMP), "
+            "countIf(CURRENT_TIMESTAMP != ts), count(*) "
+            "FROM (SELECT CURRENT_TIMESTAMP AS ts FROM numbers(10000))",
+            read="duckdb",
+        )
+        tree = clickhouse_statement_timestamp(tree)
+        tree = add_query_settings(tree, {"max_block_size": 128})
+        self.assertEqual(self.run_sql(tree), [("DateTime64(6)", "1", "0", "10000")])
 
     def test_semi_join_form_executes_and_matches_the_exists_result(self):
         tree = correlated_exists_to_in(
