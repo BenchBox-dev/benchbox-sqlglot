@@ -74,8 +74,12 @@ must stay one commit; `tests/test_review_wiring.py` checks this.
   reviewed like any other change; the guidance limits it to the fork's own
   changes, not upstream's release.
 - Only the owner posts `Stand-in review: APPROVE`, `Review adjudication:` or
-  `Review backoff reset:` comments or runs `local-review --adjudicate`. Agents
-  dispute a finding with `--rebuttals` and stop on a maintained one.
+  `Review backoff reset:` comments or runs `local-review --adjudicate`. In
+  Theseus 0.3.7, the owner, as an attester, can `WITHDRAW` any open finding on
+  this fork's latest `SHIP WITH FIXES` head without dispute rounds, including
+  on the owner's own pull request. `MAINTAIN` still requires escalation or a
+  claimed prior finding. Agents dispute a finding with `--rebuttals` and stop
+  on a maintained one.
 - `.github/review.yml` also has an `infra:` section for `theseus infra`, which
   creates the `review` environment and delivers its secrets from the owner's
   store. The review itself ignores that section.

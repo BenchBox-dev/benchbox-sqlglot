@@ -24,7 +24,9 @@ A pull request titled `chore: refresh SQLGlot from upstream v<version>` moves th
 
 ## Theseus lock changes
 
-From Theseus 0.3.x on, a change to `.github/theseus-lock.json` is reviewed as an ordinary change: the review reads the lock diff and never Theseus source (Theseus decision 0001, amendment of 2026-12-03). The fork relies on Theseus's own review gate and branch ruleset for the Theseus code it pins. A lock change is accepted only when the pinned release's merged pull request passed that gate on a reviewer verdict, never on a stand-in or an exempt pass. That verdict may include the owner's rulings: the owner may withdraw any finding open on the latest head (Theseus 0.3.7), and the owner treats such rulings as intended authority. The lock check does not verify the commits between two locked releases. The model-free lock checks still verify the source, delta and wheel hashes.
+From Theseus 0.3.x on, the reviewer reads the lock diff, not the Theseus source (Theseus decision 0001, amendment of 2026-12-03). The pinned release's merged pull request must have passed Theseus's gate on a reviewer verdict, which may include owner rulings, not a stand-in or an exempt pass. For commits between locked releases, the fork relies on Theseus's own gate and branch ruleset: the lock check verifies ancestry, not a reviewer verdict for each intervening commit. It still verifies the source, delta and wheel hashes. The fork does not vendor a matcher at `_project/scripts/soundness_paths.py`, so the lock does not pin one.
+
+For pull requests in this fork, Theseus 0.3.7 lets the owner, as an attester, withdraw any open finding on the latest `SHIP WITH FIXES` head without dispute rounds, including on the owner's own pull request. See [the review runbook](../downstream/MAINTAINING.md) for who may post rulings.
 
 ## Do not flag
 
