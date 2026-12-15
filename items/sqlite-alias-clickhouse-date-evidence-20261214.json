@@ -9,7 +9,7 @@
     "Test SQLite volatile alias references evaluate as required, real input precedence, ancestor shadowing and qualified columns vs reference. Preserve supported cases or explicitly reject with narrow regressions.",
     "State exact engine versions, values, errors and remaining limits. Keep unrelated platform offers separate."
   ],
-  "context": "Fork PR #245 (01144c13a037fbd797df82de4c2682a4d2be0450) adds execution evidence and engine limits only, with no runtime/version change and no overlap with #241. Fifteen focused checks including strict replay passed; pinned Ruff lint and format passed. chDB 4.5.1/core 26.11.1.1 and DuckDB 2.0.1 agreed on all three dates; SQLite 3.53.1 confirmed input and alias binding and one call through the materialized CTE. Finish only after exact-head hosted SHIP, required CI, live version check and protected merge commit.",
+  "context": "Fork PR #245 (01144c13a037fbd797df82de4c2682a4d2be0450) adds execution evidence and engine limits only, with no runtime/version change and no overlap with #241. Fifteen focused checks including strict replay passed; pinned Ruff lint and format passed. chDB 4.5.1/core 26.11.1.1 and DuckDB 2.0.1 agreed on all three dates; SQLite 3.53.1 confirmed input and alias binding and one call through the materialized CTE. Finish only after exact-head hosted SHIP, required CI, live version check and protected merge commit.\n\nProtected publication is pending: the required-check watch timed out with jobs still queued and no App review-gate verdict on the exact head. Focused mypy also passed. Live main is 30.40.0.3 at this check; this PR does not change the version. Recheck live main and open versions before merging.",
   "decisions": [
     {
       "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
@@ -54,6 +54,14 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "cf4eaac20039476a86c936b3976f9ca1",
+      "session_id": "422c653d82494fd3a0a29defa818c873"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:78b88c800caaf553dd4156e2",
+      "at": "2026-12-15T00:29:35Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "0a68bf57a6c24c5ca78c04fe37f95636",
       "session_id": "422c653d82494fd3a0a29defa818c873"
     }
   ]
