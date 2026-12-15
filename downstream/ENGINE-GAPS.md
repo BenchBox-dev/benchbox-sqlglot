@@ -180,6 +180,13 @@ cross join is plain SQL, so DuckDB runs it, and Snowflake and BigQuery forms are
 `ARRAY_COSINE_SIMILARITY`; no SingleStore server runs `DOT_PRODUCT` or `EUCLIDEAN_DISTANCE`. `tests/test_questdb_execution.py` checks
 `now()` for `CURRENT_TIMESTAMP` on QuestDB.
 
+`tests/test_benchbox_documents_engines.py` runs in the `in-process`, `postgres` and `doris` jobs. It creates a table with each engine's
+document type (PySpark 4 `VARIANT`, chDB `JSON`, PostgreSQL 16 `JSONB` and `JSON`, Doris 4.1.3 `VARIANT`), inserts two documents through the
+`ParseJSON` form `native_documents` produces, and reads a string, an integer, a nested integer, a key with a space, a JSON `null` and a
+missing key through the generated extraction, plus a text-read filter and `SUM`. PySpark, chDB and PostgreSQL (16.2) were run locally when
+the tests were written; the Doris test is proved only by the `doris` job. Snowflake, Databricks (managed `VARIANT` syntax), Redshift and
+BigQuery are text only (below).
+
 ## Unpadded date literals
 
 dsqgen writes `[YEAR]-[MONTH]-01` with an unpadded month (`1999-5-01`), and TPC-DS Q16, Q94 and Q95 bound a date range by
@@ -356,6 +363,27 @@ RisingWave. No BenchBox platform targets Materialize, RisingWave or Druid; Druid
 division but its dialect does not declare `TYPED_DIVISION`, so it is not changed. Vertica divides integers
 to a `NUMERIC` since version 6 and keeps its `/`, as do Oracle, Exasol, Snowflake (Databend), BigQuery and
 ClickHouse.
+
+### Native document access (`benchbox-documents`, `native-document-generators`)
+
+`native_documents` flags document-column extractions and the generators write each engine's own syntax. Four targets have no engine in
+CI, so their output is golden text in `tests/test_benchbox_documents.py`, checked against the vendor documentation instead of a run:
+
+| Platform | Written form | Substitute evidence |
+|---|---|---|
+| Snowflake | `CAST(GET_PATH(data, 'a.b[0]') AS VARCHAR)`, `PARSE_JSON(x)`; unchanged generator code, the flagged tree is what Snowflake's own `data:a.b[0]::string` parses to | The parser round trip: the test asserts that the cast `native_documents` builds equals the `Cast` node `data:kind::string` parses to. Syntax: [GET_PATH](https://docs.snowflake.com/en/sql-reference/functions/get_path), [PARSE_JSON](https://docs.snowflake.com/en/sql-reference/functions/parse_json), [semi-structured queries](https://docs.snowflake.com/en/user-guide/querying-semistructured). A missing key and a JSON `null` both cast to SQL `NULL` there; not run |
+| Databricks | `CAST(data:a.b[0] AS STRING)`, `PARSE_JSON(x)`; unchanged generator code | Open-source Spark 4 runs the same `VARIANT` model through `VARIANT_GET` on PySpark (`TestSparkVariant`); the `:` operator itself is the Databricks generator's existing output, which Spark 4.2 also accepts (`SELECT data:kind::string` ran on PySpark while the tests were written). [`:` operator](https://docs.databricks.com/aws/en/sql/language-manual/functions/colonsign), [VARIANT](https://docs.databricks.com/aws/en/semi-structured/variant), [parse_json](https://docs.databricks.com/aws/en/sql/language-manual/functions/parse_json) |
+| Amazon Redshift | `CAST(data.a.b AS VARCHAR(MAX))`, `data."Mixed Key"`, `data.a[0]`, `JSON_PARSE(x)` | Golden text only. PartiQL navigation, quoting and `SUPER` casts follow [Querying semistructured data](https://docs.aws.amazon.com/redshift/latest/dg/query-super.html), [JSON_PARSE](https://docs.aws.amazon.com/redshift/latest/dg/JSON_PARSE.html) and [enable_case_sensitive_identifier](https://docs.aws.amazon.com/redshift/latest/dg/r_enable_case_sensitive_identifier.html). Redshift lower-cases unquoted names unless that setting is on, so keys with upper case are quoted and need the setting; chDB executes the same `col.key[n]` navigation shape on its `JSON` type, the closest executed evidence |
+| BigQuery | `JSON_VALUE(data, '$.a')`, `CAST(JSON_VALUE(...) AS INT64)`, `JSON_QUERY(data, '$.a')`, `PARSE_JSON(x)` | Golden text, parsed back with the `bigquery` dialect (`JSON_VALUE` and `JSON_QUERY` round trip to the same nodes). [JSON functions](https://cloud.google.com/bigquery/docs/reference/standard-sql/json_functions): `JSON_VALUE` returns the scalar as `STRING` (`NULL` for a missing key, a JSON `null` or a non-scalar), `JSON_QUERY` returns `JSON` |
+
+The executed targets pin their own documentation: [PostgreSQL 16 JSON operators](https://www.postgresql.org/docs/16/functions-json.html)
+(`->`, `->>`, `#>`, `#>>`; an insert through `CAST(x AS JSON)` fills a `jsonb` column, which `TestPostgresJsonb` runs on PostgreSQL 16.2),
+[Spark `variant_get`](https://spark.apache.org/docs/latest/api/sql/index.html#variant_get), [ClickHouse JSON type](https://clickhouse.com/docs/sql-reference/data-types/newjson)
+(subcolumns, 1-based arrays, `Dynamic` values: a cast without `Nullable` turns a missing field into `''` or `0`, so the generator writes
+`Nullable`) and [Doris VARIANT](https://doris.apache.org/docs/4.x/sql-manual/basic-element/sql-data-types/semi-structured/VARIANT/)
+(`v['a']['b']`, a missing key is `NULL`, JSON `null` equals SQL `NULL`). Doris is the only executed target not run locally: no container runs in
+the local environment, so the `doris` job is its proof. Open Doris question: `CAST(text AS VARIANT)` parses JSON on 4.1.3 but its
+documentation says it keeps a VARIANT string in later releases (`PARSE_TO_VARIANT` arrives in 4.1.4), so a new Doris image needs this test rerun.
 
 ### Accepted limitations
 

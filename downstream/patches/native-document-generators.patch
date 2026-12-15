@@ -1,0 +1,271 @@
+diff --git a/sqlglot/generators/bigquery.py b/sqlglot/generators/bigquery.py
+index 04f6d8e9c..ae5be8c4a 100644
+--- a/sqlglot/generators/bigquery.py
++++ b/sqlglot/generators/bigquery.py
+@@ -6,6 +6,12 @@ from decimal import Decimal
+ from fractions import Fraction
+ 
+ from sqlglot import exp, generator, transforms
++from sqlglot.benchbox.documents import (
++    bigquery_json_query,
++    bigquery_json_value,
++    native_cast,
++    with_native_extract,
++)
+ from sqlglot.benchbox.extract_parts import epoch_difference, is_day_of_week
+ from sqlglot.dialects.dialect import (
+     arg_max_or_min_no_count,
+@@ -582,7 +588,7 @@ class BigQueryGenerator(generator.Generator):
+         exp.IntDiv: rename_func("DIV"),
+         exp.Int64: rename_func("INT64"),
+         exp.JSONBool: rename_func("BOOL"),
+-        exp.JSONExtract: _json_extract_sql,
++        exp.JSONExtract: with_native_extract(bigquery_json_query, _json_extract_sql),
+         exp.JSONExtractArray: _json_extract_sql,
+         exp.JSONExtractScalar: _json_extract_sql,
+         exp.JSONFormat: lambda self, e: self.func(
+@@ -1148,6 +1154,10 @@ class BigQueryGenerator(generator.Generator):
+         return self.func(expression.sql_name(), expression.this, make_valid)
+ 
+     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
++        native = native_cast(expression)
++        if native:
++            return bigquery_json_value(self, *native)
++
+         this = expression.this
+ 
+         # This ensures that inline type-annotated ARRAY literals like ARRAY<INT64>[1, 2, 3]
+diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
+index 78a67ab5a..b152d84ce 100644
+--- a/sqlglot/generators/clickhouse.py
++++ b/sqlglot/generators/clickhouse.py
+@@ -4,6 +4,13 @@ import datetime
+ import typing as t
+ 
+ from sqlglot import exp, generator
++from sqlglot.benchbox.documents import (
++    clickhouse_cast,
++    clickhouse_subcolumn,
++    is_native_parse,
++    native_cast,
++    with_native_extract,
++)
+ from sqlglot.dialects.dialect import (
+     arg_max_or_min_no_count,
+     array_sort_order,
+@@ -348,7 +355,9 @@ class ClickHouseGenerator(generator.Generator):
+         exp.IsNan: rename_func("isNaN"),
+         exp.JarowinklerSimilarity: jarowinkler_similarity("jaroWinklerSimilarity"),
+         exp.JSONCast: _json_cast_sql,
+-        exp.JSONExtract: json_extract_segments("JSONExtractRaw", quoted_index=False),
++        exp.JSONExtract: with_native_extract(
++            clickhouse_subcolumn, json_extract_segments("JSONExtractRaw", quoted_index=False)
++        ),
+         exp.JSONExtractScalar: json_extract_segments("JSONExtractString", quoted_index=False),
+         exp.JSONPathKey: json_path_key_only_name,
+         exp.JSONPathRoot: lambda *_: "",
+@@ -553,7 +562,20 @@ class ClickHouseGenerator(generator.Generator):
+ 
+         return strtodate_sql
+ 
++    def parsejson_sql(self, expression: exp.ParseJSON) -> str:
++        if not is_native_parse(expression):
++            return super().parsejson_sql(expression)
++        # JSON cannot be Nullable
++        return self.sql(
++            exp.Cast(this=expression.this, to=exp.DataType(this=exp.DType.JSON, nullable=False))
++        )
++
+     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
++        native = native_cast(expression)
++        sql = clickhouse_cast(self, *native) if native else None
++        if sql is not None:
++            return sql
++
+         this = expression.this
+ 
+         if isinstance(this, exp.StrToDate) and expression.to == exp.DType.DATETIME.into_expr():
+diff --git a/sqlglot/generators/databricks.py b/sqlglot/generators/databricks.py
+index 2b820b01d..bba01ac22 100644
+--- a/sqlglot/generators/databricks.py
++++ b/sqlglot/generators/databricks.py
+@@ -28,6 +28,7 @@ class DatabricksGenerator(SparkGenerator):
+     SAFE_JSON_PATH_KEY_RE = exp.SAFE_IDENTIFIER_RE
+     QUOTE_JSON_PATH = False
+     PARSE_JSON_NAME: str | None = "PARSE_JSON"
++    NATIVE_VARIANT = False
+     SUPPORTS_TEMPORAL_PRECISION = True
+     SUPPORTS_OPTIMIZE = True
+     MERGE_SCHEMA_EVOLUTION_MIN_VERSION = (15, 2)
+diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
+index 5201de31b..7f3b48501 100644
+--- a/sqlglot/generators/doris.py
++++ b/sqlglot/generators/doris.py
+@@ -4,6 +4,7 @@ import re
+ import typing as t
+ 
+ from sqlglot import exp, transforms
++from sqlglot.benchbox.documents import doris_variant, is_native_parse, native_extract
+ from sqlglot.dialects.dialect import (
+     approx_count_distinct_sql,
+     groupconcat_sql,
+@@ -719,6 +720,16 @@ class DorisGenerator(MySQLGenerator):
+             expression.args["quantile"],
+         )
+ 
++    def jsonextract_sql(self, expression: exp.JSONExtract) -> str:
++        native = native_extract(expression)
++        sql = doris_variant(self, *native) if native else None
++        return self.function_fallback_sql(expression) if sql is None else sql
++
++    def parsejson_sql(self, expression: exp.ParseJSON) -> str:
++        if not is_native_parse(expression):
++            return super().parsejson_sql(expression)
++        return self.sql(exp.cast(expression.this, exp.DType.VARIANT))
++
+     def jsonextractscalar_sql(self, expression: exp.JSONExtractScalar) -> str:
+         value = self.func("GET_JSON_STRING", expression.this, expression.expression)
+         if expression.args.get("scalar_only"):
+diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
+index 4e3279bb0..7c451cd65 100644
+--- a/sqlglot/generators/postgres.py
++++ b/sqlglot/generators/postgres.py
+@@ -3,6 +3,13 @@ from __future__ import annotations
+ import typing as t
+ 
+ from sqlglot import exp, generator, transforms
++from sqlglot.benchbox.documents import (
++    native_cast,
++    parenthesize,
++    postgres_cast,
++    postgres_jsonb,
++    with_native_extract,
++)
+ from sqlglot.dialects.dialect import (
+     DATE_ADD_OR_SUB,
+     JSON_EXTRACT_TYPE,
+@@ -294,6 +301,8 @@ def _left_right_sql(self: PostgresGenerator, expression: exp.Left | exp.Right) -
+ 
+ 
+ class PostgresGenerator(generator.Generator):
++    # `jsonb` columns: `->`, `->>`, `#>`, `#>>` for the native marker (Redshift's SUPER has its own)
++    NATIVE_JSONB = True
+     BARE_OPERATORS = {"<=>"}
+     DAYOFWEEK_ZERO_BASED = True
+     SELECT_KINDS = ()
+@@ -417,7 +426,9 @@ class PostgresGenerator(generator.Generator):
+             self.sql(e, "this"),
+             suffix=f"{self.sql(e, 'order')})",
+         ),
+-        exp.JSONExtract: _json_extract_sql("JSON_EXTRACT_PATH", "->"),
++        exp.JSONExtract: with_native_extract(
++            postgres_jsonb, _json_extract_sql("JSON_EXTRACT_PATH", "->"), wrap=True
++        ),
+         exp.JSONExtractScalar: _json_extract_sql("JSON_EXTRACT_PATH_TEXT", "->>"),
+         exp.JSONBExtract: lambda self, e: arrow_json_extract_sql(self, e, op="#>"),
+         exp.JSONBExtractScalar: lambda self, e: arrow_json_extract_sql(self, e, op="#>>"),
+@@ -695,6 +706,10 @@ class PostgresGenerator(generator.Generator):
+         return super().datatype_sql(expression)
+ 
+     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
++        native = native_cast(expression) if self.NATIVE_JSONB else None
++        if native:
++            return parenthesize(self, expression, postgres_cast(self, *native))
++
+         this = expression.this
+ 
+         # Postgres casts DIV() to decimal for transpilation but when roundtripping it's superfluous
+diff --git a/sqlglot/generators/redshift.py b/sqlglot/generators/redshift.py
+index e74e2809d..b3e535aa1 100644
+--- a/sqlglot/generators/redshift.py
++++ b/sqlglot/generators/redshift.py
+@@ -2,6 +2,7 @@ from __future__ import annotations
+ 
+ 
+ from sqlglot import exp, transforms
++from sqlglot.benchbox.documents import redshift_super, with_native_extract
+ from sqlglot.dialects.dialect import (
+     DATE_ADD_OR_DIFF,
+     array_concat_sql,
+@@ -34,6 +35,7 @@ class RedshiftGenerator(PostgresGenerator):
+     COPY_PARAMS_ARE_WRAPPED = False
+     HEX_FUNC = "TO_HEX"
+     PARSE_JSON_NAME: str | None = "JSON_PARSE"
++    NATIVE_JSONB = False
+     ARRAY_CONCAT_IS_VAR_LEN = False
+     SUPPORTS_CONVERT_TIMEZONE = True
+     EXCEPT_INTERSECT_SUPPORT_ALL_CLAUSE = False
+@@ -98,7 +100,9 @@ class RedshiftGenerator(PostgresGenerator):
+         exp.FarmFingerprint: rename_func("FARMFINGERPRINT64"),
+         exp.FromBase: rename_func("STRTOL"),
+         exp.GeneratedAsIdentityColumnConstraint: generatedasidentitycolumnconstraint_sql,
+-        exp.JSONExtract: json_extract_segments("JSON_EXTRACT_PATH_TEXT"),
++        exp.JSONExtract: with_native_extract(
++            redshift_super, json_extract_segments("JSON_EXTRACT_PATH_TEXT")
++        ),
+         exp.JSONExtractScalar: json_extract_segments("JSON_EXTRACT_PATH_TEXT"),
+         exp.GroupConcat: groupconcat_sql,
+         exp.Hex: lambda self, e: self.func("UPPER", self.func("TO_HEX", self.sql(e, "this"))),
+diff --git a/sqlglot/generators/spark.py b/sqlglot/generators/spark.py
+index 3d3c681f0..ff0a20165 100644
+--- a/sqlglot/generators/spark.py
++++ b/sqlglot/generators/spark.py
+@@ -2,6 +2,13 @@ from __future__ import annotations
+ 
+ from sqlglot import exp
+ from sqlglot import generator
++from sqlglot.benchbox.documents import (
++    is_native_parse,
++    native_cast,
++    spark_variant_cast,
++    spark_variant_get,
++    with_native_extract,
++)
+ from sqlglot.benchbox.extract_parts import epoch_difference, is_day_of_week
+ from sqlglot.dialects.dialect import (
+     array_append_sql,
+@@ -65,6 +72,9 @@ class SparkGenerator(Spark2Generator):
+     LISTAGG_MIN_VERSION = (4, 0)
+     SUPPORTS_DECODE_CASE = True
+     SET_ASSIGNMENT_REQUIRES_VARIABLE_KEYWORD = True
++    # Spark 4 VARIANT: VARIANT_GET and PARSE_JSON. Databricks writes its own `data:kind` syntax.
++    NATIVE_VARIANT = True
++    VARIANT_MIN_VERSION = (4, 0)
+ 
+     TYPE_MAPPING = {
+         **Spark2Generator.TYPE_MAPPING,
+@@ -108,6 +118,9 @@ class SparkGenerator(Spark2Generator):
+             exp.DatetimeAdd: date_delta_to_binary_interval_op(cast=False),
+             exp.DatetimeSub: date_delta_to_binary_interval_op(cast=False),
+             exp.EndsWith: rename_func("ENDSWITH"),
++            exp.JSONExtract: with_native_extract(
++                spark_variant_get, Spark2Generator.TRANSFORMS[exp.JSONExtract]
++            ),
+             exp.JSONKeys: rename_func("JSON_OBJECT_KEYS"),
+             exp.PartitionedByProperty: lambda self, e: (
+                 f"PARTITIONED BY {self.wrap(self.expressions(sqls=[_normalize_partition(e) for e in e.this.expressions], skip_first=True))}"
+@@ -171,6 +184,24 @@ class SparkGenerator(Spark2Generator):
+     def ignorenulls_sql(self, expression: exp.IgnoreNulls) -> str:
+         return generator.Generator.ignorenulls_sql(self, expression)
+ 
++    def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
++        native = (
++            native_cast(expression)
++            if self.NATIVE_VARIANT and self.dialect.version >= self.VARIANT_MIN_VERSION
++            else None
++        )
++        sql = spark_variant_cast(self, *native) if native else None
++        return super().cast_sql(expression, safe_prefix=safe_prefix) if sql is None else sql
++
++    def parsejson_sql(self, expression: exp.ParseJSON) -> str:
++        if (
++            self.NATIVE_VARIANT
++            and self.dialect.version >= self.VARIANT_MIN_VERSION
++            and is_native_parse(expression)
++        ):
++            return self.func("PARSE_JSON", expression.this)
++        return super().parsejson_sql(expression)
++
+     def groupconcat_sql(self, expression: exp.GroupConcat) -> str:
+         if self.dialect.version >= self.LISTAGG_MIN_VERSION:
+             return groupconcat_sql(self, expression)
