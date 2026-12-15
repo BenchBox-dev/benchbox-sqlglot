@@ -520,15 +520,10 @@
       "title": "Move the Theseus lock from 0.2.24 to 0.3.7"
     },
     "union-null-cast-position-20261214": {
-      "claim": {
-        "expires_at": "2026-12-16T00:28:58Z",
-        "generation": "da2e8331a9764f7cbba3912cf631d5ff",
-        "renewals": 0,
-        "worker": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc"
-      },
+      "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "active",
+      "status": "open",
       "title": "Limit UNION NULL casting to proven positional slots"
     }
   },
