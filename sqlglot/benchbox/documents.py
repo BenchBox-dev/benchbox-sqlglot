@@ -121,9 +121,17 @@ def native_cast(expression: exp.Cast) -> tuple[exp.Expr, list[Segment], exp.Data
     return (*native, to) if native else None
 
 
-def is_native_parse(expression: exp.ParseJSON) -> bool:
-    """True for a ``ParseJSON`` that ``native_documents`` flagged and no unflagged JSON-text function reads."""
-    return bool(expression.meta.get(NATIVE_DOCUMENT)) and not feeds_json_text(expression)
+def is_native_parse(expression: exp.ParseJSON, safe: bool = False) -> bool:
+    """True for a ``ParseJSON`` that ``native_documents`` flagged and no unflagged JSON-text function reads.
+
+    A safe parse (Snowflake ``TRY_PARSE_JSON``) returns NULL on malformed input. A target that has
+    no proven safe form passes ``safe=False`` and keeps its previous output for it.
+    """
+    return (
+        bool(expression.meta.get(NATIVE_DOCUMENT))
+        and not feeds_json_text(expression)
+        and (safe or not expression.args.get("safe"))
+    )
 
 
 def feeds_json_text(expression: exp.ParseJSON) -> bool:

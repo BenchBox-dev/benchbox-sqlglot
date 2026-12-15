@@ -207,7 +207,7 @@ index e74e2809d..b3e535aa1 100644
          exp.GroupConcat: groupconcat_sql,
          exp.Hex: lambda self, e: self.func("UPPER", self.func("TO_HEX", self.sql(e, "this"))),
 diff --git a/sqlglot/generators/spark.py b/sqlglot/generators/spark.py
-index 3d3c681f0..ff0a20165 100644
+index 3d3c681f0..201062a0c 100644
 --- a/sqlglot/generators/spark.py
 +++ b/sqlglot/generators/spark.py
 @@ -2,6 +2,13 @@ from __future__ import annotations
@@ -244,7 +244,7 @@ index 3d3c681f0..ff0a20165 100644
              exp.JSONKeys: rename_func("JSON_OBJECT_KEYS"),
              exp.PartitionedByProperty: lambda self, e: (
                  f"PARTITIONED BY {self.wrap(self.expressions(sqls=[_normalize_partition(e) for e in e.this.expressions], skip_first=True))}"
-@@ -171,6 +184,24 @@ class SparkGenerator(Spark2Generator):
+@@ -171,6 +184,26 @@ class SparkGenerator(Spark2Generator):
      def ignorenulls_sql(self, expression: exp.IgnoreNulls) -> str:
          return generator.Generator.ignorenulls_sql(self, expression)
  
@@ -261,9 +261,11 @@ index 3d3c681f0..ff0a20165 100644
 +        if (
 +            self.NATIVE_VARIANT
 +            and self.dialect.version >= self.VARIANT_MIN_VERSION
-+            and is_native_parse(expression)
++            and is_native_parse(expression, safe=True)
 +        ):
-+            return self.func("PARSE_JSON", expression.this)
++            return self.func(
++                "TRY_PARSE_JSON" if expression.args.get("safe") else "PARSE_JSON", expression.this
++            )
 +        return super().parsejson_sql(expression)
 +
      def groupconcat_sql(self, expression: exp.GroupConcat) -> str:

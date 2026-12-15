@@ -197,9 +197,11 @@ class SparkGenerator(Spark2Generator):
         if (
             self.NATIVE_VARIANT
             and self.dialect.version >= self.VARIANT_MIN_VERSION
-            and is_native_parse(expression)
+            and is_native_parse(expression, safe=True)
         ):
-            return self.func("PARSE_JSON", expression.this)
+            return self.func(
+                "TRY_PARSE_JSON" if expression.args.get("safe") else "PARSE_JSON", expression.this
+            )
         return super().parsejson_sql(expression)
 
     def groupconcat_sql(self, expression: exp.GroupConcat) -> str:

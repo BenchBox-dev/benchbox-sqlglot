@@ -635,7 +635,7 @@ BenchBox reads document columns natively. A parsed `v:a` can mean JSON text or a
 columns: extractions (`->`, `->>`, `GET_PATH`, `JSON_EXTRACT`, `v:a`) whose operand is one of them become
 `JSONExtract(variant_extract=True, requires_json=True)` with the meta flag `native_document`, a scalar read becomes
 `CAST(<extraction> AS TEXT)` (the shape Snowflake's `v:a::string` parses to), and `CAST(<text> AS JSON)` becomes `ParseJSON`, and every `ParseJSON` in the tree gets the same flag.
-Only flagged nodes change (extractions and `ParseJSON`; Spark also needs version 4.0 or later, older versions keep the JSON-text form): Snowflake colon syntax parsed from SQL keeps writing JSON-text functions in every dialect. The
+Only flagged nodes change (extractions and `ParseJSON`; Spark also needs version 4.0 or later, older versions keep the JSON-text form; a safe parse, Snowflake `TRY_PARSE_JSON`, is native only on Spark as `TRY_PARSE_JSON(x)`, and ClickHouse and Doris keep their old output for it): Snowflake colon syntax parsed from SQL keeps writing JSON-text functions in every dialect. The
 carried patch `native-document-generators` makes seven generators write them natively: Spark `VARIANT_GET(data, '$.a', 'string')` and
 `PARSE_JSON(x)` (Databricks keeps `data:a`, Snowflake keeps `GET_PATH`), PostgreSQL `data ->> 'a'` and `data #>> '{a,b}'` (a typed read
 casts the text, since `CAST(data -> 'n' AS INT)` fails on `json`), Redshift `data.a[0]` (`enable_case_sensitive_identifier` must be on for

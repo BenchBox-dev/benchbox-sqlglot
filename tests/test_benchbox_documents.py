@@ -433,6 +433,17 @@ class TestReviewFixes(unittest.TestCase):
             "CAST(GET_JSON_OBJECT(data, '$.n') AS INT) FROM t",
         )
 
+    def test_safe_parse_is_native_only_where_a_safe_form_is_proven(self):
+        tree = native_documents(sqlglot.parse_one("SELECT TRY_PARSE_JSON(x)", read="snowflake"), [])
+        # Spark 4 has TRY_PARSE_JSON; ClickHouse and Doris keep what they wrote before the flag
+        self.assertEqual(tree.sql("spark"), "SELECT TRY_PARSE_JSON(x)")
+        self.assertEqual(tree.sql("spark, version=3.5"), "SELECT x")
+        self.assertEqual(tree.sql("clickhouse"), "SELECT PARSE_JSON(x)")
+        self.assertEqual(tree.sql("doris"), "SELECT x")
+        self.assertEqual(tree.sql("snowflake"), "SELECT TRY_PARSE_JSON(x)")
+        plain = native_documents(sqlglot.parse_one("SELECT PARSE_JSON(x)", read="snowflake"), [])
+        self.assertEqual(plain.sql("spark"), "SELECT PARSE_JSON(x)")
+
     def test_empty_key_is_not_rewritten(self):
         tree = sqlglot.parse_one("SELECT data ->> '', data -> 'a' -> '' FROM t", read="postgres")
         self.assertEqual(repr(native_documents(tree, ["data"])), repr(tree))

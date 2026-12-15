@@ -49,8 +49,8 @@ EXPECTED = [
 ]
 
 
-def translate(sql, dialect):
-    tree = native_documents(sqlglot.parse_one(sql, read="postgres"), ["data"])
+def translate(sql, dialect, read="postgres"):
+    tree = native_documents(sqlglot.parse_one(sql, read=read), ["data"])
     return tree.sql(dialect)
 
 
@@ -131,6 +131,18 @@ class TestSparkVariant(RawNullReads, DocumentExecution, unittest.TestCase):
     def connection(self):
         return _Runner("pyspark")
 
+    def test_safe_parse_returns_null_for_malformed_text(self):
+        # Snowflake TRY_PARSE_JSON is written as Spark's TRY_PARSE_JSON, which does not raise
+        sql = translate(
+            "SELECT TRY_PARSE_JSON('{bad') IS NULL, "
+            """data:a::int FROM (SELECT TRY_PARSE_JSON('{"a": 4}') AS data)""",
+            "spark",
+            read="snowflake",
+        )
+        self.assertIn("TRY_PARSE_JSON", sql)
+        with self.connection() as run:
+            self.assertEqual(run(sql), [(True, 4)])
+
 
 @requires_engine("postgres")
 class TestPostgresJsonb(RawNullReads, DocumentExecution, unittest.TestCase):
@@ -180,6 +192,26 @@ class TestClickHouseJson(RawNullReads, DocumentExecution, unittest.TestCase):
 
     def create(self, column_type):
         return f"CREATE TABLE docs (id Int32, data {column_type}) ENGINE = Memory"
+
+    def test_array_subscripts_and_a_key_with_a_comma(self):
+        # JSON paths count arrays from 0, ClickHouse subcolumns from 1; the generator shifts the index
+        with self.connection() as run:
+            run("DROP TABLE IF EXISTS docs")
+            run(self.create("JSON"))
+            run(
+                translate(
+                    """INSERT INTO docs SELECT 1, CAST('{"a": {"b, c": {"x": "deep"}}, "k": [10, {"z": "w"}]}' AS JSON)""",
+                    "clickhouse",
+                )
+            )
+            rows = run(
+                translate(
+                    "SELECT data -> 'a' -> 'b, c' ->> 'x', CAST(data -> 'k' ->> 0 AS INT), "
+                    "data -> 'k' -> 1 ->> 'z', CAST(data -> 'k' ->> 5 AS INT) FROM docs",
+                    "clickhouse",
+                )
+            )
+        self.assertEqual(normalize(rows), [("deep", 10, "w", None)])
 
     def connection(self):
         cls = type(self)
