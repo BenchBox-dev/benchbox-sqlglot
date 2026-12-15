@@ -111,12 +111,17 @@
       "title": "Drift check reports only the first failing carried patch and closes issues for patches that still fail"
     },
     "first-refresh-after-sqlite-hook-20261203": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-16T00:28:27Z",
+        "generation": "56ccdb4724244d72a915757698b5d7ad",
+        "renewals": 0,
+        "worker": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc"
+      },
       "needs": [
         "hand-refresh-v30-37-0-20261203"
       ],
       "priority": "medium",
-      "status": "blocked",
+      "status": "active",
       "title": "On the first upstream tag after v30.36.0, verify the SQLite hook, the drift report and its routing in a real refresh"
     },
     "fork-maintaining-review-section-after-activation-20261203": {
