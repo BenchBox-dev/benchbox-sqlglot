@@ -4,6 +4,17 @@
     "Skip case-insensitive duplicate first labels but allow distinct targets and differing later labels. Preserve copy semantics, COUNT(*) and star controls.",
     "Compare DuckDB outputs and types and reduced PostgreSQL positional control, not just generated SQL."
   ],
+  "decisions": [
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "id": 1,
+      "kind": "decision",
+      "recorded_at": "2026-12-15T00:17:04Z",
+      "session": "77720b97f8ad489d9e825fe4f575bf9c",
+      "source": "Owner choice dialog, SQLGlot delivery workstream, 2026-12-14",
+      "text": "Skip connected by-name and mixed chains and ambiguous requested labels"
+    }
+  ],
   "description": "engine_rewrites.cast_union_null_columns flattens by-name edges. Restrict only this optional helper. No generic lowering, no PostgreSQL TPC-DI claim or platform enablement.\nGuardrails: Use a dedicated worktree, preserve unrelated edits and published contracts. Stop on unapproved output changes, holds or unresolved blocking reviews. No stand-ins, gate bypasses, cloud spend, waiver or silent rebaseline. Verify focused regressions and caller controls; finish only after protected merge and record evidence. Fork: fresh origin/main, strict patch replay, check version against live main before merge, exact-head hosted SHIP and CI, merge commit only. No upstream posts.",
   "sessions": [
     {
@@ -12,6 +23,14 @@
       "client": "omp-release",
       "op": "create",
       "op_id": "ab9e4ba93c024092894d30ee259fb771",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T00:17:04Z",
+      "client": "omp-release",
+      "op": "decide",
+      "op_id": "55396105e2324eaf933e8362074a91d3",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
