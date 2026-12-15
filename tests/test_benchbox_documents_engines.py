@@ -213,6 +213,13 @@ class TestClickHouseJson(DocumentExecution, unittest.TestCase):
             ],
         )
 
+    def test_flagged_parse_read_by_a_text_function_is_the_bare_text(self):
+        sql = translate("SELECT CAST('{\"a\": \"v\"}' AS JSON) ->> 'a'", "clickhouse")
+        self.assertIn("JSONExtractString('", sql)
+        self.assertNotIn("PARSE_JSON", sql)
+        with self.connection() as run:
+            self.assertEqual(run(sql), [("v",)])
+
     def test_nested_object_text_reads(self):
         # The caret goes before the whole path: `data.^a.b` is the object, `data.a.^b` is always empty
         with self.connection() as run:

@@ -6,6 +6,8 @@ import typing as t
 from sqlglot import exp, generator
 from sqlglot.benchbox.documents import (
     clickhouse_cast,
+    NATIVE_DOCUMENT,
+    feeds_json_text,
     is_native_parse,
     native_cast,
 )
@@ -560,6 +562,9 @@ class ClickHouseGenerator(generator.Generator):
 
     def parsejson_sql(self, expression: exp.ParseJSON) -> str:
         if not is_native_parse(expression):
+            if expression.meta.get(NATIVE_DOCUMENT) and feeds_json_text(expression):
+                # A flagged parse read by an unflagged JSON-text function wants the text; ClickHouse has no PARSE_JSON
+                return self.sql(expression, "this")
             return super().parsejson_sql(expression)
         # JSON cannot be Nullable
         return self.sql(

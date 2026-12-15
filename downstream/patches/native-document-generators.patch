@@ -36,27 +36,32 @@ index 04f6d8e9c..ae5be8c4a 100644
  
          # This ensures that inline type-annotated ARRAY literals like ARRAY<INT64>[1, 2, 3]
 diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
-index 78a67ab5a..b9102eda7 100644
+index 78a67ab5a..7f9828fba 100644
 --- a/sqlglot/generators/clickhouse.py
 +++ b/sqlglot/generators/clickhouse.py
-@@ -4,6 +4,11 @@ import datetime
+@@ -4,6 +4,13 @@ import datetime
  import typing as t
  
  from sqlglot import exp, generator
 +from sqlglot.benchbox.documents import (
 +    clickhouse_cast,
++    NATIVE_DOCUMENT,
++    feeds_json_text,
 +    is_native_parse,
 +    native_cast,
 +)
  from sqlglot.dialects.dialect import (
      arg_max_or_min_no_count,
      array_sort_order,
-@@ -553,7 +558,20 @@ class ClickHouseGenerator(generator.Generator):
+@@ -553,7 +560,23 @@ class ClickHouseGenerator(generator.Generator):
  
          return strtodate_sql
  
 +    def parsejson_sql(self, expression: exp.ParseJSON) -> str:
 +        if not is_native_parse(expression):
++            if expression.meta.get(NATIVE_DOCUMENT) and feeds_json_text(expression):
++                # A flagged parse read by an unflagged JSON-text function wants the text; ClickHouse has no PARSE_JSON
++                return self.sql(expression, "this")
 +            return super().parsejson_sql(expression)
 +        # JSON cannot be Nullable
 +        return self.sql(

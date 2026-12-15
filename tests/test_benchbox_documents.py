@@ -12,7 +12,7 @@ import unittest
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.benchbox.documents import native_documents
+from sqlglot.benchbox.documents import native_documents, path_segments
 from sqlglot.errors import ErrorLevel, UnsupportedError
 from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.qualify import qualify
@@ -242,10 +242,37 @@ class TestGeneratedSyntax(unittest.TestCase):
         tree = document("SELECT data ->> 'kind' FROM t")
         self.assertIsInstance(tree.selects[0], exp.Cast)
         self.assertEqual(tree.selects[0].to.this, exp.DType.TEXT)
-        self.assertEqual(
-            sqlglot.parse_one("SELECT data:kind::string FROM t", read="snowflake").selects[0].to,
-            tree.selects[0].to,
+        for snowflake_sql, postgres_sql in (
+            ("SELECT data:kind::string FROM t", "SELECT data ->> 'kind' FROM t"),
+            ("SELECT data:a.b::string FROM t", "SELECT data -> 'a' ->> 'b' FROM t"),
+            ("SELECT data:n::int FROM t", "SELECT CAST(data ->> 'n' AS INT) FROM t"),
+        ):
+            with self.subTest(sql=snowflake_sql):
+                self.assertEqual(
+                    sqlglot.parse_one(snowflake_sql, read="snowflake").selects[0],
+                    document(postgres_sql).selects[0],
+                )
+
+    def test_bigquery_output_parses_back_to_json_value_and_json_query_nodes(self):
+        tree = sqlglot.parse_one(NATIVE["bigquery"], read="bigquery")
+        scalars = sorted(
+            (e.this.sql("bigquery"), path_segments(e.expression))
+            for e in tree.find_all(exp.JSONExtractScalar)
         )
+        expected = [
+            ("data", ["kind"]),
+            ("data", ["n"]),
+            ("data", ["a", "b"]),
+            ("data", ["Mixed Key"]),
+            ("t.data", ["it's, odd"]),
+            ("data", ["kind"]),
+        ]
+        self.assertEqual(scalars, sorted(expected))
+        self.assertTrue(
+            all(e.args.get("scalar_only") for e in tree.find_all(exp.JSONExtractScalar))
+        )
+        queries = [path_segments(e.expression) for e in tree.find_all(exp.JSONExtract)]
+        self.assertEqual(queries, [["a"]])
 
 
 class TestUnflaggedOutputIsUnchanged(unittest.TestCase):
@@ -440,6 +467,13 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual(bare.sql("clickhouse"), "SELECT PARSE_JSON(x)")
         existing = native_documents(sqlglot.parse_one("SELECT PARSE_JSON(x)", read="snowflake"), [])
         self.assertEqual(existing.sql("spark"), "SELECT PARSE_JSON(x)")
+
+    def test_flagged_parse_json_read_by_a_text_function_is_the_bare_text(self):
+        tree = document("SELECT CAST(x AS JSON) ->> 'a' FROM t")
+        # Unflagged extractor over a flagged parse: every target that lacks a text-reading PARSE_JSON writes x
+        self.assertEqual(tree.sql("clickhouse"), "SELECT JSONExtractString(x, 'a') FROM t")
+        self.assertEqual(tree.sql("spark"), "SELECT GET_JSON_OBJECT(x, '$.a') FROM t")
+        self.assertEqual(tree.sql("doris"), "SELECT GET_JSON_STRING(x, '$.a') FROM t")
 
     def test_older_spark_keeps_json_text(self):
         tree = document("SELECT data ->> 'a', CAST(data ->> 'n' AS INT) FROM t")
