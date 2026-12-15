@@ -354,10 +354,15 @@
       "title": "Patch normalization emitted a hunk that adds only blank lines"
     },
     "refresh-ownership-runbook-20261214": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-16T00:23:11Z",
+        "generation": "0140258aaf6d40c88472d2f9b3c0bcf5",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:57b0502707397b6984821a6d"
+      },
       "needs": [],
       "priority": "medium",
-      "status": "open",
+      "status": "active",
       "title": "Align SQLGlot refresh runbook with current ownership"
     },
     "refresh-strict-apply-everywhere-20261201": {
