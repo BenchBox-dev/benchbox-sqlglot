@@ -497,6 +497,13 @@
       "priority": "medium",
       "status": "active",
       "title": "Move the Theseus lock from 0.2.24 to 0.3.7"
+    },
+    "union-null-cast-position-20261214": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Limit UNION NULL casting to proven positional slots"
     }
   },
   "schema_version": 3
