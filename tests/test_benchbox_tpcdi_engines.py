@@ -752,6 +752,39 @@ class TestClickHouseTpcdiRewritesOnChdb(unittest.TestCase):
             ("2020-01-02 03:04:05.000000", "1800-01-01", "9999-12-31", "2020-02-29", "42"),
         )
 
+    def test_wide_dates_match_duckdb_for_shipped_formats_and_casts(self):
+        for day in ("1967-01-02", "1800-01-01", "9999-12-31"):
+            with self.subTest(day=day):
+                compact = day.replace("-", "")
+                source = (
+                    "SELECT strptime(d, '%Y%m%d'), strptime(ts, '%Y%m%d-%H%M%S'), "
+                    "CAST(strptime(d, '%Y%m%d') AS DATE), "
+                    "CAST(strptime(ts, '%Y%m%d-%H%M%S') AS TIMESTAMP), "
+                    "CAST(iso_date AS DATE), CAST(iso_timestamp AS TIMESTAMP) "
+                    f"FROM (SELECT '{compact}' AS d, '{compact}-123456' AS ts, "
+                    f"'{day}' AS iso_date, '{day} 12:34:56.123456' AS iso_timestamp) AS dates"
+                )
+                sql = wide_date_types(sqlglot.parse_one(source, read="duckdb")).sql("clickhouse")
+                (reference,) = engines.execute("duckdb", source)
+                expected = (
+                    f"{day} 00:00:00.000000",
+                    f"{day} 12:34:56.000000",
+                    day,
+                    f"{day} 12:34:56.000000",
+                    day,
+                    f"{day} 12:34:56.123456",
+                )
+                self.assertEqual(
+                    tuple(
+                        v.isoformat(" ", timespec="microseconds")
+                        if hasattr(v, "hour")
+                        else v.isoformat()
+                        for v in reference
+                    ),
+                    expected,
+                )
+                self.assertEqual(engines.execute("chdb", sql), [expected])
+
     def test_lowercase_identifiers_find_tables_created_in_lowercase(self):
         tree = sqlglot.parse_one(
             "SELECT A.BatchID FROM Audit AS A WHERE A.Value > 1", read="duckdb"

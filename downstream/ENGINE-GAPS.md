@@ -222,6 +222,31 @@ confirmed:
 | Databricks (managed) | open-source Spark in the `in-process` job reads the literal, Databricks is Spark based | documented gap, same substitute as the Spark row |
 | Amazon Athena | Trino 484 in the `trino` job | documented gap, same substitute as the Trino row |
 
+## Wide dates and SQLite alias scope
+
+chDB 4.5.1 (ClickHouse core 26.11.1.1) and DuckDB 2.0.1 agree for
+`1967-01-02`, `1800-01-01` and `9999-12-31`. The shipped `%Y%m%d` and
+`%Y%m%d-%H%M%S` formats return midnight and `12:34:56.000000` on those
+dates, respectively. Casts to `Date32` retain the date, and ISO text cast
+to `DateTime64(6)` retains `12:34:56.123456`. This does not establish the
+range on older ClickHouse releases: the old `parseDateTime` path rejects
+1967 (`Value 1967 for year must be in the range [1970, 2106]`), and older
+`Date32` implementations can silently clamp dates. Check the target engine
+before relying on those ranges.
+
+On SQLite 3.53.1, an input column wins over a same-named projection alias
+in `WHERE`, and an inner input shadows an outer input unless the reference
+is qualified. A projection alias alone is not visible to a sibling
+projection or to its scalar subquery (`no such column: v`). The generator
+does not lower those references. Nor does a SQLite projection alias
+promise one evaluation: `SELECT tick() AS v WHERE v = 1 AND v = 2`
+returns `3` with a counter that starts at 1, after three calls. An explicit
+`AS MATERIALIZED` CTE shares the value between the tested predicate and
+projections, returning `(1, 1)` after one call. SQLite before 3.35 does not
+support that syntax; use an explicitly stored intermediate result if
+one evaluation is required. This evidence does not extend to managed
+services or arbitrary correlated rewrites.
+
 ## Writing an engine test
 
 ```python
