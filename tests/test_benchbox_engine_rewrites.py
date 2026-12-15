@@ -8,6 +8,7 @@ from sqlglot.benchbox.engine_rewrites import (
     arg_extremes_to_array_agg,
     cast_compared_columns,
     cast_union_null_columns,
+    clickhouse_statement_timestamp,
     correlated_exists_to_in,
     create_or_replace_table_to_drop_create,
     decimal_zero_literals,
@@ -486,6 +487,30 @@ def duckdb_to(dialect, func, sql, *args, **kwargs):
 
 
 class TestClickHouseTpcdiRewrites(unittest.TestCase):
+    def test_statement_timestamp_is_opt_in_and_preserves_explicit_arguments(self):
+        tree = parse_one(
+            "SELECT CURRENT_TIMESTAMP, CURRENT_TIMESTAMP(0), CURRENT_TIMESTAMP(3), "
+            "'CURRENT_TIMESTAMP', now64(9)",
+            read="postgres",
+        )
+        default = (
+            "SELECT CURRENT_TIMESTAMP(), CURRENT_TIMESTAMP(0), CURRENT_TIMESTAMP(3), "
+            "'CURRENT_TIMESTAMP', now64(9)"
+        )
+        self.assertEqual(
+            clickhouse_statement_timestamp(tree).sql("clickhouse"),
+            "SELECT now64(6), CURRENT_TIMESTAMP(0), CURRENT_TIMESTAMP(3), "
+            "'CURRENT_TIMESTAMP', now64(9)",
+        )
+        self.assertEqual(tree.sql("clickhouse"), default)
+
+    def test_statement_timestamp_rewrites_root_and_updates_children_in_place(self):
+        timestamp = parse_one("CURRENT_TIMESTAMP", read="duckdb")
+        self.assertEqual(clickhouse_statement_timestamp(timestamp).sql("clickhouse"), "now64(6)")
+        tree = parse_one("SELECT CURRENT_TIMESTAMP AS ts", read="duckdb")
+        clickhouse_statement_timestamp(tree, copy=False)
+        self.assertEqual(tree.sql("clickhouse"), "SELECT now64(6) AS ts")
+
     def test_wide_date_types_cast_dates_and_timestamps(self):
         self.assertEqual(
             duckdb_to(
