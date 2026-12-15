@@ -6,7 +6,7 @@
   "acceptance_met": [
     "DuckDB source and generated Presto/Trino distinguish unrelated u.k from visible t.k. Protect ordinals, qualified names, unknown schema, nested and sibling scopes, aliases and aggregate/window exclusions."
   ],
-  "context": "Fork PR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/244, head cbe2db1d82d47d8172e6a17f9429bb68c34f27c4, proposes 30.40.0.6. Focused tests and strict patch replay: 13 passed, 2 native Trino checks skipped; DuckDB rows verified, Presto/Trino generation only. Scoped mypy and formatting passed. Ruff reports six findings also present on the base. Live main was 30.40.0.3; open #241 proposes .4 and #242 proposes .5. Recheck version order and live main, require exact-head hosted SHIP and CI, merge using a merge commit only, then capture verified wheel version, fork SHA and SHA256 before finishing. BenchBox core was not changed.\n\nHead 397d230881 includes the shared real-engine scoped alias control in the existing Trino workflow. The previous green service job did not execute that class. Pinned Ruff, actionlint, strict replay and DuckDB passed locally, 13 passes, three unavailable Trino tests. Require the current native job receipt.",
+  "context": "Fork PR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/244, head cbe2db1d82d47d8172e6a17f9429bb68c34f27c4, proposes 30.40.0.6. Focused tests and strict patch replay: 13 passed, 2 native Trino checks skipped; DuckDB rows verified, Presto/Trino generation only. Scoped mypy and formatting passed. Ruff reports six findings also present on the base. Live main was 30.40.0.3; open #241 proposes .4 and #242 proposes .5. Recheck version order and live main, require exact-head hosted SHIP and CI, merge using a merge commit only, then capture verified wheel version, fork SHA and SHA256 before finishing. BenchBox core was not changed.\n\nHead 397d230881 includes the shared real-engine scoped alias control in the existing Trino workflow. The previous green service job did not execute that class. Pinned Ruff, actionlint, strict replay and DuckDB passed locally, 13 passes, three unavailable Trino tests. Require the current native job receipt.\n\n2026-12-15: #242 approved at 9765e72fce but conflicted after #241 merged (.4). Merged main, kept .5; 160 passed locally. Head 1bec9b05a1 needs a fresh exact-head review.",
   "decisions": [
     {
       "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
@@ -86,6 +86,14 @@
       "generation": "01c87a706a264df99c73f6da421e7c70",
       "op": "release",
       "op_id": "c1b64d4cc31d4d92bef5c41b1a105c4b",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T14:38:10Z",
+      "client": "omp-release",
+      "op": "update",
+      "op_id": "287b2aed43ea4713b94529ba9d2b2d19",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
