@@ -376,18 +376,20 @@ class GroupByAliases:
 
     def test_scoped_alias_and_real_input_collision(self):
         columns = {"t": ["a"], "u": ["k"]}
+        # k % 2 merges inputs, so grouping by the alias and by the input column give different rows.
+        expected = {"t": [(0, 1), (1, 2)], "u": [(0, 1), (1, 1), (1, 1)]}
         for table, column in (("t", "a"), ("u", "k")):
             with self.subTest(table=table):
-                sql = f"SELECT {column} + 1 AS k, COUNT(*) FROM {table} GROUP BY k ORDER BY 1"
+                sql = f"SELECT {column} % 2 AS k, COUNT(*) FROM {table} GROUP BY k ORDER BY 1, 2"
                 tree = expand_group_by_aliases(
                     sqlglot.parse_one(sql, read="duckdb"), source_columns=columns
                 )
-                fixture = f"WITH {table}({column}) AS (VALUES (1), (1), (2)) "
+                fixture = f"WITH {table}({column}) AS (VALUES (1), (2), (3)) "
                 if self.engine == "duckdb":
-                    self.assertEqual(engines.execute("duckdb", fixture + sql), [(2, 2), (3, 1)])
+                    self.assertEqual(engines.execute("duckdb", fixture + sql), expected[table])
                 translated = tree.sql(engines.ENGINES[self.engine].dialect)
                 self.assertEqual(
-                    engines.execute(self.engine, fixture + translated), [(2, 2), (3, 1)]
+                    engines.execute(self.engine, fixture + translated), expected[table]
                 )
 
 
