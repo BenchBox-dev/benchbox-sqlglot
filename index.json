@@ -529,7 +529,7 @@
       ],
       "priority": "medium",
       "status": "active",
-      "title": "Move the Theseus lock from 0.2.24 to 0.3.7"
+      "title": "Move the Theseus lock from 0.2.24 to 0.3.6 in steps (0.2.25, 0.2.28, 0.3.6)"
     },
     "union-null-cast-position-20261214": {
       "claim": null,
