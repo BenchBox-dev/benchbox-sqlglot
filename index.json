@@ -178,6 +178,13 @@
       "status": "done",
       "title": "Fork workflows pin actions that GitHub forces from Node.js 20 onto Node.js 24"
     },
+    "group-alias-source-scope-20261214": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Supply visible source columns for GROUP BY alias expansion"
+    },
     "hand-refresh-v30-37-0-20261203": {
       "claim": null,
       "needs": [],

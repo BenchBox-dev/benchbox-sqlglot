@@ -1,0 +1,17 @@
+{
+  "acceptance": [
+    "DuckDB source and generated Presto/Trino distinguish unrelated u.k from visible t.k. Protect ordinals, qualified names, unknown schema, nested and sibling scopes, aliases and aggregate/window exclusions.",
+    "Verify existing flat callers and publish an exact wheel; record version, SHA and digest for BenchBox consumer. No target execution claim from generation."
+  ],
+  "description": "In expand_group_by_aliases add optional per-source columns using existing scope bindings. Keep flat callers compatible. Demonstrate unrelated u(k) suppresses expansion on t(a) before changing; omit unnecessary changes if already corrected.\nGuardrails: Use a dedicated worktree, preserve unrelated edits and published contracts. Stop on unapproved output changes, holds or unresolved blocking reviews. No stand-ins, gate bypasses, cloud spend, waiver or silent rebaseline. Verify focused regressions and caller controls; finish only after protected merge and record evidence. Fork: fresh origin/main, strict patch replay, check version against live main before merge, exact-head hosted SHIP and CI, merge commit only. No upstream posts.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T00:17:08Z",
+      "client": "omp-release",
+      "op": "create",
+      "op_id": "533eacfed6cf411cb76f80d1a0591d31",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    }
+  ]
+}
