@@ -521,17 +521,12 @@
       "title": "Let a drifting carried patch be fixed before upstream tags the release that breaks it"
     },
     "theseus-lock-0-3-7-20261211": {
-      "claim": {
-        "expires_at": "2026-12-16T00:23:14Z",
-        "generation": "9232958aedc0410eafa9af51655ea57c",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:1196d90059322a0f86073525"
-      },
+      "claim": null,
       "needs": [
         "review-chain-drop-google-20261211"
       ],
       "priority": "medium",
-      "status": "active",
+      "status": "open",
       "title": "Move the Theseus lock from 0.2.24 to 0.3.7"
     },
     "union-null-cast-position-20261214": {
