@@ -34,6 +34,17 @@
       "op": "update",
       "op_id": "7ff07bcb54fc8c8452832dcdc312774e",
       "session_id": "f41710f971e7472e8126e285fdb791d3"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T01:02:59Z",
+      "client": "omp-release",
+      "displaced": "mcp:omp-coding-agent:joe@joe-mac-mini.local:57b0502707397b6984821a6d",
+      "generation": "e205b8e33c8f445386bb03277d7a3078",
+      "op": "takeover",
+      "op_id": "4f16f8534d2b413388869d1707b9ef6b",
+      "reason": "Dedicated no-session OMP worker exited after posting #243 and recording verification; process completion confirmed. Release the orphaned claim pending hosted review.",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
 }

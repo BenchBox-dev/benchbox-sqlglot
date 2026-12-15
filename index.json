@@ -350,10 +350,10 @@
     },
     "refresh-ownership-runbook-20261214": {
       "claim": {
-        "expires_at": "2026-12-16T00:23:11Z",
-        "generation": "0140258aaf6d40c88472d2f9b3c0bcf5",
+        "expires_at": "2026-12-16T01:02:59Z",
+        "generation": "e205b8e33c8f445386bb03277d7a3078",
         "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:57b0502707397b6984821a6d"
+        "worker": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc"
       },
       "needs": [],
       "priority": "medium",
