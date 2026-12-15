@@ -179,7 +179,7 @@ class TestPostgresJsonb(RawNullReads, DocumentExecution, unittest.TestCase):
 
 
 @requires_engine("chdb")
-class TestClickHouseJson(RawNullReads, DocumentExecution, unittest.TestCase):
+class TestClickHouseJson(DocumentExecution, unittest.TestCase):
     DIALECT = "clickhouse"
     COLUMN_TYPES = ("JSON",)
 
@@ -192,6 +192,26 @@ class TestClickHouseJson(RawNullReads, DocumentExecution, unittest.TestCase):
 
     def create(self, column_type):
         return f"CREATE TABLE docs (id Int32, data {column_type}) ENGINE = Memory"
+
+    def test_object_leaf_and_missing_reads(self):
+        # `data.a` is NULL when `a` holds an object (it needs `data.^a`), so a text read falls back to the
+        # serialized object; a missing key stays NULL. A raw read keeps the JSON text function.
+        with self.connection() as run:
+            self.loaded(run, "JSON")
+            rows = run(
+                translate(
+                    "SELECT id, data ->> 'kind', data ->> 'a', data ->> 'missing', data ->> 'nul', "
+                    "data -> 'a', data -> 'kind', data -> 'missing' FROM docs ORDER BY id",
+                    "clickhouse",
+                )
+            )
+        self.assertEqual(
+            normalize(rows),
+            [
+                (1, "a", '{"b":7}', None, None, '{"b":7}', '"a"', ""),
+                (2, None, None, None, None, "", "", ""),
+            ],
+        )
 
     def test_array_subscripts_and_a_key_with_a_comma(self):
         # JSON paths count arrays from 0, ClickHouse subcolumns from 1; the generator shifts the index

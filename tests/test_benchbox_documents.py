@@ -55,9 +55,12 @@ NATIVE = {
         "FROM t WHERE CAST(data.kind AS VARCHAR(MAX)) = 'a'"
     ),
     "clickhouse": (
-        "SELECT CAST(data.kind AS Nullable(String)) AS k, CAST(data.n AS Nullable(Int64)) AS n, "
-        'CAST(data.a.b AS Nullable(Float64)) AS ab, data.a AS raw, CAST(data."Mixed Key" AS Nullable(String)) AS mk, '
-        "CAST(t.data.\"it's, odd\" AS Nullable(String)) AS odd FROM t WHERE CAST(data.kind AS Nullable(String)) = 'a'"
+        "SELECT COALESCE(CAST(data.kind AS Nullable(String)), nullIf(toString(data.^kind), '{}')) AS k, "
+        "CAST(data.n AS Nullable(Int64)) AS n, CAST(data.a.b AS Nullable(Float64)) AS ab, "
+        "JSONExtractRaw(data, 'a') AS raw, "
+        'COALESCE(CAST(data."Mixed Key" AS Nullable(String)), nullIf(toString(data.^"Mixed Key"), \'{}\')) AS mk, '
+        "COALESCE(CAST(t.data.\"it's, odd\" AS Nullable(String)), nullIf(toString(t.data.^\"it's, odd\"), '{}')) AS odd "
+        "FROM t WHERE COALESCE(CAST(data.kind AS Nullable(String)), nullIf(toString(data.^kind), '{}')) = 'a'"
     ),
     "doris": (
         "SELECT CAST(`data`['kind'] AS STRING) AS k, CAST(`data`['n'] AS BIGINT) AS n, "
@@ -185,7 +188,7 @@ class TestGeneratedSyntax(unittest.TestCase):
             tree.sql("databricks"), "SELECT TRY_CAST(CAST(data:a AS STRING) AS INT) FROM t"
         )
 
-    def test_clickhouse_casts_are_nullable_and_arrays_start_at_one(self):
+    def test_clickhouse_arrays_start_at_one_and_read_leaves_only(self):
         tree = document("SELECT data -> 'a' -> 0 ->> 'c', CAST(data ->> 'n' AS INT) FROM t")
         self.assertEqual(
             tree.sql("clickhouse"),

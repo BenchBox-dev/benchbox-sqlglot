@@ -6,10 +6,8 @@ import typing as t
 from sqlglot import exp, generator
 from sqlglot.benchbox.documents import (
     clickhouse_cast,
-    clickhouse_subcolumn,
     is_native_parse,
     native_cast,
-    with_native_extract,
 )
 from sqlglot.dialects.dialect import (
     arg_max_or_min_no_count,
@@ -355,9 +353,7 @@ class ClickHouseGenerator(generator.Generator):
         exp.IsNan: rename_func("isNaN"),
         exp.JarowinklerSimilarity: jarowinkler_similarity("jaroWinklerSimilarity"),
         exp.JSONCast: _json_cast_sql,
-        exp.JSONExtract: with_native_extract(
-            clickhouse_subcolumn, json_extract_segments("JSONExtractRaw", quoted_index=False)
-        ),
+        exp.JSONExtract: json_extract_segments("JSONExtractRaw", quoted_index=False),
         exp.JSONExtractScalar: json_extract_segments("JSONExtractString", quoted_index=False),
         exp.JSONPathKey: json_path_key_only_name,
         exp.JSONPathRoot: lambda *_: "",

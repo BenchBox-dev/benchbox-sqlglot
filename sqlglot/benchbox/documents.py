@@ -7,7 +7,7 @@ write the JSON-text functions instead (``GET_JSON_OBJECT``, ``JSON_EXTRACT_PATH`
 text. Whether a column is a document column is the caller's knowledge, not the SQL's: a parsed
 ``v:a`` may read JSON text or a ``VARIANT``. ``native_documents`` therefore adds the meta flag
 ``native_document`` to the extractions of the columns the caller names, and the generators of Spark,
-PostgreSQL, Redshift, ClickHouse, Doris and BigQuery write flagged extractions in each engine's own
+PostgreSQL, Redshift, ClickHouse (text and typed reads only), Doris and BigQuery write flagged extractions in each engine's own
 syntax. Unflagged extractions, parsed from any dialect, keep their JSON-text output. The functions
 here name no table, column or benchmark.
 
@@ -314,23 +314,35 @@ def redshift_super(self: Generator, base: exp.Expr, segments: list[Segment]) -> 
     return None if node is None else self.sql(node)
 
 
-def clickhouse_subcolumn(self: Generator, base: exp.Expr, segments: list[Segment]) -> str | None:
-    """JSON subcolumn ``data.a.b``; arrays are 1-based and ``Bracket`` adds the shift."""
-    node = _navigation(base, segments, lower=False, dotted=True)
-    return None if node is None else self.sql(node)
-
-
 def clickhouse_cast(
     self: Generator, base: exp.Expr, segments: list[Segment], to: exp.DataType
 ) -> str | None:
-    """``CAST(data.a AS Nullable(T))``: without ``Nullable`` a missing field reads ``''`` or ``0``."""
+    """``CAST(data.a AS Nullable(T))``: without ``Nullable`` a missing field reads ``''`` or ``0``.
+
+    ClickHouse stores only leaf paths in a ``JSON`` column: ``data.a`` is NULL when ``a`` holds an
+    object, which ``data.^a`` returns. A text read therefore takes the leaf and falls back to the
+    serialized sub-object, ``COALESCE(CAST(data.a AS Nullable(String)), NULLIF(toString(data.^a), '{}'))``;
+    ``data.^a`` of a missing key is ``{}``, which the ``NULLIF`` turns back into NULL (an object that is
+    itself ``{}`` reads NULL too). A path with an array subscript has no ``^`` form (``data.k[2].^z`` is a syntax error) and
+    reads the leaf only.
+    """
     node = _navigation(base, segments, lower=False, dotted=True)
     if node is None:
         return None
 
     target = to.copy()
     target.set("nullable", True)
-    return self.sql(exp.Cast(this=node, to=target))
+    leaf = exp.Cast(this=node, to=target)
+    if not (to.is_type(*exp.DataType.TEXT_TYPES) and all(isinstance(s, str) for s in segments)):
+        return self.sql(leaf)
+
+    parent = _navigation(base, segments[:-1], lower=False, dotted=True)
+    assert parent is not None
+    key = "^" + self.sql(_identifier(str(segments[-1]), False))
+    sub_object = exp.Dot(this=parent, expression=exp.Var(this=key))
+    text = exp.Anonymous(this="toString", expressions=[sub_object])
+    fallback = exp.Nullif(this=text, expression=exp.Literal.string("{}"))
+    return self.sql(exp.Coalesce(this=leaf, expressions=[fallback]))
 
 
 def doris_variant(self: Generator, base: exp.Expr, segments: list[Segment]) -> str | None:

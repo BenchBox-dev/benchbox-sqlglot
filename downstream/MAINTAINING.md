@@ -639,8 +639,7 @@ Only flagged nodes change (extractions and `ParseJSON`; Spark also needs version
 carried patch `native-document-generators` makes seven generators write them natively: Spark `VARIANT_GET(data, '$.a', 'string')` and
 `PARSE_JSON(x)` (Databricks keeps `data:a`, Snowflake keeps `GET_PATH`), PostgreSQL `data ->> 'a'` and `data #>> '{a,b}'` (a typed read
 casts the text, since `CAST(data -> 'n' AS INT)` fails on `json`), Redshift `data.a[0]` (`enable_case_sensitive_identifier` must be on for
-keys with upper case; the generator quotes them), ClickHouse `CAST(data.a AS Nullable(T))` and `CAST(x AS JSON)` (arrays are 1-based; a
-key with a dot stays a JSON-text read), Doris `CAST(data['a']['b'] AS T)` and `CAST(x AS VARIANT)` (no array subscript: reported as
+keys with upper case; the generator quotes them), ClickHouse `CAST(data.a AS Nullable(T))` for typed reads, `COALESCE(CAST(data.a AS Nullable(String)), nullIf(toString(data.^a), '{}'))` for text reads (a `JSON` column stores leaf paths, so `data.a` is NULL for an object; arrays are 1-based and have no `^` form, so a path with a subscript reads leaves only) and `CAST(x AS JSON)`; a raw read (`data -> 'a'`) and a key with a dot keep the `JSONExtractRaw` text function, which returns `''` for a missing key, Doris `CAST(data['a']['b'] AS T)` and `CAST(x AS VARIANT)` (no array subscript: reported as
 unsupported) and BigQuery `JSON_VALUE(data, '$.a')` / `JSON_QUERY`. Doris 4.1.3 parses `CAST(text AS VARIANT)`; the Doris
 documentation says 4.1.4 added `PARSE_TO_VARIANT` and that later releases keep the text of a cast as a VARIANT string, so the Doris writer
 needs revisiting when the pinned image moves past 4.1.3. A missing key and a JSON `null` both read as SQL `NULL` for a scalar read on every

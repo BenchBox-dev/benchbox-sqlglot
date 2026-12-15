@@ -382,7 +382,9 @@ The executed targets pin their own documentation: [PostgreSQL 16 JSON operators]
 (subcolumns, 1-based arrays, `Dynamic` values: a cast without `Nullable` turns a missing field into `''` or `0`, so the generator writes
 `Nullable`) and [Doris VARIANT](https://doris.apache.org/docs/4.x/sql-manual/basic-element/sql-data-types/semi-structured/VARIANT/)
 (`v['a']['b']`, a missing key is `NULL`, JSON `null` equals SQL `NULL`). Doris is the only executed target not run locally: no container runs in
-the local environment, so the `doris` job is its proof. Open Doris question: `CAST(text AS VARIANT)` parses JSON on 4.1.3 but its
+the local environment, so the `doris` job is its proof. ClickHouse reads of a key holding an object (chDB, `TestClickHouseJson.test_object_leaf_and_missing_reads`): `data.a` is NULL, `data.^a` is the object, and a missing key's `data.^a` is `{}`; the text read is `COALESCE(CAST(data.a AS Nullable(String)), nullIf(toString(data.^a), '{}'))`, which returns `a`, `{"b":7}` and NULL for a leaf, an object and a missing key (an object that is itself `{}` reads NULL), and `data.^k[2].z` is a syntax error, so paths with a subscript read leaves only. Raw reads keep `JSONExtractRaw(data, 'a')` (`{"b":7}`, `"a"`, and `''` for a missing key).
+
+Open Doris question: `CAST(text AS VARIANT)` parses JSON on 4.1.3 but its
 documentation says it keeps a VARIANT string in later releases (`PARSE_TO_VARIANT` arrives in 4.1.4), so a new Doris image needs this test rerun.
 
 ### Accepted limitations
