@@ -10,7 +10,7 @@
     "State exact engine versions, values, errors and remaining limits. Keep unrelated platform offers separate."
   ],
   "closing_note": "Merged #245 at 184cab8374f6f131bf4d86668ffd6c6730de99cd, App SHIP and review-gate success on 01144c13a0, 21 required checks passed. Hosted engine run 49429028643 and 15 focused checks including strict replay. chDB 4.5.1 matched DuckDB on 1967, 1800 and 9999 through shipped formats and casts. SQLite 3.53.1 exercised input precedence, qualified names, shadowing and repeated evaluation; materialized control evaluated once. Runtime unchanged. No managed-service guarantee.",
-  "context": "Fork PR #245 (01144c13a037fbd797df82de4c2682a4d2be0450) adds execution evidence and engine limits only, with no runtime/version change and no overlap with #241. Fifteen focused checks including strict replay passed; pinned Ruff lint and format passed. chDB 4.5.1/core 26.11.1.1 and DuckDB 2.0.1 agreed on all three dates; SQLite 3.53.1 confirmed input and alias binding and one call through the materialized CTE. Finish only after exact-head hosted SHIP, required CI, live version check and protected merge commit.\n\nProtected publication is pending: the required-check watch timed out with jobs still queued and no App review-gate verdict on the exact head. Focused mypy also passed. Live main is 30.40.0.3 at this check; this PR does not change the version. Recheck live main and open versions before merging.",
+  "context": "Fork PR #245 (01144c13a037fbd797df82de4c2682a4d2be0450) adds execution evidence and engine limits only, with no runtime/version change and no overlap with #241. Fifteen focused checks including strict replay passed; pinned Ruff lint and format passed. chDB 4.5.1/core 26.11.1.1 and DuckDB 2.0.1 agreed on all three dates; SQLite 3.53.1 confirmed input and alias binding and one call through the materialized CTE. Finish only after exact-head hosted SHIP, required CI, live version check and protected merge commit.\n\nProtected publication is pending: the required-check watch timed out with jobs still queued and no App review-gate verdict on the exact head. Focused mypy also passed. Live main is 30.40.0.3 at this check; this PR does not change the version. Recheck live main and open versions before merging.\n\n2026-12-15: #243 D1-D3 fixed (stray + markers removed). Head cc496bd787 awaiting review.",
   "decisions": [
     {
       "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
@@ -90,6 +90,14 @@
       "generation": "492c9abacec543e59f8cf963ea245821",
       "op": "finish",
       "op_id": "034f443739794bc79a544c40004235b9",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T14:38:07Z",
+      "client": "omp-release",
+      "op": "update",
+      "op_id": "509822bc4de844e4bd1bd4de21e72d8b",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
