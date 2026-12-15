@@ -45,6 +45,15 @@
       "op_id": "4f16f8534d2b413388869d1707b9ef6b",
       "reason": "Dedicated no-session OMP worker exited after posting #243 and recording verification; process completion confirmed. Release the orphaned claim pending hosted review.",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T01:03:03Z",
+      "client": "omp-release",
+      "generation": "e205b8e33c8f445386bb03277d7a3078",
+      "op": "release",
+      "op_id": "c5e16b8784594a1aa75e519112fe1cd6",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
 }
