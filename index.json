@@ -522,10 +522,10 @@
     },
     "theseus-lock-0-3-7-20261211": {
       "claim": {
-        "expires_at": "2026-12-12T19:49:57Z",
-        "generation": "4d0d5ec7754d435ba50eb9489d8689f1",
+        "expires_at": "2026-12-16T00:23:14Z",
+        "generation": "9232958aedc0410eafa9af51655ea57c",
         "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:ca79f2a8929d2de9350c5789"
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:1196d90059322a0f86073525"
       },
       "needs": [
         "review-chain-drop-google-20261211"
