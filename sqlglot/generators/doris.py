@@ -4,6 +4,7 @@ import re
 import typing as t
 
 from sqlglot import exp, transforms
+from sqlglot.benchbox.documents import doris_variant, is_native_parse, native_extract
 from sqlglot.dialects.dialect import (
     approx_count_distinct_sql,
     groupconcat_sql,
@@ -718,6 +719,16 @@ class DorisGenerator(MySQLGenerator):
             weight,
             expression.args["quantile"],
         )
+
+    def jsonextract_sql(self, expression: exp.JSONExtract) -> str:
+        native = native_extract(expression)
+        sql = doris_variant(self, *native) if native else None
+        return self.function_fallback_sql(expression) if sql is None else sql
+
+    def parsejson_sql(self, expression: exp.ParseJSON) -> str:
+        if not is_native_parse(expression):
+            return super().parsejson_sql(expression)
+        return self.sql(exp.cast(expression.this, exp.DType.VARIANT))
 
     def jsonextractscalar_sql(self, expression: exp.JSONExtractScalar) -> str:
         value = self.func("GET_JSON_STRING", expression.this, expression.expression)

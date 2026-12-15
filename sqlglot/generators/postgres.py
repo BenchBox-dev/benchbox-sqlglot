@@ -3,6 +3,13 @@ from __future__ import annotations
 import typing as t
 
 from sqlglot import exp, generator, transforms
+from sqlglot.benchbox.documents import (
+    native_cast,
+    parenthesize,
+    postgres_cast,
+    postgres_jsonb,
+    with_native_extract,
+)
 from sqlglot.dialects.dialect import (
     DATE_ADD_OR_SUB,
     JSON_EXTRACT_TYPE,
@@ -294,6 +301,8 @@ def _left_right_sql(self: PostgresGenerator, expression: exp.Left | exp.Right) -
 
 
 class PostgresGenerator(generator.Generator):
+    # `jsonb` columns: `->`, `->>`, `#>`, `#>>` for the native marker (Redshift's SUPER has its own)
+    NATIVE_JSONB = True
     BARE_OPERATORS = {"<=>"}
     DAYOFWEEK_ZERO_BASED = True
     SELECT_KINDS = ()
@@ -417,7 +426,9 @@ class PostgresGenerator(generator.Generator):
             self.sql(e, "this"),
             suffix=f"{self.sql(e, 'order')})",
         ),
-        exp.JSONExtract: _json_extract_sql("JSON_EXTRACT_PATH", "->"),
+        exp.JSONExtract: with_native_extract(
+            postgres_jsonb, _json_extract_sql("JSON_EXTRACT_PATH", "->"), wrap=True
+        ),
         exp.JSONExtractScalar: _json_extract_sql("JSON_EXTRACT_PATH_TEXT", "->>"),
         exp.JSONBExtract: lambda self, e: arrow_json_extract_sql(self, e, op="#>"),
         exp.JSONBExtractScalar: lambda self, e: arrow_json_extract_sql(self, e, op="#>>"),
@@ -695,6 +706,10 @@ class PostgresGenerator(generator.Generator):
         return super().datatype_sql(expression)
 
     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
+        native = native_cast(expression) if self.NATIVE_JSONB else None
+        if native:
+            return parenthesize(self, expression, postgres_cast(self, *native))
+
         this = expression.this
 
         # Postgres casts DIV() to decimal for transpilation but when roundtripping it's superfluous

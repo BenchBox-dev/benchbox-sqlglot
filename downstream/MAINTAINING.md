@@ -630,6 +630,22 @@ writes them for SingleStore as `EUCLIDEAN_DISTANCE` and the `DOT_PRODUCT` cosine
 `LIST_` spellings back. `tests/test_benchbox_vector_functions.py` runs the formula on DuckDB (`ARRAY_INNER_PRODUCT` for
 `DOT_PRODUCT`) against the native function.
 
+`sqlglot.benchbox.documents.native_documents(expression, columns, copy=True)` (an `original` file, entry `benchbox-documents`) is how
+BenchBox reads document columns natively. A parsed `v:a` can mean JSON text or a `VARIANT`, so the caller names the document
+columns: extractions (`->`, `->>`, `GET_PATH`, `JSON_EXTRACT`, `v:a`) whose operand is one of them become
+`JSONExtract(variant_extract=True, requires_json=True)` with the meta flag `native_document`, a scalar read becomes
+`CAST(<extraction> AS TEXT)` (the shape Snowflake's `v:a::string` parses to), and `CAST(<text> AS JSON)` becomes `ParseJSON`, and every `ParseJSON` in the tree gets the same flag.
+Only flagged nodes change (extractions and `ParseJSON`; Spark also needs version 4.0 or later, older versions keep the JSON-text form; a safe parse, Snowflake `TRY_PARSE_JSON`, is native only on Spark as `TRY_PARSE_JSON(x)`, and ClickHouse and Doris keep their old output for it): Snowflake colon syntax parsed from SQL keeps writing JSON-text functions in every dialect. The
+carried patch `native-document-generators` makes seven generators write them natively: Spark `VARIANT_GET(data, '$.a', 'string')` and
+`PARSE_JSON(x)` (Databricks keeps `data:a`, Snowflake keeps `GET_PATH`), PostgreSQL `data ->> 'a'` and `data #>> '{a,b}'` (a typed read
+casts the text, since `CAST(data -> 'n' AS INT)` fails on `json`), Redshift `data.a[0]` (`enable_case_sensitive_identifier` must be on for
+keys with upper case; the generator quotes them), ClickHouse `CAST(data.a AS Nullable(T))` for typed reads, `COALESCE(CAST(data.a.b AS Nullable(String)), nullIf(toString(data.^a.b), '{}'))` for text reads (the caret goes before the whole path) (a `JSON` column stores leaf paths, so `data.a` is NULL for an object; arrays are 1-based and have no `^` form, so a path with a subscript reads leaves only) and `CAST(x AS JSON)`; a raw read (`data -> 'a'`) and a key with a dot keep the `JSONExtractRaw` text function, which returns `''` for a missing key, Doris `CAST(data['a']['b'] AS T)` and `CAST(x AS VARIANT)` (no array subscript: reported as
+unsupported) and BigQuery `JSON_VALUE(data, '$.a')` / `JSON_QUERY`. Doris 4.1.3 parses `CAST(text AS VARIANT)`; the Doris
+documentation says 4.1.4 added `PARSE_TO_VARIANT` and that later releases keep the text of a cast as a VARIANT string, so the Doris writer
+needs revisiting when the pinned image moves past 4.1.3. A missing key and a JSON `null` both read as SQL `NULL` for a scalar read on every
+engine; a raw read keeps the JSON `null` on Spark and PostgreSQL only (`RawNullReads` in `tests/test_benchbox_documents_engines.py`).
+`tests/test_benchbox_documents_engines.py` creates the native column type and runs the reads on PySpark, chDB, PostgreSQL and Doris.
+
 `ansi` and `standard` are not dialects the fork provides, and the fork has no alias
 dialects. The caller resolves them before calling SQLGlot: BenchBox's platform
 registry maps `ansi` and `standard` (and every platform name) to a dialect that
