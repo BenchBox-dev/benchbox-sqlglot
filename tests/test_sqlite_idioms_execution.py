@@ -7,6 +7,7 @@ engine's own current date.
 """
 
 import datetime
+import sqlite3
 import unittest
 
 import sqlglot
@@ -88,6 +89,71 @@ class TestSqliteDateIdiomsOnSqlite(SqliteDateIdioms, unittest.TestCase):
 
     def date_literal(self, value):
         return f"'{value}'"
+
+
+class TestSqliteAliasScope(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.executescript(
+            "CREATE TABLE t(id INTEGER, x INTEGER); INSERT INTO t VALUES (1, 10), (2, 2);"
+            "CREATE TABLE inner_t(x INTEGER); INSERT INTO inner_t VALUES (3);"
+        )
+
+    def query(self, sql):
+        (translated,) = sqlglot.transpile(sql, read="sqlite", write="sqlite")
+        return self.db.execute(translated).fetchall()
+
+    def test_real_input_wins_over_projection_alias_in_where(self):
+        sql = "SELECT id, id + 100 AS x FROM t WHERE x > 5 ORDER BY id"
+        reference = self.db.execute(
+            "SELECT id, id + 100 AS x FROM t WHERE t.x > 5 ORDER BY id"
+        ).fetchall()
+        self.assertEqual(reference, [(1, 101)])
+        self.assertEqual(self.query(sql), reference)
+
+    def test_inner_input_shadows_outer_input_but_qualified_column_keeps_binding(self):
+        sql = (
+            "SELECT id + 100 AS x, (SELECT x FROM inner_t WHERE x < t.x), "
+            "(SELECT t.x), (SELECT x) FROM t ORDER BY id"
+        )
+        reference = self.db.execute(
+            "SELECT id + 100 AS x, (SELECT inner_t.x FROM inner_t WHERE inner_t.x < t.x), "
+            "t.x, t.x FROM t ORDER BY id"
+        ).fetchall()
+        self.assertEqual(reference, [(101, 3, 10, 10), (102, None, 2, 2)])
+        self.assertEqual(self.query(sql), reference)
+
+    def test_projection_alias_is_not_visible_in_sibling_or_nested_projection(self):
+        for projection in ("v", "(SELECT v)"):
+            error = self.assertRaisesRegex(sqlite3.OperationalError, "no such column: v")
+            with self.subTest(projection=projection), error:
+                self.query(f"SELECT 1 AS v, {projection} AS again")
+
+    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 35), "SQLite needs AS MATERIALIZED")
+    def test_materialized_volatile_value_is_shared_by_predicate_and_projection(self):
+        calls = []
+
+        def tick():
+            calls.append(None)
+            return len(calls)
+
+        self.db.create_function("tick", 0, tick)
+        # Match native SQLite without making its evaluation order a generator contract.
+        source = "SELECT tick() AS v WHERE v = 1 AND v = 2"
+        reference = self.db.execute(source).fetchall(), len(calls)
+        calls.clear()
+        self.assertEqual((self.query(source), len(calls)), reference)
+        calls.clear()
+
+        self.assertEqual(
+            self.query(
+                "WITH vals AS MATERIALIZED (SELECT tick() AS v) "
+                "SELECT v, v FROM vals WHERE v = 1 AND v = 1"
+            ),
+            [(1, 1)],
+        )
+        self.assertEqual(len(calls), 1)
 
 
 @requires_engine("duckdb")
