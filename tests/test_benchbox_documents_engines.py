@@ -213,6 +213,38 @@ class TestClickHouseJson(DocumentExecution, unittest.TestCase):
             ],
         )
 
+    def test_nested_object_text_reads(self):
+        # The caret goes before the whole path: `data.^a.b` is the object, `data.a.^b` is always empty
+        with self.connection() as run:
+            run("DROP TABLE IF EXISTS docs")
+            run(self.create("JSON"))
+            run(
+                translate(
+                    """INSERT INTO docs SELECT 1, CAST('{"a": {"b": {"c": 1}, "leaf": "x", "nul": null, "p, q": {"r": 2}, "d": {"e": {"f": "deep"}, "s": "y"}}}' AS JSON)""",
+                    "clickhouse",
+                )
+            )
+            run(
+                translate(
+                    """INSERT INTO docs SELECT 2, CAST('{"other": 1}' AS JSON)""", "clickhouse"
+                )
+            )
+            rows = run(
+                translate(
+                    "SELECT data -> 'a' ->> 'b', data -> 'a' ->> 'leaf', data -> 'a' ->> 'nul', "
+                    "data -> 'a' ->> 'missing', data -> 'a' -> 'd' ->> 'e', data -> 'a' -> 'd' ->> 's', "
+                    "data -> 'a' ->> 'p, q', data -> 'a' -> 'd' -> 'e' ->> 'f' FROM docs ORDER BY id",
+                    "clickhouse",
+                )
+            )
+        self.assertEqual(
+            normalize(rows),
+            [
+                ('{"c":1}', "x", None, None, '{"f":"deep"}', "y", '{"r":2}', "deep"),
+                (None,) * 8,
+            ],
+        )
+
     def test_array_subscripts_and_a_key_with_a_comma(self):
         # JSON paths count arrays from 0, ClickHouse subcolumns from 1; the generator shifts the index
         with self.connection() as run:

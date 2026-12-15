@@ -321,10 +321,12 @@ def clickhouse_cast(
 
     ClickHouse stores only leaf paths in a ``JSON`` column: ``data.a`` is NULL when ``a`` holds an
     object, which ``data.^a`` returns. A text read therefore takes the leaf and falls back to the
-    serialized sub-object, ``COALESCE(CAST(data.a AS Nullable(String)), NULLIF(toString(data.^a), '{}'))``;
-    ``data.^a`` of a missing key is ``{}``, which the ``NULLIF`` turns back into NULL (an object that is
-    itself ``{}`` reads NULL too). A path with an array subscript has no ``^`` form (``data.k[2].^z`` is a syntax error) and
-    reads the leaf only.
+    serialized sub-object, ``COALESCE(CAST(data.a.b AS Nullable(String)), NULLIF(toString(data.^a.b), '{}'))``
+    (``exp.NestedJSONSelect``: the caret goes before the whole path, as upstream parses it).
+    ``data.^a.b`` of a missing key is ``{}``, which the ``NULLIF`` turns back into NULL (an object that
+    is itself ``{}`` reads NULL too). On chDB ``data.a.^b`` is accepted but always empty, and with an
+    array subscript ``data.k[2].^z`` is a syntax error and ``data.^k[2].z`` fails in ``arrayElement``,
+    so a path with a subscript reads the leaf only.
     """
     node = _navigation(base, segments, lower=False, dotted=True)
     if node is None:
@@ -336,10 +338,10 @@ def clickhouse_cast(
     if not (to.is_type(*exp.DataType.TEXT_TYPES) and all(isinstance(s, str) for s in segments)):
         return self.sql(leaf)
 
-    parent = _navigation(base, segments[:-1], lower=False, dotted=True)
-    assert parent is not None
-    key = "^" + self.sql(_identifier(str(segments[-1]), False))
-    sub_object = exp.Dot(this=parent, expression=exp.Var(this=key))
+    keys = [_identifier(str(s), False) for s in segments]
+    sub_object = exp.NestedJSONSelect(
+        this=base.copy(), expression=exp.Dot.build(keys) if len(keys) > 1 else keys[0]
+    )
     text = exp.Anonymous(this="toString", expressions=[sub_object])
     fallback = exp.Nullif(this=text, expression=exp.Literal.string("{}"))
     return self.sql(exp.Coalesce(this=leaf, expressions=[fallback]))

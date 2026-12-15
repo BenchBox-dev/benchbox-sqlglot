@@ -195,6 +195,19 @@ class TestGeneratedSyntax(unittest.TestCase):
             "SELECT CAST(data.a[1].c AS Nullable(String)), CAST(data.n AS Nullable(Int32)) FROM t",
         )
 
+    def test_clickhouse_text_read_puts_the_caret_before_the_whole_path(self):
+        for sql, path in (
+            ("SELECT data ->> 'a' FROM t", "a"),
+            ("SELECT data -> 'a' ->> 'b' FROM t", "a.b"),
+            ("SELECT data -> 'a' -> 'd' ->> 'e' FROM t", "a.d.e"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    document(sql).sql("clickhouse"),
+                    f"SELECT COALESCE(CAST(data.{path} AS Nullable(String)), "
+                    f"nullIf(toString(data.^{path}), '{{}}')) FROM t",
+                )
+
     def test_clickhouse_key_with_a_dot_is_not_a_subcolumn(self):
         # A dot in a key is a path separator in a subcolumn name, so the old text function is kept
         sql = document("SELECT data ->> 'a.b' FROM t").sql("clickhouse")
