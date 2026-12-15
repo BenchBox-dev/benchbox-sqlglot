@@ -1,0 +1,18 @@
+{
+  "acceptance": [
+    "Execute 1967, 1800, 9999 through shipped formats and wide casts on chDB vs DuckDB. Correct or explicitly reject proven unsupported ranges.",
+    "Test SQLite volatile alias references evaluate as required, real input precedence, ancestor shadowing and qualified columns vs reference. Preserve supported cases or explicitly reject with narrow regressions.",
+    "State exact engine versions, values, errors and remaining limits. Keep unrelated platform offers separate."
+  ],
+  "description": "Extend engine tests for wide dates and SQLite repeated volatile evaluation, alias shadowing and qualified names. Limit changes to observed differences. Update downstream/ENGINE-GAPS.md for unsupported shapes and older SQLite; no managed service claims.\nGuardrails: Use a dedicated worktree, preserve unrelated edits and published contracts. Stop on unapproved output changes, holds or unresolved blocking reviews. No stand-ins, gate bypasses, cloud spend, waiver or silent rebaseline. Verify focused regressions and caller controls; finish only after protected merge and record evidence. Fork: fresh origin/main, strict patch replay, check version against live main before merge, exact-head hosted SHIP and CI, merge commit only. No upstream posts.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T00:17:39Z",
+      "client": "omp-release",
+      "op": "create",
+      "op_id": "fe7917967792403c821377a9bd288fba",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    }
+  ]
+}
