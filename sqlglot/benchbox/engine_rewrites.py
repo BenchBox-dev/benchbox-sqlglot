@@ -18,6 +18,19 @@ from sqlglot import exp
 E = t.TypeVar("E", bound=exp.Expr)
 
 
+def clickhouse_statement_timestamp(expression: exp.Expr, copy: bool = True) -> exp.Expr:
+    """Render bare current timestamps as statement-constant ClickHouse ``now64(6)``."""
+
+    def rewrite(node: exp.Expr) -> exp.Expr:
+        if isinstance(node, exp.CurrentTimestamp) and all(v is None for v in node.args.values()):
+            timestamp = exp.Anonymous(this="now64", expressions=[exp.Literal.number(6)])
+            timestamp.add_comments(node.comments)
+            return timestamp
+        return node
+
+    return expression.transform(rewrite, copy=copy)
+
+
 def lowercase_identifiers(
     expression: E,
     patterns: t.Iterable[str | t.Pattern[str]],
