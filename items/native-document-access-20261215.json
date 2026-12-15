@@ -1,0 +1,26 @@
+{
+  "acceptance": [
+    "native_documents leaves non-named columns and non-JSON expressions byte-identical; unit tests cover nested paths, quoted keys, scalar text vs typed casts, and copy semantics.",
+    "Each target generates native SQL for extraction and parse (Snowflake GET_PATH without PARSE_JSON, Databricks data:path, Spark 4 VARIANT_GET/PARSE_JSON, PostgreSQL JSONB ->/->>, Redshift SUPER path navigation, ClickHouse JSON subcolumns, Doris VARIANT access, BigQuery JSON), asserted with validate_all.",
+    "Real-engine tests return correct typed values for string, integer, missing and JSON-null fields on PySpark 4, chDB, PostgreSQL 16 and Doris 4.1.3; gaps recorded in ENGINE-GAPS.md with substitute evidence.",
+    "Every edit to an upstream-owned file is a carried patch in downstream/patches.json with upstream_state and reason; the module and tests are an original entry; reconstruction and contract tests pass; version bumped to the next fork version.",
+    "make check, downstream/check-mypy.sh, make benchbox-dist and make benchbox-check pass; PR merged into main by merge commit after a hosted review-gate SHIP; benchbox-delivery produces a verified delivery for the new version."
+  ],
+  "context": "Owner decision 2026-12-15 (BenchBox owner choice dialog): fork first, then BenchBox adopts the delivered wheel and rebases its semi-structured feature on it. No agent attribution in commits or PR text (owner identity rule). No upstream offer in this change.",
+  "description": "BenchBox (semi-structured benchmark, BenchBox tracker item semi-structured-platforms) must load and query a document column natively on Snowflake, Databricks, Spark 4 (Delta/Iceberg v3), Doris, ClickHouse JSON, PostgreSQL JSONB, Redshift SUPER and BigQuery JSON. Today every generator treats the column as JSON text (GET_JSON_OBJECT, JSON_EXTRACT_PATH_TEXT, Snowflake GET_PATH(PARSE_JSON(...))), Spark and Doris drop ParseJSON, and type annotation does not change the output. BenchBox currently works around it with a local text rewrite, which its policy forbids.\n\nDesign: (1) original module sqlglot/benchbox/documents.py: native_documents(expression, columns, copy=True) marks JSONExtract/JSONExtractScalar on the named columns as native (the existing variant_extract=True, requires_json=True marker Snowflake already honors; scalar text becomes CAST(native extract AS text)) and turns a JSON cast of a string into exp.ParseJSON. It names no benchmark, table or column. (2) carried generator patches so spark, redshift, postgres, clickhouse and doris honor the marker natively and spark/clickhouse/doris generate ParseJSON. (3) original tests plus requires_engine tests; ENGINE-GAPS.md entries for Snowflake, Databricks, Redshift and BigQuery.",
+  "links": [
+    "downstream/MAINTAINING.md",
+    "downstream/ENGINE-GAPS.md",
+    "https://github.com/BenchBox-dev/BenchBox (tracker item semi-structured-platforms)"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:40e4598f5f616bd9cc6524dc",
+      "at": "2026-12-15T14:35:13Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "1fcfddebd4f54e69a20826861daa0771",
+      "session_id": "b8f93e5b15b1449994c2cfadc8957b91"
+    }
+  ]
+}

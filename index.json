@@ -227,6 +227,13 @@
       "status": "done",
       "title": "Merged refresh/upstream-* branches stay on the fork remote"
     },
+    "native-document-access-20261215": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Generate native document-column access and parsing for VARIANT, JSONB, SUPER and JSON targets"
+    },
     "not-offered-patches-lack-upstream-follow-up-20261112": {
       "claim": null,
       "needs": [],
