@@ -179,10 +179,15 @@
       "title": "Fork workflows pin actions that GitHub forces from Node.js 20 onto Node.js 24"
     },
     "group-alias-source-scope-20261214": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-16T01:16:47Z",
+        "generation": "01c87a706a264df99c73f6da421e7c70",
+        "renewals": 0,
+        "worker": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc"
+      },
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Supply visible source columns for GROUP BY alias expansion"
     },
     "hand-refresh-v30-37-0-20261203": {
