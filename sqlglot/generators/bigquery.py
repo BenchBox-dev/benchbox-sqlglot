@@ -6,6 +6,12 @@ from decimal import Decimal
 from fractions import Fraction
 
 from sqlglot import exp, generator, transforms
+from sqlglot.benchbox.documents import (
+    bigquery_json_query,
+    bigquery_json_value,
+    native_cast,
+    with_native_extract,
+)
 from sqlglot.benchbox.extract_parts import epoch_difference, is_day_of_week
 from sqlglot.dialects.dialect import (
     arg_max_or_min_no_count,
@@ -582,7 +588,7 @@ class BigQueryGenerator(generator.Generator):
         exp.IntDiv: rename_func("DIV"),
         exp.Int64: rename_func("INT64"),
         exp.JSONBool: rename_func("BOOL"),
-        exp.JSONExtract: _json_extract_sql,
+        exp.JSONExtract: with_native_extract(bigquery_json_query, _json_extract_sql),
         exp.JSONExtractArray: _json_extract_sql,
         exp.JSONExtractScalar: _json_extract_sql,
         exp.JSONFormat: lambda self, e: self.func(
@@ -1148,6 +1154,10 @@ class BigQueryGenerator(generator.Generator):
         return self.func(expression.sql_name(), expression.this, make_valid)
 
     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
+        native = native_cast(expression)
+        if native:
+            return bigquery_json_value(self, *native)
+
         this = expression.this
 
         # This ensures that inline type-annotated ARRAY literals like ARRAY<INT64>[1, 2, 3]

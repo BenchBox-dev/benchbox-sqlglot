@@ -2,6 +2,7 @@ from __future__ import annotations
 
 
 from sqlglot import exp, transforms
+from sqlglot.benchbox.documents import redshift_super, with_native_extract
 from sqlglot.dialects.dialect import (
     DATE_ADD_OR_DIFF,
     array_concat_sql,
@@ -34,6 +35,7 @@ class RedshiftGenerator(PostgresGenerator):
     COPY_PARAMS_ARE_WRAPPED = False
     HEX_FUNC = "TO_HEX"
     PARSE_JSON_NAME: str | None = "JSON_PARSE"
+    NATIVE_JSONB = False
     ARRAY_CONCAT_IS_VAR_LEN = False
     SUPPORTS_CONVERT_TIMEZONE = True
     EXCEPT_INTERSECT_SUPPORT_ALL_CLAUSE = False
@@ -98,7 +100,9 @@ class RedshiftGenerator(PostgresGenerator):
         exp.FarmFingerprint: rename_func("FARMFINGERPRINT64"),
         exp.FromBase: rename_func("STRTOL"),
         exp.GeneratedAsIdentityColumnConstraint: generatedasidentitycolumnconstraint_sql,
-        exp.JSONExtract: json_extract_segments("JSON_EXTRACT_PATH_TEXT"),
+        exp.JSONExtract: with_native_extract(
+            redshift_super, json_extract_segments("JSON_EXTRACT_PATH_TEXT")
+        ),
         exp.JSONExtractScalar: json_extract_segments("JSON_EXTRACT_PATH_TEXT"),
         exp.GroupConcat: groupconcat_sql,
         exp.Hex: lambda self, e: self.func("UPPER", self.func("TO_HEX", self.sql(e, "this"))),

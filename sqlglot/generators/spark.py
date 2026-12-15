@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from sqlglot import exp
 from sqlglot import generator
+from sqlglot.benchbox.documents import (
+    is_native_parse,
+    native_cast,
+    spark_variant_cast,
+    spark_variant_get,
+    with_native_extract,
+)
 from sqlglot.benchbox.extract_parts import epoch_difference, is_day_of_week
 from sqlglot.dialects.dialect import (
     array_append_sql,
@@ -65,6 +72,9 @@ class SparkGenerator(Spark2Generator):
     LISTAGG_MIN_VERSION = (4, 0)
     SUPPORTS_DECODE_CASE = True
     SET_ASSIGNMENT_REQUIRES_VARIABLE_KEYWORD = True
+    # Spark 4 VARIANT: VARIANT_GET and PARSE_JSON. Databricks writes its own `data:kind` syntax.
+    NATIVE_VARIANT = True
+    VARIANT_MIN_VERSION = (4, 0)
 
     TYPE_MAPPING = {
         **Spark2Generator.TYPE_MAPPING,
@@ -108,6 +118,9 @@ class SparkGenerator(Spark2Generator):
             exp.DatetimeAdd: date_delta_to_binary_interval_op(cast=False),
             exp.DatetimeSub: date_delta_to_binary_interval_op(cast=False),
             exp.EndsWith: rename_func("ENDSWITH"),
+            exp.JSONExtract: with_native_extract(
+                spark_variant_get, Spark2Generator.TRANSFORMS[exp.JSONExtract]
+            ),
             exp.JSONKeys: rename_func("JSON_OBJECT_KEYS"),
             exp.PartitionedByProperty: lambda self, e: (
                 f"PARTITIONED BY {self.wrap(self.expressions(sqls=[_normalize_partition(e) for e in e.this.expressions], skip_first=True))}"
@@ -170,6 +183,24 @@ class SparkGenerator(Spark2Generator):
 
     def ignorenulls_sql(self, expression: exp.IgnoreNulls) -> str:
         return generator.Generator.ignorenulls_sql(self, expression)
+
+    def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
+        native = (
+            native_cast(expression)
+            if self.NATIVE_VARIANT and self.dialect.version >= self.VARIANT_MIN_VERSION
+            else None
+        )
+        sql = spark_variant_cast(self, *native) if native else None
+        return super().cast_sql(expression, safe_prefix=safe_prefix) if sql is None else sql
+
+    def parsejson_sql(self, expression: exp.ParseJSON) -> str:
+        if (
+            self.NATIVE_VARIANT
+            and self.dialect.version >= self.VARIANT_MIN_VERSION
+            and is_native_parse(expression)
+        ):
+            return self.func("PARSE_JSON", expression.this)
+        return super().parsejson_sql(expression)
 
     def groupconcat_sql(self, expression: exp.GroupConcat) -> str:
         if self.dialect.version >= self.LISTAGG_MIN_VERSION:
