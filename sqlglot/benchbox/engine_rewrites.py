@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import typing as t
+from collections import Counter
 from decimal import Decimal
 
 from sqlglot import exp
@@ -1549,10 +1550,9 @@ def null_for_single_row_sample_aggregates(expression: E, copy: bool = True) -> E
 
 
 def _union_branches(node: exp.Expr) -> list[exp.Expr]:
-    if isinstance(node, exp.Union):
+    node = node.unnest()
+    if isinstance(node, exp.Union) and not node.args.get("by_name"):
         return _union_branches(node.this) + _union_branches(node.expression)
-    if isinstance(node, exp.Subquery) and isinstance(node.this, (exp.Union, exp.Select)):
-        return _union_branches(node.this)
     return [node]
 
 
@@ -1578,7 +1578,8 @@ def cast_union_null_columns(expression: E, columns: t.Mapping[str, str], copy: b
     each output column whose first-branch name is a key of ``columns``, a bare ``NULL`` at that
     position in any branch becomes ``CAST(NULL AS <type>)``. Other columns, ``NULL`` inside a larger
     expression, ``INTERSECT`` / ``EXCEPT`` and selects outside a ``UNION`` are untouched; a chain
-    whose branches are not plain selects of equal width (``*``) is skipped.
+    containing ``BY NAME`` or branches other than plain selects of known equal width is skipped.
+    Duplicate first-branch names are not targeted.
 
     Args:
         expression: the expression to rewrite.
@@ -1603,9 +1604,11 @@ def cast_union_null_columns(expression: E, columns: t.Mapping[str, str], copy: b
             for b in branches
         ):
             continue
-        for position, projection in enumerate(branches[0].expressions):
-            data_type = types.get(projection.alias_or_name.lower())
-            if data_type is None:
+        names = [projection.alias_or_name.lower() for projection in branches[0].expressions]
+        counts = Counter(names)
+        for position, name in enumerate(names):
+            data_type = types.get(name)
+            if data_type is None or counts[name] != 1:
                 continue
             for branch in branches:
                 value = branch.expressions[position]

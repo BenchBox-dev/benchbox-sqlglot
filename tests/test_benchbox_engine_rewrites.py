@@ -810,6 +810,36 @@ class TestPostgresUnionAndDistinctDriver(unittest.TestCase):
             "SELECT 'a' AS t, CAST(NULL AS INT) AS Batch UNION SELECT 'b', COUNT(*) FROM x",
         )
 
+    def test_union_null_columns_skip_connected_by_name_chains(self):
+        by_name = "SELECT NULL AS b, 1 AS d UNION ALL BY NAME SELECT NULL AS d, 2 AS b"
+        for sql in (
+            by_name,
+            "SELECT NULL AS b UNION BY NAME SELECT NULL AS d",
+            f"({by_name}) UNION ALL SELECT NULL, 3",
+            f"SELECT NULL AS b, 3 AS d UNION ALL ({by_name})",
+            "SELECT NULL AS b UNION BY NAME (SELECT NULL AS b UNION SELECT 2)",
+        ):
+            with self.subTest(sql):
+                tree = parse_one(sql, read="duckdb")
+                expected = tree.sql("duckdb")
+                cast_union_null_columns(tree, {"b": "INT"}, copy=False)
+                self.assertEqual(tree.sql("duckdb"), expected)
+
+    def test_union_null_columns_still_type_independent_positions(self):
+        tree = parse_one(
+            "WITH t AS (SELECT NULL AS b, NULL AS B, NULL AS c UNION ALL SELECT 1, 2, NULL AS d) "
+            "SELECT NULL AS c UNION BY NAME SELECT 2 AS c",
+            read="duckdb",
+        )
+        rewritten = cast_union_null_columns(tree, {"b": "INT", "c": "INT"})
+        self.assertEqual(
+            rewritten.sql("duckdb"),
+            "WITH t AS (SELECT NULL AS b, NULL AS B, CAST(NULL AS INT) AS c "
+            "UNION ALL SELECT 1, 2, CAST(NULL AS INT) AS d) "
+            "SELECT NULL AS c UNION BY NAME SELECT 2 AS c",
+        )
+        self.assertNotIn("CAST(", tree.sql("duckdb"))
+
     def test_union_null_columns_leave_other_shapes_alone(self):
         for sql in (
             "SELECT NULL AS b",
