@@ -6,7 +6,7 @@
     "Every edit to an upstream-owned file is a carried patch in downstream/patches.json with upstream_state and reason; the module and tests are an original entry; reconstruction and contract tests pass; version bumped to the next fork version.",
     "make check, downstream/check-mypy.sh, make benchbox-dist and make benchbox-check pass; PR merged into main by merge commit after a hosted review-gate SHIP; benchbox-delivery produces a verified delivery for the new version."
   ],
-  "context": "Owner decision 2026-12-15 (BenchBox owner choice dialog): fork first, then BenchBox adopts the delivered wheel and rebases its semi-structured feature on it. No agent attribution in commits or PR text (owner identity rule). No upstream offer in this change.",
+  "context": "Owner decision 2026-12-15 (BenchBox owner choice dialog): fork first, then BenchBox adopts the delivered wheel and rebases its semi-structured feature on it. No agent attribution in commits or PR text (owner identity rule). No upstream offer in this change.\n\nPR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/246 (head fea6335171). Independent review: 2 Required (Postgres || precedence; unflagged ParseJSON output change) and empty-key issue fixed before push. Local: 81 downstream/module tests, 488 dialect+engine tests (PySpark 4.2, chDB, PostgreSQL 16), ruff, mypy 3.11 pass. Doris proof is the CI doris job.",
   "decisions": [
     {
       "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:40e4598f5f616bd9cc6524dc",
@@ -48,6 +48,14 @@
       "generation": "e07699311cac49fc9bc69059968fffcd",
       "op": "take",
       "op_id": "b610a678dfce4ef59a8cc66445d1497e",
+      "session_id": "b8f93e5b15b1449994c2cfadc8957b91"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:40e4598f5f616bd9cc6524dc",
+      "at": "2026-12-15T15:01:17Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "e44103a7b7b64dd4aa2a06e8e4b1e542",
       "session_id": "b8f93e5b15b1449994c2cfadc8957b91"
     }
   ]
