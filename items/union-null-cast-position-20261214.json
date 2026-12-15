@@ -4,7 +4,7 @@
     "Skip case-insensitive duplicate first labels but allow distinct targets and differing later labels. Preserve copy semantics, COUNT(*) and star controls.",
     "Compare DuckDB outputs and types and reduced PostgreSQL positional control, not just generated SQL."
   ],
-  "context": "PR #242 e1689f508b on fix/resolution-safety. DuckDB rows and types, positional and mixed shapes, contract and strict reconstruction pass (92 passed including replay, PostgreSQL service test skipped locally). Await hosted checks and review, coordinate with #241 and other runtime bumps.\n\nCorrected hosted formatting failure; head 9765e72fce. 92 passed including strict reconstruction and DuckDB, one local PostgreSQL service skip; ruff format passes. Require SHIP and hosted PostgreSQL at this new head.",
+  "context": "PR #242 e1689f508b on fix/resolution-safety. DuckDB rows and types, positional and mixed shapes, contract and strict reconstruction pass (92 passed including replay, PostgreSQL service test skipped locally). Await hosted checks and review, coordinate with #241 and other runtime bumps.\n\nCorrected hosted formatting failure; head 9765e72fce. 92 passed including strict reconstruction and DuckDB, one local PostgreSQL service skip; ruff format passes. Require SHIP and hosted PostgreSQL at this new head.\n\nHosted postgres job 152151160931 at 9765e72fce explicitly passed TestCastUnionNullColumnsOnPostgres.test_a_count_star_branch_still_gets_a_typed_null.",
   "decisions": [
     {
       "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
@@ -84,6 +84,14 @@
       "generation": "da2e8331a9764f7cbba3912cf631d5ff",
       "op": "release",
       "op_id": "aa3fd5afb3de45f08f60c3f4de7de120",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T01:18:20Z",
+      "client": "omp-release",
+      "op": "update",
+      "op_id": "051dccbe248a40ecb582498103f0611d",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
