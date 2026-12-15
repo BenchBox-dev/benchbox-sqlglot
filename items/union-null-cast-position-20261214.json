@@ -4,7 +4,7 @@
     "Skip case-insensitive duplicate first labels but allow distinct targets and differing later labels. Preserve copy semantics, COUNT(*) and star controls.",
     "Compare DuckDB outputs and types and reduced PostgreSQL positional control, not just generated SQL."
   ],
-  "context": "PR #242 e1689f508b on fix/resolution-safety. DuckDB rows and types, positional and mixed shapes, contract and strict reconstruction pass (92 passed including replay, PostgreSQL service test skipped locally). Await hosted checks and review, coordinate with #241 and other runtime bumps.",
+  "context": "PR #242 e1689f508b on fix/resolution-safety. DuckDB rows and types, positional and mixed shapes, contract and strict reconstruction pass (92 passed including replay, PostgreSQL service test skipped locally). Await hosted checks and review, coordinate with #241 and other runtime bumps.\n\nCorrected hosted formatting failure; head 9765e72fce. 92 passed including strict reconstruction and DuckDB, one local PostgreSQL service skip; ruff format passes. Require SHIP and hosted PostgreSQL at this new head.",
   "decisions": [
     {
       "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
@@ -67,6 +67,14 @@
       "generation": "da2e8331a9764f7cbba3912cf631d5ff",
       "op": "take",
       "op_id": "83a6a866bdf14cc18cf1cad7a684ae7f",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-15T00:52:07Z",
+      "client": "omp-release",
+      "op": "update",
+      "op_id": "391eb7625daf467cbd0e28a01260b907",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
