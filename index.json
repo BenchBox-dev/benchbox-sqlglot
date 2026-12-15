@@ -441,10 +441,15 @@
       "title": "Fork App readiness reports ready even when the installation has excess write permissions"
     },
     "sqlite-alias-clickhouse-date-evidence-20261214": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-16T01:25:17Z",
+        "generation": "492c9abacec543e59f8cf963ea245821",
+        "renewals": 0,
+        "worker": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc"
+      },
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Prove ClickHouse wide dates and SQLite alias scope"
     },
     "sqlite-current-date-subday-20261207": {
