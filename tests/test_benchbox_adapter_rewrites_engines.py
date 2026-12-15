@@ -379,6 +379,24 @@ class GroupByAliases:
 class TestGroupByAliasesOnDuckDB(GroupByAliases, unittest.TestCase):
     engine = "duckdb"
 
+    def test_scoped_alias_and_real_input_collision(self):
+        with engines.connect(self.engine) as connection:
+            connection.execute("CREATE TABLE t (a INT)")
+            connection.execute("INSERT INTO t VALUES (1), (1), (2)")
+            connection.execute("CREATE TABLE u (k INT)")
+            connection.execute("INSERT INTO u VALUES (1), (1), (2)")
+            columns = {"t": ["a"], "u": ["k"]}
+            for sql in (
+                "SELECT a + 1 AS k, COUNT(*) FROM t GROUP BY k ORDER BY 1",
+                "SELECT k + 1 AS k, COUNT(*) FROM u GROUP BY k ORDER BY 1",
+            ):
+                with self.subTest(sql=sql):
+                    tree = expand_group_by_aliases(
+                        sqlglot.parse_one(sql, read="duckdb"), source_columns=columns
+                    )
+                    self.assertEqual(connection.execute(sql), [(2, 2), (3, 1)])
+                    self.assertEqual(connection.execute(tree.sql("duckdb")), [(2, 2), (3, 1)])
+
 
 @requires_engine("trino")
 class TestGroupByAliasesOnTrino(GroupByAliases, unittest.TestCase):
