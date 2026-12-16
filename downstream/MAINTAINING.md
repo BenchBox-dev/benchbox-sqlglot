@@ -390,6 +390,19 @@ Q10/Q35 override is `correlated_exists_to_in` with `expected` set, and the Q58 a
 identifier patterns and the settings values are BenchBox data. `tests/test_engine_rewrites_execution.py`
 runs them on chDB, DuckDB, StarRocks and Doris.
 
+`cast_union_null_columns` is an opt-in helper for PostgreSQL's positional
+`UNION` type resolution. The caller supplies output names and target types;
+the helper uses first-branch names to find positions and casts only bare
+`NULL`s in those positions. It skips chains with star projections or unequal
+branch widths. It is not a generator default, a global type inference rule,
+or a `UNION BY NAME` lowering. Native `BY NAME` support on engines such as
+DuckDB and translation of name-aligned unions to another dialect are separate
+behaviors; test the native query and the translated target SQL separately.
+The PostgreSQL execution test proves the positional rewrite, not either of
+those behaviors. A fork helper's presence does not mean BenchBox core calls
+it: the consumer owns rule registration, query selection and column/type
+mappings, and a delivered wheel changes none of those by itself.
+
 `sqlglot.benchbox.compat` follows the same rules for the engine-compatibility rewrites (FILTER removal,
 alias inlining, column qualification, one-row sources for FROM-less selects, literal-subquery naming, grouped
 scalar subqueries, ordered list aggregates). Behavior that belongs to one dialect's output is generator behavior and
@@ -682,6 +695,24 @@ as a fallback when `develop` is quiet; from 2026-12-04 to 2026-12-08 about 2 of
 the 4 daily slots ran, up to 18 hours apart. Start it by hand with
 `gh workflow run sqlglot-delivery.yml -R BenchBox-dev/BenchBox --ref develop -f dry_run=false -f retry=false`.
 
+**Consumer boundary.** The fork stops at a verified wheel delivery; BenchBox's
+`SQLGlot delivery` workflow on `develop` verifies the receipt and wheel against
+the current pin, prepares an adoption, and can publish and arm the core PR
+through core's own rules. Successful CI and review completions on adoption
+branches can prompt another arming check. A green fork delivery is not proof
+that core adopted the wheel, and a core dry run or prepared artifact is not
+proof of publication or merge. For unattended evidence, check the fork's
+delivery receipt, the core workflow and the actual adoption PR separately.
+For a hand refresh or hand adoption, record the manual steps and their checks
+as such; do not count them as unattended runs.
+
+Core reports translated query changes on the adoption PR and in
+`translation-changes.json`. If core refuses adoption because expected baseline
+outcomes changed, review the evidence in core and use its hand-adoption path
+only for approved changes. Do not re-record expected outcomes to make
+automation pass. A held adoption needs a maintainer; the delivery workflow
+does not lift a person's hold or re-arm after one.
+
 Refresh itself is `python -m downstream.refresh auto --tag TAG --work-dir DIR
 --report FILE` in a clean checkout of `main`. `auto` fetches the tag, builds the
 candidate and the integration branch exactly as the steps below do (with no
@@ -718,6 +749,14 @@ head or tree differs from the plan, or the bundle changes workflows. The workflo
 runs in one serialized group (`cancel-in-progress: false`, `queue: max`). The
 workflow `GITHUB_TOKEN` stays read-only; the App token is the only write
 capability, as `tests/test_downstream_contract.py` requires.
+
+For a read-only discovery check, run `uv run --no-project -- python -m downstream.refresh latest`.
+It compares the manifest's tag with the highest numeric final `vX.Y.Z` tag in
+the upstream repository. Discovery does not replay patches or prove a refresh
+is safe. There is no upstream-`main` probe, staged-patch queue, or separate
+refresh workflow to run. Use the controller's default dry-run dispatch to
+inspect the plan, and use the hand refresh below when it reports a conflict or
+drift.
 
 **Merge on check completion.** The workflow also triggers on `workflow_run`
 (`completed`) of the three required workflows for branches `refresh/upstream-*`, so
@@ -855,11 +894,12 @@ writes the issue. Passes that skip the unchanged input stay green. An event pass
 never fails on this. With the kill switch off no issue is written, so every
 scheduled pass that finds the problem is red.
 
-**Recovery.** To hold a refresh add the `no-auto-merge` label or mark the pull
+ **Recovery.** To hold a refresh, add the `no-auto-merge` label or mark the pull
 request draft. To resolve a conflict, refresh by hand with the steps below on a
-branch with a different name, merge it, and the controller sees `main` current. To
-discard a stuck refresh, close its pull request and delete its branch, close the
-issue, and dispatch with `dry_run: false`. The repository deletes a pull
+branch with a different name. Merge only after the hosted SHIP verdict and
+required CI pass on the exact hand-refresh head; the controller then sees
+`main` current. To discard a stuck refresh, close its pull request, delete its
+branch, close the issue, and dispatch with `dry_run: false`. The repository deletes a pull
 request's branch when it merges, so merged `refresh/upstream-X` branches do not
 accumulate. To pause everything, set
 `BENCHBOX_UPSTREAM_ENABLED` to anything but `true`.
@@ -914,7 +954,11 @@ accumulate. To pause everything, set
    pull request body under `## Hand refresh effort`, as the Tag-only refresh
    paragraph above describes, and the drift report `integrate` printed under
    `## Drift report` with your decision for each hunk.
-   Submit and merge the reviewed PR before preparing its release candidate.
+   Before merging, compare the candidate version with live fork `main` and
+   other open release-changing PRs so two different runtime payloads do not
+   claim the same version. Use a merge commit, then look for the verified
+   delivery from the required `push` runs on that merge SHA. Do not build a
+   later same-version commit as a replacement.
 
 The local Git fixture exercises two refresh cycles and an upstream replacement
 that retires a carried patch. Final source must match the candidate on every
