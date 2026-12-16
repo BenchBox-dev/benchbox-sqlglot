@@ -426,6 +426,13 @@
       "status": "done",
       "title": "Scheduled review health fails: omp fallback chains still name google-antigravity"
     },
+    "review-retry-quota-failures-20261216": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Retry hosted reviews that failed on provider quota in the scheduled review sweep"
+    },
     "review-skips-hand-commits-on-app-prs-20261211": {
       "claim": null,
       "needs": [],

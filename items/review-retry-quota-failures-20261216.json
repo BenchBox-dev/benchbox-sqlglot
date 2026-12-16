@@ -1,0 +1,24 @@
+{
+  "acceptance": [
+    "A pull request whose latest review attempt failed on provider quota is re-requested by the next sweep, with backoff and an attempt cap (test).",
+    "A quota-failed review is not counted as a verdict and is never replaced by a stand-in (test).",
+    "The cause of sparse scheduled runs is recorded with the decision on a second trigger.",
+    "Merged PR on main with hosted review."
+  ],
+  "context": "Created from the BenchBox TPC-DI qualification plan (core tracker item tpcdi-qualification-plan-20261216), owner decision 1 of 2026-12-16 approving automatic retry of quota-failed hosted reviews (no stand-ins).",
+  "description": "## Problem\nPR #241 (51 lines) waited about 66 h for a verdict. Its hosted review failed on provider quota at 2026-12-12T19:05Z, 2026-12-14T13:55Z and 2026-12-14T18:44Z and passed at 2026-12-15T13:02Z. Every retry was a manual /review comment. In that window only 4 scheduled review-verdict sweeps ran (cron '23 * * * *'), all successful, and none re-requested #241's review. A quota failure therefore waits for a human, and a core PR that needs the fork release (BenchBox #5032) waits with it.\n\n## Change\n- Find why the sweep does not retry a pull request whose latest review attempt failed on quota (classification, eligibility window or attempt cap), and make the sweep re-request it, with backoff and a bounded attempt count per head.\n- Record why scheduled runs were sparse (4 in about 66 h against an hourly cron) and whether a second trigger is needed.\n- Keep the existing fallback chain work in review-fallbacks-gpt-6-2-20261211 separate.\n\n## Decision gates\n- No stand-in or self-review verdicts; the retry only re-requests the hosted review.\n- Changing providers or the gateway is an owner decision.\n\n## Guardrails\nFork repository rules apply (worktree under ~/Developer/worktrees, human commit identity, no attribution trailers, hosted review before merge).",
+  "links": [
+    "https://github.com/BenchBox-dev/benchbox-sqlglot/pull/241",
+    "https://github.com/BenchBox-dev/benchbox/pull/5032"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:0d92c07ba6c883f647a1bfd3",
+      "at": "2026-12-16T14:32:00Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "33cf831fba7a4b31ba145670f7aa9694",
+      "session_id": "e3668093015041ea9a913f742c4067c2"
+    }
+  ]
+}
