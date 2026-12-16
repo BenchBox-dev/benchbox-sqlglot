@@ -30,7 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = ".github/theseus-lock.json"
 PROMOTION = re.compile(r"^promotion:[ \t]*\n((?:[ \t]+\S.*\n|[ \t]*\n)*)", re.MULTILINE)
-GATE_LOGIN = re.compile(r"^[ \t]+gate_login:[ \t]*([A-Za-z0-9-]+)[ \t]*$", re.MULTILINE)
+GATE_LOGIN = re.compile(
+    r"^[ \t]+gate_login:[ \t]*([\"']?)([A-Za-z0-9-]+)\1[ \t]*(?:#.*)?$", re.MULTILINE
+)
 API = "https://api.github.com"
 
 
@@ -50,9 +52,9 @@ def api(path: str) -> object:
 
 
 def gate_login_of(policy: str) -> str | None:
-    section = PROMOTION.search(policy)
+    section = PROMOTION.search(policy + "\n")
     match = GATE_LOGIN.search(section.group(1)) if section else None
-    return match.group(1) if match else None
+    return match.group(2) if match else None
 
 
 def statuses(repo: str, sha: str) -> list[dict]:
@@ -107,13 +109,17 @@ def main() -> int:
     if old["source_commit"] == new["source_commit"]:
         print(f"Theseus lock unchanged at {new['source_commit'][:12]}; no range to check")
         return 0
-    gate_login = gate_login_of(git("show", f"{args.base}:.github/review.yml", cwd=ROOT))
+    base_policy = git("show", f"{args.base}:.github/review.yml", cwd=ROOT)
+    gate_login = gate_login_of(base_policy)
+    if gate_login is None and "gate_login" in base_policy:
+        print(
+            "::error::the base .github/review.yml mentions gate_login but no readable promotion.gate_login"
+        )
+        return 1
     if gate_login is None:
         gate_login = gate_login_of((ROOT / ".github" / "review.yml").read_text(encoding="utf-8"))
         if gate_login is not None:
-            print(
-                f"the base policy names no promotion.gate_login; using this change's {gate_login}"
-            )
+            print(f"the base policy names no gate_login; using this change's {gate_login}")
     if gate_login is None:
         print("::error::.github/review.yml names no promotion.gate_login")
         return 1
