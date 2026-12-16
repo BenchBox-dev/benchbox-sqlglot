@@ -503,7 +503,13 @@ def flag_comparisons_to_boolean(
     return expression
 
 
-def expand_group_by_aliases(expression: E, input_columns: t.Iterable[str], copy: bool = True) -> E:
+def expand_group_by_aliases(
+    expression: E,
+    input_columns: t.Iterable[str] = (),
+    copy: bool = True,
+    *,
+    source_columns: t.Mapping[str, t.Iterable[str]] | None = None,
+) -> E:
     """Replace a ``GROUP BY`` reference to a ``SELECT`` alias with the aliased expression.
 
     DuckDB, ClickHouse and others let ``GROUP BY day_part`` name an output alias; Presto and
@@ -517,15 +523,27 @@ def expand_group_by_aliases(expression: E, input_columns: t.Iterable[str], copy:
 
     Args:
         expression: the expression to rewrite.
-        input_columns: names (case-insensitive) of the base-table columns the query reads.
+        input_columns: flat, case-insensitive base-table names for callers without a mapping.
         copy: rewrite a copy instead of mutating ``expression``.
+        source_columns: case-insensitive mapping from base-table names (including any
+            SQL qualifiers, not relation aliases) to their columns. When supplied, this
+            replaces ``input_columns``. A source with unknown columns prevents expansion
+            in its scope.
 
     Returns:
         The rewritten expression.
     """
     from sqlglot.optimizer.scope import Scope, traverse_scope
 
-    known = {name.lower() for name in input_columns}
+    known = {name.lower() for name in input_columns} if source_columns is None else set()
+    by_table = (
+        {
+            table.lower(): {name.lower() for name in columns}
+            for table, columns in source_columns.items()
+        }
+        if source_columns is not None
+        else None
+    )
     if copy:
         expression = expression.copy()
     for scope in traverse_scope(expression):
@@ -544,17 +562,40 @@ def expand_group_by_aliases(expression: E, input_columns: t.Iterable[str], copy:
         inputs = set(known)
         for _, source in scope.selected_sources.values():
             if isinstance(source, Scope) and isinstance(source.expression, exp.Query):
-                inputs.update(name.lower() for name in source.expression.named_selects)
-        for column in list(group.find_all(exp.Column)):
-            name = column.name.lower()
-            if (
-                column.table
-                or name in inputs
-                or name not in aliases
-                or column.find_ancestor(exp.Select) is not select
-            ):
-                continue
-            column.replace(aliases[name].copy())
+                if by_table is None:
+                    inputs.update(name.lower() for name in source.expression.named_selects)
+                else:
+                    projections = source.expression.selects
+                    if any(projection.is_star for projection in projections):
+                        break
+                    inputs.update(
+                        (
+                            source.outer_columns[i]
+                            if i < len(source.outer_columns)
+                            else projection.alias_or_name
+                        ).lower()
+                        for i, projection in enumerate(projections)
+                    )
+            elif by_table is not None:
+                columns = (
+                    by_table.get(".".join(part.name for part in source.parts).lower())
+                    if isinstance(source, exp.Table) and isinstance(source.this, exp.Identifier)
+                    else None
+                )
+                if columns is None:
+                    break
+                inputs.update(columns)
+        else:
+            for column in list(group.find_all(exp.Column)):
+                name = column.name.lower()
+                if (
+                    column.table
+                    or name in inputs
+                    or name not in aliases
+                    or column.find_ancestor(exp.Select) is not select
+                ):
+                    continue
+                column.replace(aliases[name].copy())
     return expression
 
 

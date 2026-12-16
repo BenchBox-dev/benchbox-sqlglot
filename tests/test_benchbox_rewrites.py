@@ -753,6 +753,49 @@ class TestExpandGroupByAliases(unittest.TestCase):
             "GROUP BY EXTRACT(YEAR FROM d)) AS s",
         )
 
+    def test_source_columns_use_table_identity_and_keep_input_precedence(self):
+        for dialect in ("presto", "trino"):
+            for columns, key in (
+                ({"S.T": ["A"], "u": ["k"], "other.t": ["k"]}, "r.a + 1"),
+                ({"s.t": ["a", "k"]}, "k"),
+                ({"other.t": ["a"]}, "k"),
+            ):
+                with self.subTest(dialect=dialect, columns=columns):
+                    prefix = "SELECT r.a + 1 AS k, COUNT(*) FROM s.t AS r GROUP BY "
+                    tree = expand_group_by_aliases(
+                        parse_one(prefix + "k", read="duckdb"), ["k"], source_columns=columns
+                    )
+                    self.assertEqual(tree.sql(dialect), prefix + key)
+
+    def test_source_columns_are_scoped_to_selected_relations(self):
+        sql = (
+            "WITH c(k) AS (SELECT a FROM t), "
+            "s AS (SELECT a + 1 AS k, COUNT(*) FROM t GROUP BY k), "
+            "r AS (SELECT k + 1 AS k, COUNT(*) FROM c GROUP BY k) "
+            "SELECT n FROM (SELECT a + 1 AS k, COUNT(*) AS n FROM t GROUP BY k) AS d"
+        )
+        tree = expand_group_by_aliases(parse_one(sql), source_columns={"t": ["a"]})
+        self.assertEqual(
+            tree.sql("trino"),
+            sql.replace("FROM t GROUP BY k", "FROM t GROUP BY a + 1"),
+        )
+
+    def test_scoped_expansion_does_not_guess_or_rewrite_other_group_keys(self):
+        for sql in (
+            "SELECT a + 1 AS k, COUNT(*) FROM t GROUP BY 1",
+            "SELECT k + 1 AS k, COUNT(*) FROM t GROUP BY t.k",
+            "SELECT SUM(a) AS k FROM t GROUP BY k",
+            "SELECT ROW_NUMBER() OVER () AS k FROM t GROUP BY k",
+            "SELECT a + 1 AS k, COUNT(*) FROM t CROSS JOIN unknown_table GROUP BY k",
+            "SELECT a + 1 AS k, COUNT(*) FROM (SELECT t.* FROM t) AS d GROUP BY k",
+            "SELECT a + 1 AS k, COUNT(*) FROM t CROSS JOIN u GROUP BY k",
+        ):
+            with self.subTest(sql=sql):
+                tree = expand_group_by_aliases(
+                    parse_one(sql), source_columns={"t": ["a"], "u": ["k"]}
+                )
+                self.assertEqual(tree.sql("trino"), sql)
+
     def test_copy(self):
         tree = parse_one("SELECT a + 1 AS k FROM t GROUP BY k")
         expand_group_by_aliases(tree, ["a"])

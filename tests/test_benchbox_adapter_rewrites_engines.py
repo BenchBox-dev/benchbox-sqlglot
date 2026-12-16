@@ -1,6 +1,6 @@
 """Execute the adapter rewrites (division, aliases, tables, flags, Databricks keys) on real engines.
 
-Run by the ``in-process`` and ``postgres`` jobs of ``benchbox-engines.yml``; locally each
+Run by the ``in-process``, ``trino`` and ``postgres`` jobs of ``benchbox-engines.yml``; locally each
 class skips when its engine is not available. BigQuery, Snowflake and managed Databricks
 have no engine in CI, so their rewrites run as the shape another engine executes (see
 ``downstream/ENGINE-GAPS.md``).
@@ -373,6 +373,24 @@ class GroupByAliases:
         tree = expand_group_by_aliases(sqlglot.parse_one(GROUP_BY_ALIAS_SQL, read="duckdb"), ["h"])
         rows = engines.execute(self.engine, tree.sql(engines.ENGINES[self.engine].dialect))
         self.assertEqual([tuple(row) for row in rows], [("am", 2), ("pm", 1)])
+
+    def test_scoped_alias_and_real_input_collision(self):
+        columns = {"t": ["a"], "u": ["k"]}
+        # k % 2 merges inputs, so grouping by the alias and by the input column give different rows.
+        expected = {"t": [(0, 1), (1, 2)], "u": [(0, 1), (1, 1), (1, 1)]}
+        for table, column in (("t", "a"), ("u", "k")):
+            with self.subTest(table=table):
+                sql = f"SELECT {column} % 2 AS k, COUNT(*) FROM {table} GROUP BY k ORDER BY 1, 2"
+                tree = expand_group_by_aliases(
+                    sqlglot.parse_one(sql, read="duckdb"), source_columns=columns
+                )
+                fixture = f"WITH {table}({column}) AS (VALUES (1), (2), (3)) "
+                if self.engine == "duckdb":
+                    self.assertEqual(engines.execute("duckdb", fixture + sql), expected[table])
+                translated = tree.sql(engines.ENGINES[self.engine].dialect)
+                self.assertEqual(
+                    engines.execute(self.engine, fixture + translated), expected[table]
+                )
 
 
 @requires_engine("duckdb")
