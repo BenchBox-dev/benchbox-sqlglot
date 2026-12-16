@@ -161,6 +161,9 @@ class TestCedarDbRewrites(unittest.TestCase):
             "SELECT last_value(x IGNORE NULLS) OVER (ORDER BY i "
             + frame
             + ") FROM (SELECT 1 AS x, 1 AS i)",
+            f"SELECT *, last_value(x IGNORE NULLS) OVER (ORDER BY i {frame}) FROM t",
+            f"SELECT t.*, last_value(x IGNORE NULLS) OVER (ORDER BY i {frame}) FROM t",
+            f"SELECT * EXCLUDE (k), last_value(x IGNORE NULLS) OVER (ORDER BY i {frame}) FROM t",
         ):
             with self.subTest(sql):
                 tree = parse_one(sql, read="duckdb")

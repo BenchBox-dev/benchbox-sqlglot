@@ -1920,7 +1920,8 @@ def ignore_nulls_to_running_group_max(
     ``WHERE`` moves inside it. Only windows ordered with ``ROWS BETWEEN UNBOUNDED PRECEDING AND
     CURRENT ROW`` qualify (a ``RANGE`` or default frame includes peers); other windows, and
     ``FIRST_VALUE``, are left alone, as is any ``SELECT`` with a join, ``GROUP BY``, ``HAVING``,
-    ``DISTINCT`` or ``QUALIFY``, or whose source is neither a table nor an aliased derived table.
+    ``DISTINCT`` or ``QUALIFY``, one that selects ``*`` or ``t.*`` (the counters would join the
+    result), or whose source is neither a table nor an aliased derived table.
     ``x`` must be orderable by ``MAX``.
     A named window that nothing refers to afterwards is dropped.
 
@@ -1951,6 +1952,10 @@ def _wrap_running_group_max(select: exp.Select) -> None:
         or not table.alias_or_name
         or select.args.get("joins")
         or any(select.args.get(key) for key in ("group", "having", "distinct", "qualify"))
+        or any(
+            isinstance(item, exp.Star) or (isinstance(item, exp.Column) and item.is_star)
+            for item in select.expressions
+        )
     ):
         return
     counters: dict[tuple[str, str, str], str] = {}
