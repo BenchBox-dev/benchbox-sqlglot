@@ -6,6 +6,7 @@
   "acceptance_met": [
     "DuckDB source and generated Presto/Trino distinguish unrelated u.k from visible t.k. Protect ordinals, qualified names, unknown schema, nested and sibling scopes, aliases and aggregate/window exclusions."
   ],
+  "closing_note": "#244 merged at 2657c20b1fb5c20fc94ade47a2a8fd33822f225e, version 30.40.0.7. App SHIP on 0292377b35 plus all 21 required checks. Trino job 153103894792 passed test_scoped_alias_and_real_input_collision with the non-injective expression; 199 local tests passed. Presto evidence generation only.",
   "context": "Fork PR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/244, head cbe2db1d82d47d8172e6a17f9429bb68c34f27c4, proposes 30.40.0.6. Focused tests and strict patch replay: 13 passed, 2 native Trino checks skipped; DuckDB rows verified, Presto/Trino generation only. Scoped mypy and formatting passed. Ruff reports six findings also present on the base. Live main was 30.40.0.3; open #241 proposes .4 and #242 proposes .5. Recheck version order and live main, require exact-head hosted SHIP and CI, merge using a merge commit only, then capture verified wheel version, fork SHA and SHA256 before finishing. BenchBox core was not changed.\n\nHead 397d230881 includes the shared real-engine scoped alias control in the existing Trino workflow. The previous green service job did not execute that class. Pinned Ruff, actionlint, strict replay and DuckDB passed locally, 13 passes, three unavailable Trino tests. Require the current native job receipt.\n\n#244 GROUP BY: non-injective collision case passed against live Trino job 152614570087 at cc33cd4e0e. #246 consumed .5; reserved .7 after #242 at 8b416c094c. 117 tests passed. Await fresh SHIP and native job.\n\nApp SHIP and 21 required checks passed on 8b416c094c, including native Trino collision test in job 153050551483. After #242 merged, resolved the version-only conflict keeping .7 and pushed 0292377b3. 199 local tests passed. Require fresh hosted gates.",
   "decisions": [
     {
@@ -119,6 +120,15 @@
       "generation": "679f55144756493d8ab5c30b99fa6772",
       "op": "take",
       "op_id": "23cb1722184749e5b9ff6547fd2081d3",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-16T03:51:21Z",
+      "client": "omp-release",
+      "generation": "679f55144756493d8ab5c30b99fa6772",
+      "op": "finish",
+      "op_id": "c2049344f48f4e30801ac8805a69d517",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
