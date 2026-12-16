@@ -7,6 +7,7 @@
     "Verify workflow names, discovery, review, delivery, recovery and core boundary against current code. No instructions to run removed jobs.",
     "Clarify opt-in PostgreSQL helper versus actual core scope, native BY NAME vs translation and manual vs unattended evidence."
   ],
+  "closing_note": "Merged #243 at f94767f5e9004452c29155e310ec43f4b661edb6. All 21 required checks passed including App SHIP on cc496bd787; the runbook covers tag discovery, recovery, positional UNION limits and separate producer and consumer proof.",
   "context": "Docs-only PR https://github.com/BenchBox-dev/benchbox-sqlglot/pull/243 at 91a477e1b195b9d0d7ae78099cd81af75f6501fa. Verified strict replay, current workflow wiring and caller controls, delivery/no-op behavior, read-only discovery and positional UNION helper behavior. Finish only after hosted SHIP, required CI and protected merge.",
   "description": "downstream/MAINTAINING.md still names removed automation. Use current workflows and manual intervention paths. No new orchestrator or exception process.\nGuardrails: Use a dedicated worktree, preserve unrelated edits and published contracts. Stop on unapproved output changes, holds or unresolved blocking reviews. No stand-ins, gate bypasses, cloud spend, waiver or silent rebaseline. Verify focused regressions and caller controls; finish only after protected merge and record evidence. Fork: fresh origin/main, strict patch replay, check version against live main before merge, exact-head hosted SHIP and CI, merge commit only. No upstream posts.",
   "sessions": [
@@ -62,6 +63,15 @@
       "generation": "2e9299e510c645fc8f5e390cd6a32d7c",
       "op": "take",
       "op_id": "05efe4b5abce4aaa9c218b81fb83de3b",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-16T00:48:05Z",
+      "client": "omp-release",
+      "generation": "2e9299e510c645fc8f5e390cd6a32d7c",
+      "op": "finish",
+      "op_id": "8d1eeb0193e742f799154a325101befc",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
