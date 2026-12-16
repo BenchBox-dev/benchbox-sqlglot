@@ -4,6 +4,7 @@
     "An 'Omp candidate check:' line with result=releasable for the merged head is on the PR",
     "The PR merges through review-gate"
   ],
+  "closing_note": "Done 2026-12-16. #250 merged as 26d41f237d through review-gate (bot SHIP on head 3718010b, green required checks). Diff touched only the omp section of .github/review.yml (omp 19.4.8, build 20261207-055644-72d16a4, byte-identical to BenchBox develop's section). Owner Mac evidence on the merged head: 'Omp candidate check: version=19.4.8 platform=darwin-arm64 sha256=706f3b77... pin=62bdc015... head=3718010b6ce63212b0e8a13e2a47aef3a490d837 result=releasable' (32 PASS, 0 FAIL, Theseus 0.3.6 fixtures).",
   "context": "Guardrails: commit as Joe Harris <joeharris76@gmail.com>, no agent trailers; stage explicit paths; never force-push or bypass a gate; never print a token or secret; omp 19.4.9 is red, never pin it; post an omp candidate check line only if it reports result=releasable; an owner adjudication is 'Review adjudication: WITHDRAW D<n> - <reason>' with reason <=200 chars, posted only per the recorded owner decision; resolve the threads of fixed or withdrawn findings before merging.",
   "decisions": [
     {
@@ -41,6 +42,15 @@
       "generation": "ca0baf8b66304f05aee49a2541d0d3e7",
       "op": "take",
       "op_id": "d9151a0389f34c71ae4610eb2d541f79",
+      "session_id": "dc11d231cdbc48e69cc02b890b2b84f5"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:fde989e6705019e835aa0cc7",
+      "at": "2026-12-16T14:12:51Z",
+      "client": "omp-coding-agent",
+      "generation": "ca0baf8b66304f05aee49a2541d0d3e7",
+      "op": "finish",
+      "op_id": "52977e68063b4fef932e06f2b6463cd2",
       "session_id": "dc11d231cdbc48e69cc02b890b2b84f5"
     }
   ]
