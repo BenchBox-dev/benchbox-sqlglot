@@ -411,17 +411,12 @@
       "title": "Remove google-antigravity models from the reviewer fallback chains"
     },
     "review-fallbacks-gpt-6-2-20261211": {
-      "claim": {
-        "expires_at": "2026-12-17T16:25:22Z",
-        "generation": "8c8982b75a2d4c5fad708ca680222662",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:fde989e6705019e835aa0cc7"
-      },
+      "claim": null,
       "needs": [
         "omp-pin-19-4-8-20261211"
       ],
       "priority": "medium",
-      "status": "active",
+      "status": "done",
       "title": "Move reviewer fallbacks to GPT-6.2 to match BenchBox"
     },
     "review-health-google-antigravity-20261211": {
