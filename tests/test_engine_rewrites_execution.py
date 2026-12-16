@@ -534,6 +534,13 @@ class TestPostgresAuditRewritesKeepResults(unittest.TestCase):
             with self.subTest(where):
                 self.assertEqual(self.rows(rewritten.sql("duckdb")), self.rows(sql))
 
+    def test_by_name_null_columns_keep_their_types(self):
+        sql = "SELECT NULL AS i, DATE '2020-01-01' AS d UNION ALL BY NAME SELECT NULL AS d, 2 AS i"
+        rewritten = cast_union_null_columns(sqlglot.parse_one(sql, read="duckdb"), {"i": "INT"})
+        actual = rewritten.sql("duckdb")
+        self.assertEqual(self.rows(actual), self.rows(sql))
+        self.assertEqual(self.rows(f"DESCRIBE {actual}"), self.rows(f"DESCRIBE {sql}"))
+
     def test_union_null_columns_return_the_same_rows(self):
         sql = "SELECT 'a' AS t, NULL AS b UNION SELECT 'b', NULL UNION SELECT 'c', 1"
         rewritten = cast_union_null_columns(sqlglot.parse_one(sql, read="duckdb"), {"b": "INT"})
