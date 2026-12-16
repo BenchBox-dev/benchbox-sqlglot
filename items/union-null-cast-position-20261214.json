@@ -4,6 +4,7 @@
     "Skip case-insensitive duplicate first labels but allow distinct targets and differing later labels. Preserve copy semantics, COUNT(*) and star controls.",
     "Compare DuckDB outputs and types and reduced PostgreSQL positional control, not just generated SQL."
   ],
+  "closing_note": "Fork #242 merged at 902457e0b9f2c3ba85ed01910d63aedc50e5d8b1, version 30.40.0.6. App SHIP on 35b17ada2f and all 21 required checks passed. PostgreSQL job 153050539485 explicitly passed the COUNT(*) typed NULL control. DuckDB result/type controls and mixed-chain, label and star regressions passed.",
   "context": "PR #242 e1689f508b on fix/resolution-safety. DuckDB rows and types, positional and mixed shapes, contract and strict reconstruction pass (92 passed including replay, PostgreSQL service test skipped locally). Await hosted checks and review, coordinate with #241 and other runtime bumps.\n\nCorrected hosted formatting failure; head 9765e72fce. 92 passed including strict reconstruction and DuckDB, one local PostgreSQL service skip; ruff format passes. Require SHIP and hosted PostgreSQL at this new head.\n\nHosted postgres job 152151160931 at 9765e72fce explicitly passed TestCastUnionNullColumnsOnPostgres.test_a_count_star_branch_still_gets_a_typed_null.\n\n#242 UNION: #246 consumed .5. Reserved .6 on 35b17ada2f with refreshed main. 100 manifest/rewrite tests passed. Await fresh SHIP.",
   "decisions": [
     {
@@ -117,6 +118,15 @@
       "generation": "933c18353208428cac8836c6d51ff7c6",
       "op": "take",
       "op_id": "8b61edf1de2d497e9b6af76142d63325",
+      "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
+    },
+    {
+      "actor": "mcp:omp-release:joe@joe-mac-mini.local:d56d6c4f2614760bbd5a33fc",
+      "at": "2026-12-16T02:35:24Z",
+      "client": "omp-release",
+      "generation": "933c18353208428cac8836c6d51ff7c6",
+      "op": "finish",
+      "op_id": "72dea88a5c644a12b0f4000922ffed17",
       "session_id": "77720b97f8ad489d9e825fe4f575bf9c"
     }
   ]
