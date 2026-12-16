@@ -5,6 +5,7 @@
     "After the bump, a quota-failed review on a fork PR is re-requested by the next scheduled sweep, observed on a live run or a recorded replay (not a stand-in verdict).",
     "Merged PR on BenchBox-dev/benchbox-sqlglot main with required checks and hosted review."
   ],
+  "blocked_reason": "Awaits theseus tracker item review-sweep-retries-quota-failures-20261216 naming the release whose sweep retries quota failures.",
   "context": "Re-homed 2026-12-16 from a fork-code fix to a pin bump: the scheduled sweep is theseus code. Created from the BenchBox TPC-DI qualification plan (tpcdi-qualification-plan-20261216), owner decision 1 of 2026-12-16.",
   "description": "## Problem\nThe fork's review-verdict.yml calls joeharris76/theseus review.yml at pin 6760270 (theseus 0.2.24); core is at a701278 (0.3.6). PR #241 waited about 66 h because quota-failed reviews were not re-requested by the hourly sweep. The sweep is theseus code, not fork code: the retry fix or its confirmation is tracked in the theseus tracker item review-sweep-retries-quota-failures-20261216, which names the first release that retries.\n\n## Change\n- Once that theseus item names the release, bump the fork's pin to a commit at or after it, using the fork's normal pin-bump path, and keep the other workflow inputs unchanged.\n- Do not change the fork's review gate, providers or gateway.\n\n## Decision gates\n- Until the theseus item records the release, stop: this item does not guess a pin.\n- If the bump fails the fork's required checks or changes the review verdict contract, stop and report.\n- No stand-in or self-review verdicts. Changing providers or the gateway is an owner decision.\n\n## Guardrails\nFork repository rules apply (worktree under ~/Developer/worktrees, human commit identity, no attribution trailers, hosted review before merge). A failed gate is reported, never waived.",
   "links": [
@@ -28,6 +29,14 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "4ab097a0db1245e994e52862c9a62d25",
+      "session_id": "e3668093015041ea9a913f742c4067c2"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:0d92c07ba6c883f647a1bfd3",
+      "at": "2026-12-16T15:00:30Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "525102869ef6446999ccf9ec7bc5251a",
       "session_id": "e3668093015041ea9a913f742c4067c2"
     }
   ]
