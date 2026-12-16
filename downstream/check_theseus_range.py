@@ -6,7 +6,9 @@ proves only the new locked commit. This check covers the commits in between:
 each first-parent commit on Theseus's default branch after the base lock, up to
 and including the new one, must be the merge of a pull request whose head has
 the same tree and carried a ``review-gate`` success from the ``gate_login`` App
-(``promotion.gate_login`` in ``.github/review.yml``) by the time it merged.
+by the time it merged. ``gate_login`` comes from the ``promotion:`` section of
+the base branch's ``.github/review.yml``; only when the base names none (the
+change that introduces it) is the pull request's own value used.
 Any lookup failure fails the check.
 
 Usage: check_theseus_range.py [--base REF]. REF defaults to $BASE_SHA, then
@@ -27,7 +29,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = ".github/theseus-lock.json"
-GATE_LOGIN = re.compile(r"^\s+gate_login:\s*([A-Za-z0-9-]+)\s*$", re.MULTILINE)
+PROMOTION = re.compile(r"^promotion:[ \t]*\n((?:[ \t]+\S.*\n|[ \t]*\n)*)", re.MULTILINE)
+GATE_LOGIN = re.compile(r"^[ \t]+gate_login:[ \t]*([A-Za-z0-9-]+)[ \t]*$", re.MULTILINE)
 API = "https://api.github.com"
 
 
@@ -44,6 +47,12 @@ def api(path: str) -> object:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
+
+
+def gate_login_of(policy: str) -> str | None:
+    section = PROMOTION.search(policy)
+    match = GATE_LOGIN.search(section.group(1)) if section else None
+    return match.group(1) if match else None
 
 
 def statuses(repo: str, sha: str) -> list[dict]:
@@ -98,11 +107,16 @@ def main() -> int:
     if old["source_commit"] == new["source_commit"]:
         print(f"Theseus lock unchanged at {new['source_commit'][:12]}; no range to check")
         return 0
-    match = GATE_LOGIN.search((ROOT / ".github" / "review.yml").read_text(encoding="utf-8"))
-    if match is None:
+    gate_login = gate_login_of(git("show", f"{args.base}:.github/review.yml", cwd=ROOT))
+    if gate_login is None:
+        gate_login = gate_login_of((ROOT / ".github" / "review.yml").read_text(encoding="utf-8"))
+        if gate_login is not None:
+            print(
+                f"the base policy names no promotion.gate_login; using this change's {gate_login}"
+            )
+    if gate_login is None:
         print("::error::.github/review.yml names no promotion.gate_login")
         return 1
-    gate_login = match.group(1)
     repo = new["repository"]
     branch = api(f"/repos/{repo}")["default_branch"]
 
