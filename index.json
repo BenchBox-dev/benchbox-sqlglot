@@ -210,7 +210,7 @@
       "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "blocked",
       "title": "Hand refresh v30.41.0: presto-generator-semantics conflicts in trino.py"
     },
     "local-mypy-parity-with-ci-python39-20261203": {
