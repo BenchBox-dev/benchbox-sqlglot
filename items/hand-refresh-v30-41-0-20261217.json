@@ -1,0 +1,13 @@
+{
+  "description": "Controller run 50153312205 stopped on upstream v30.41.0 (b967a18d, committed 2026-12-17 20:26:48Z) with a conflict: carried patch presto-generator-semantics does not apply to sqlglot/generators/trino.py:89. Issue #254. Later patches and the drift report were not evaluated. Upstream commits touching Presto/Trino: 00dfe0686 (presto: preserve GREATEST and LEAST NULL semantics, #9594), 07bdeb7fc (trino: generate CORRESPONDING for set operations, #9659), b967a18df (presto: parse AT_TIMEZONE and WITH_TIMEZONE, #9663). 7032d5a6f (transpiler: use source types during SQL generation, #9535) changes the base generator, which the SQLite identity gate may catch.\nChange: hand refresh onto v30.41.0 per downstream/MAINTAINING.md; resolve the conflict (first checking whether upstream #9594 now does what the patch does: retirement is an owner gate); replay strictly; drift report; identity gate in both builds; version 30.41.0.1; PR with Hand refresh effort; hosted SHIP; merge with a merge commit; confirm delivery.\nDeadline: BenchBox's freshness grace for v30.41.0 ends 2026-12-20 20:26 UTC. BenchBox 0.6.0rc1 is unaffected (tagged inside the grace); 0.6.0 final after that time needs a pin based on v30.41.0 or an owner waiver. Any fork build now carries the TPC-DI batch-2 rewrites the owner kept out of 0.6.0, so BenchBox adoption is a manual PR (see BenchBox item sqlglot-fork-tpcdi-batch2-rewrites-20261216) and waits for the BenchBox rc1 merge pause to lift.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:f2dc42c12667228c8150de50",
+      "at": "2026-12-17T21:01:49Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "6f708192a3b4c5d6e7f8011223344556",
+      "session_id": "1c068c4441364d369831584b47aabb0f"
+    }
+  ]
+}
