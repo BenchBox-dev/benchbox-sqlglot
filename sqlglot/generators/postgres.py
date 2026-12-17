@@ -35,6 +35,8 @@ from sqlglot.dialects.dialect import (
     no_map_from_entries_sql,
     no_paren_current_date_sql,
     no_pivot_sql,
+    no_timestamp_sql,
+    session_at_time_zone_sql,
     no_trycast_sql,
     regexp_replace_global_modifier,
     rename_func,
@@ -50,6 +52,7 @@ from sqlglot.dialects.dialect import (
 )
 from sqlglot.generator import unsupported_args
 from sqlglot.helper import ensure_list, seq_get, to_int
+from sqlglot.time import TIMEZONES
 
 
 _REGEXP_FULL_MATCH_METACHARS = frozenset(r"\|*+?{}()[].^$%_")
@@ -269,22 +272,17 @@ def _versioned_anyvalue_sql(self: PostgresGenerator, expression: exp.AnyValue) -
 
 
 def _round_sql(self: PostgresGenerator, expression: exp.Round) -> str:
-    this = self.sql(expression, "this")
+    this = expression.this
     decimals = self.sql(expression, "decimals")
 
     if not decimals:
         return self.func("ROUND", this)
 
-    if not expression.type:
-        from sqlglot.optimizer.annotate_types import annotate_types
-
-        expression = annotate_types(expression, dialect=self.dialect)
-
     # ROUND(double precision, integer) is not permitted in Postgres
     # so it's necessary to cast to decimal before rounding.
-    if expression.this.is_type(exp.DType.DOUBLE):
+    if self._with_inferred_type(this).is_type(exp.DType.DOUBLE):
         decimal_type = exp.DType.DECIMAL.into_expr(expressions=expression.expressions)
-        this = self.sql(exp.Cast(this=this, to=decimal_type))
+        this = exp.cast(this, decimal_type)
 
     return self.func("ROUND", this, decimals)
 
@@ -345,6 +343,16 @@ class PostgresGenerator(generator.Generator):
         exp.JSONPathRoot,
         exp.JSONPathSubscript,
     }
+
+    def attimezone_sql(self, expression: exp.AtTimeZone) -> str:
+        return session_at_time_zone_sql(self, expression) or super().attimezone_sql(expression)
+
+    def timestamp_sql(self, expression: exp.Timestamp) -> str:
+        zone = expression.args.get("zone")
+        if zone and zone.name.lower() not in TIMEZONES:
+            # AT TIME ZONE reads an offset string like '+05:30' with the POSIX sign, the reverse of ISO
+            self.unsupported("TIMESTAMP is only supported with a literal named time zone")
+        return no_timestamp_sql(self, expression)
 
     def lateral_sql(self, expression: exp.Lateral) -> str:
         sql = super().lateral_sql(expression)
@@ -640,14 +648,23 @@ class PostgresGenerator(generator.Generator):
                     )
                 return self.sql(generate_series)
 
-            from sqlglot.optimizer.annotate_types import annotate_types
+            # Repeated casts to the same type hide a JSON source behind an array-typed cast
+            inner = arg
+            while (
+                isinstance(inner, exp.Cast)
+                and isinstance(inner.this, exp.Cast)
+                and inner.this.to == inner.to
+            ):
+                inner = inner.this
+            if inner is not arg and inner.this.is_type(exp.DType.JSON):
+                arg = inner
 
-            this = annotate_types(arg, dialect=self.dialect)
-            if this.is_type("array<json>"):
-                while isinstance(this, exp.Cast):
-                    this = this.this
-
-                arg_as_json = self.sql(exp.cast(this, exp.DType.JSON))
+            if (
+                isinstance(arg, exp.Cast)
+                and arg.to.is_type("array<json>")
+                and not arg.this.is_type(exp.DType.ARRAY)
+            ):
+                arg_as_json = self.sql(exp.cast(arg.this, exp.DType.JSON))
                 alias = self.sql(expression, "alias")
                 alias = f" AS {alias}" if alias else ""
 

@@ -16,7 +16,6 @@ from sqlglot import exp
 from sqlglot.dialects import DIALECT_MODULE_NAMES
 from sqlglot.errors import ParseError, TokenError
 from sqlglot.generator import Generator, unsupported_args
-from sqlglot.expressions import apply_index_offset
 from sqlglot.helper import (
     DATE_UNITS,
     AutoName,
@@ -77,6 +76,7 @@ WRAPPED_JSON_PATH_EXPRESSIONS = (exp.Binary, exp.Predicate, exp.Not, exp.Concat)
 
 if t.TYPE_CHECKING:
     from sqlglot._typing import B, E, F, GeneratorArgs, ParserArgs, BuilderArgs
+    from sqlglot.schema import Schema
     from typing_extensions import Unpack
 
 logger = logging.getLogger("sqlglot")
@@ -567,6 +567,9 @@ class Dialect(metaclass=_Dialect):
     TABLE_PSEUDOCOLUMNS: set[str] = set()
     """Implicit base-table columns used when no explicit source column matches."""
 
+    GROUP_BY_POSITIONS = True
+    """Whether a number in GROUP BY names a projection, e.g. GROUP BY 1 or ROLLUP (1)."""
+
     SUPPORTS_POSITIONAL_COLUMN_REFS = False
     """Whether qualified `$N` references the Nth column of their source."""
 
@@ -967,6 +970,12 @@ class Dialect(metaclass=_Dialect):
     The default type of NULL for producing the correct projection type.
 
     For example, in BigQuery the default type of the NULL value is INT64.
+    """
+
+    LAMBDA_INDEX_TYPE: exp.DType | None = None
+    """
+    The type of the element position that array functions such as TRANSFORM pass as a
+    lambda's second parameter, or None if the dialect doesn't specify it.
     """
 
     LEAST_GREATEST_IGNORES_NULLS = True
@@ -1410,11 +1419,15 @@ class Dialect(metaclass=_Dialect):
     ) -> str:
         return self.generator(**opts).generate(expression, copy=copy)
 
-    def transpile(self, sql: str, **opts: Unpack[GeneratorArgs]) -> list[str]:
-        return [
-            self.generate(expression, copy=False, **opts) if expression else ""
-            for expression in self.parse(sql)
-        ]
+    def transpile(
+        self,
+        sql: str,
+        *,
+        schema: dict[str, object] | Schema | None = None,
+        **opts: Unpack[GeneratorArgs],
+    ) -> list[str]:
+        statements = self.parse(sql) if schema is None else self.parse(sql, schema=schema)
+        return [self.generate(stmt, copy=False, **opts) if stmt else "" for stmt in statements]
 
     def tokenize(self, sql: str, dialect: DialectType = None) -> list[Token]:
         return self.tokenizer(dialect=dialect).tokenize(sql)
@@ -1466,15 +1479,7 @@ def mod_func_sql(self: Generator, expression: exp.Mod) -> str:
 
 
 def bracket_to_element_at_sql(self: Generator, expression: exp.Bracket) -> str:
-    index = seq_get(
-        apply_index_offset(
-            expression.this,
-            expression.expressions,
-            1 - expression.args.get("offset", 0),
-            dialect=self.dialect,
-        ),
-        0,
-    )
+    index = seq_get(self.bracket_offset_expressions(expression, index_offset=1), 0)
     return self.func("ELEMENT_AT", expression.this, index)
 
 
@@ -2083,9 +2088,7 @@ def timestamptrunc_sql(
 def no_timestamp_sql(self: Generator, expression: exp.Timestamp) -> str:
     zone = expression.args.get("zone")
     if not zone:
-        from sqlglot.optimizer.annotate_types import annotate_types
-
-        target_type = annotate_types(expression, dialect=self.dialect).type or exp.DType.TIMESTAMP
+        target_type = self._with_inferred_type(expression).type or exp.DType.TIMESTAMP
         return self.sql(exp.cast(expression.this, target_type))
     if zone.name.lower() in TIMEZONES:
         return self.sql(
@@ -2095,6 +2098,35 @@ def no_timestamp_sql(self: Generator, expression: exp.Timestamp) -> str:
             )
         )
     return self.func("TIMESTAMP", expression.this, zone)
+
+
+def is_wall_clock_at_time_zone(expression: exp.AtTimeZone) -> bool:
+    """
+    Presto's AT TIME ZONE keeps the instant and only changes the zone, while other engines return
+    the zone's wall clock. The two agree when the result is used as a wall clock (truncated,
+    formatted or cast), but not when it is compared, and Presto reads a zoneless operand in the
+    session time zone, which is unknown here.
+    """
+    if not expression.args.get("session_zone"):
+        return True
+
+    parent = expression.parent
+    while isinstance(parent, exp.Paren):
+        parent = parent.parent
+
+    return not (
+        isinstance(parent, exp.Predicate)
+        or expression.this.is_type(exp.DType.TIMESTAMP, exp.DType.DATETIME, exp.DType.TIMESTAMPNTZ)
+    )
+
+
+def session_at_time_zone_sql(self: Generator, expression: exp.AtTimeZone) -> str | None:
+    """Leaves a Presto AT TIME ZONE that has no wall-clock equivalent as AT_TIMEZONE."""
+    if is_wall_clock_at_time_zone(expression):
+        return None
+
+    self.unsupported("AT TIME ZONE on a zoneless value or in a comparison is not supported")
+    return self.func("AT_TIMEZONE", expression.this, expression.args.get("zone"))
 
 
 def no_time_sql(self: Generator, expression: exp.Time) -> str:
@@ -2215,9 +2247,17 @@ def trim_sql(self: Generator, expression: exp.Trim, default_trim_type: str = "")
 
 
 def concat_to_dpipe_sql(self: Generator, expression: exp.Concat) -> str:
-    return self.sql(
-        reduce(lambda x, y: exp.DPipe(this=x, expression=y), self.convert_concat_args(expression))
+    result = reduce(
+        lambda x, y: exp.DPipe(this=x, expression=y), self.convert_concat_args(expression)
     )
+    # A subscript binds tighter than ||, so wrap the chain to subscript the whole concatenation
+    if (
+        isinstance(result, exp.DPipe)
+        and isinstance(expression.parent, exp.Bracket)
+        and expression.arg_key == "this"
+    ):
+        result = exp.paren(result, copy=False)
+    return self.sql(result)
 
 
 def concat_ws_to_dpipe_sql(self: Generator, expression: exp.ConcatWs) -> str:

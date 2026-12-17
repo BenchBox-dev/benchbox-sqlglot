@@ -496,7 +496,7 @@ class TestPresto(Validator):
         self.validate_all(
             "SELECT CAST('2012-10-31 00:00:00' AS TIMESTAMP) AT TIME ZONE 'America/Sao_Paulo'",
             write={
-                "bigquery": "SELECT TIMESTAMP(DATETIME(CAST(CAST('2012-10-31 00:00:00' AS DATETIME) AS TIMESTAMP), 'America/Sao_Paulo'))",
+                "bigquery": "SELECT AT_TIMEZONE(CAST('2012-10-31 00:00:00' AS DATETIME), 'America/Sao_Paulo')",
             },
         )
         self.validate_all(
@@ -505,6 +505,52 @@ class TestPresto(Validator):
                 "bigquery": "TIMESTAMP(DATETIME(CAST(x AS TIMESTAMP), 'America/Sao_Paulo'))",
                 "presto": "AT_TIMEZONE(CAST(x AS TIMESTAMP WITH TIME ZONE), 'America/Sao_Paulo')",
             },
+        )
+        self.validate_all(
+            "SELECT CAST(AT_TIMEZONE(WITH_TIMEZONE(col, 'UTC'), 'America/Los_Angeles') AS TIMESTAMP)",
+            write={
+                "presto": "SELECT CAST(AT_TIMEZONE(WITH_TIMEZONE(col, 'UTC'), 'America/Los_Angeles') AS TIMESTAMP)",
+                "trino": "SELECT CAST(AT_TIMEZONE(WITH_TIMEZONE(col, 'UTC'), 'America/Los_Angeles') AS TIMESTAMP)",
+                "bigquery": "SELECT DATETIME(TIMESTAMP(col, 'UTC'), 'America/Los_Angeles')",
+                "duckdb": "SELECT CAST(CAST(col AS TIMESTAMP) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles' AS TIMESTAMP)",
+                "postgres": "SELECT CAST(CAST(col AS TIMESTAMP) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles' AS TIMESTAMP)",
+            },
+        )
+        self.validate_all(
+            "SELECT WITH_TIMEZONE(CAST('2008-12-25 15:30:00' AS TIMESTAMP), 'America/Los_Angeles')",
+            read={
+                "bigquery": "SELECT TIMESTAMP('2008-12-25 15:30:00', 'America/Los_Angeles')",
+            },
+        )
+        self.validate_all(
+            "SELECT AT_TIMEZONE(WITH_TIMEZONE(col, 'UTC'), 'America/Los_Angeles')",
+            write={
+                "bigquery": "SELECT TIMESTAMP(DATETIME(TIMESTAMP(col, 'UTC'), 'America/Los_Angeles'))",
+            },
+        )
+
+        # Presto's AT TIME ZONE keeps the instant, so a comparison or a zoneless operand stays as is
+        for sql in (
+            "SELECT AT_TIMEZONE(WITH_TIMEZONE(x, 'UTC'), 'America/Los_Angeles') = WITH_TIMEZONE(x, 'UTC')",
+            "SELECT CAST(AT_TIMEZONE(CAST(x AS TIMESTAMP), 'UTC') AS TIMESTAMP)",
+        ):
+            with self.subTest(sql):
+                for dialect in ("bigquery", "duckdb", "postgres"):
+                    with self.assertRaises(UnsupportedError):
+                        self.parse_one(sql).sql(dialect, unsupported_level=ErrorLevel.RAISE)
+
+        with self.assertRaises(UnsupportedError):
+            self.parse_one("SELECT WITH_TIMEZONE(ts, zone)").sql(
+                "postgres", unsupported_level=ErrorLevel.RAISE
+            )
+
+        expression = annotate_types(
+            parse_one("SELECT TIMESTAMP(CAST(s AS STRING), 'UTC')", read="bigquery"),
+            dialect="bigquery",
+        )
+        self.assertEqual(
+            expression.sql("presto"),
+            "SELECT WITH_TIMEZONE(CAST(CAST(s AS VARCHAR) AS TIMESTAMP), 'UTC')",
         )
         self.validate_all(
             "SELECT AT_TIMEZONE(CAST('2012-10-31 00:00' AS TIMESTAMP WITH TIME ZONE), 'America/Sao_Paulo')",
@@ -1346,14 +1392,13 @@ class TestPresto(Validator):
         self.validate_identity("""SELECT JSON_EXTRACT(x, '$["a",""]')""")
         self.validate_identity("""SELECT JSON_EXTRACT(x, '$[""]')""")
 
-        with self.assertLogs(helper_logger):
-            self.validate_all(
-                """SELECT JSON_EXTRACT_SCALAR(TRY(FILTER(CAST(JSON_EXTRACT('{"k1": [{"k2": "{\\"k3\\": 1}", "k4": "v"}]}', '$.k1') AS ARRAY(MAP(VARCHAR, VARCHAR))), x -> x['k4'] = 'v')[1]['k2']), '$.k3')""",
-                write={
-                    "presto": """SELECT JSON_EXTRACT_SCALAR(TRY(FILTER(CAST(JSON_EXTRACT('{"k1": [{"k2": "{\\"k3\\": 1}", "k4": "v"}]}', '$.k1') AS ARRAY(MAP(VARCHAR, VARCHAR))), x -> x['k4'] = 'v')[1]['k2']), '$.k3')""",
-                    "spark": """SELECT GET_JSON_OBJECT(FILTER(FROM_JSON(GET_JSON_OBJECT('{"k1": [{"k2": "{\\\\"k3\\\\": 1}", "k4": "v"}]}', '$.k1'), 'ARRAY<MAP<STRING, STRING>>'), x -> x['k4'] = 'v')[0]['k2'], '$.k3')""",
-                },
-            )
+        query = self.validate_identity(
+            """SELECT JSON_EXTRACT_SCALAR(TRY(FILTER(CAST(JSON_EXTRACT('{"k1": [{"k2": "{\\"k3\\": 1}", "k4": "v"}]}', '$.k1') AS ARRAY(MAP(VARCHAR, VARCHAR))), x -> x['k4'] = 'v')[1]['k2']), '$.k3')"""
+        )
+        self.assertEqual(
+            annotate_types(query, dialect=self.dialect).sql("spark"),
+            """SELECT GET_JSON_OBJECT(FILTER(FROM_JSON(GET_JSON_OBJECT('{"k1": [{"k2": "{\\\\"k3\\\\": 1}", "k4": "v"}]}', '$.k1'), 'ARRAY<MAP<STRING, STRING>>'), x -> x['k4'] = 'v')[0]['k2'], '$.k3')""",
+        )
 
         self.validate_all(
             "SELECT CAST(JSON '[1,23,456]' AS ARRAY(INTEGER))",

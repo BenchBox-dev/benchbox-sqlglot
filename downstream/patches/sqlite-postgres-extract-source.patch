@@ -1,8 +1,8 @@
 diff --git a/sqlglot/parsers/postgres.py b/sqlglot/parsers/postgres.py
-index e8eb8d3c0..7f4341f11 100644
+index 5b17b90ea..822848a81 100644
 --- a/sqlglot/parsers/postgres.py
 +++ b/sqlglot/parsers/postgres.py
-@@ -418,10 +418,14 @@ class PostgresParser(parser.Parser):
+@@ -419,10 +419,14 @@ class PostgresParser(parser.Parser):
  
      def _build_extract(self, part: exp.Expr | None, value: exp.Expr | None) -> exp.Extract:
          extract = super()._build_extract(part, value)
