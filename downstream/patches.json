@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.40.0.8",
+  "version": "30.40.0.9",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.40.0",
@@ -1435,6 +1435,25 @@
       ],
       "reason": "The Spark, PostgreSQL, Redshift, ClickHouse, Doris and BigQuery generators wrote a flagged extraction as JSON-text functions (GET_JSON_OBJECT, JSON_EXTRACT_PATH, JSONExtractRaw, JSON_EXTRACT) and dropped or mis-wrote ParseJSON (Spark and Doris wrote the bare string, ClickHouse the nonexistent PARSE_JSON). A flagged extraction is now VARIANT_GET(data, '$.a', 'string'|'bigint'|'variant') on Spark (Databricks keeps data:a), data ->> 'a' and data #>> '{a,b}' (data -> and #> raw, CAST of the text read for other types) on PostgreSQL, data.a[0] PartiQL navigation on Redshift, data.a[1] JSON subcolumns with CAST(... AS Nullable(T)) on ClickHouse for typed reads and COALESCE(CAST(data.a.b AS Nullable(String)), nullIf(toString(data.^a.b), '{}')) (caret before the whole path, exp.NestedJSONSelect) for text reads of paths without a subscript (a raw read keeps JSONExtractRaw, because data.a is NULL for an object key), data['a']['b'] on Doris (an array subscript is reported unsupported) and JSON_VALUE / JSON_QUERY (CAST of JSON_VALUE for other types) on BigQuery. A ParseJSON that native_documents flagged is PARSE_JSON(x) on Spark 4.0 or later, CAST(x AS JSON) on ClickHouse and CAST(x AS VARIANT) on Doris, and the bare text where an unflagged JSON-text function reads it; an unflagged ParseJSON, and any Spark before 4.0, writes what it always wrote. Infix PostgreSQL reads are parenthesized inside operators of the same precedence. A safe parse (TRY_PARSE_JSON) is TRY_PARSE_JSON(x) on Spark 4 and unchanged on ClickHouse and Doris, which have no proven safe form. Only flagged nodes change. TRANSFORMS entries that already existed for JSONExtract become the fallback of a wrapper, because a TRANSFORMS entry wins over a jsonextract_sql method. Redshift sets NATIVE_JSONB = False so its cast does not take the PostgreSQL path.",
       "patch": "downstream/patches/native-document-generators.patch"
+    },
+    {
+      "id": "clickhouse-group-by-all-modifiers",
+      "source": "6a5f52063e6bbd48611691af23531b957d38c022",
+      "status": "carried",
+      "upstream_state": "not_offered",
+      "upstream_reason": "Upstream's ClickHouse parser adds SETTINGS and FORMAT to QUERY_MODIFIER_PARSERS after the base parser computed QUERY_MODIFIER_TOKENS, so GROUP BY ALL SETTINGS parses SETTINGS as a grouping column; found by BenchBox's re-parse of its own ClickHouse output, no upstream issue exists yet, and the fix has not been reproduced on upstream's own parse, qualify and annotate path.",
+      "depends": [
+        "clickhouse-try-cast-decimal-range"
+      ],
+      "paths": [
+        "sqlglot/parser.py",
+        "tests/dialects/test_clickhouse.py"
+      ],
+      "tests": [
+        "tests.dialects.test_clickhouse"
+      ],
+      "reason": "Parser._parse_group stops after GROUP BY ALL at any key of QUERY_MODIFIER_PARSERS, so ClickHouse's SETTINGS and FORMAT end the clause instead of being read as grouping columns (`GROUP BY ALL SETTINGS x = 0` failed to parse). Without ALL, only QUERY_MODIFIER_TOKENS stop the list, so `GROUP BY settings` still groups by a column named settings. Recomputing QUERY_MODIFIER_TOKENS on the ClickHouse parser would have broken that. Tests round-trip GROUP BY ALL with SETTINGS, FORMAT, WITH TOTALS and LIMIT in ClickHouse, keep `settings` a column, and leave GROUP BY ALL unchanged in the default, DuckDB and PostgreSQL dialects.",
+      "patch": "downstream/patches/clickhouse-group-by-all-modifiers.patch"
     }
   ]
 }
