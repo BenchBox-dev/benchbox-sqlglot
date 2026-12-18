@@ -3,6 +3,10 @@
     "tests/test_review_wiring.py, tests/test_downstream_contract.py, actionlint, check_theseus_range and the 0.3.8 load_policy pass locally.",
     "Hosted review SHIP; merged; merge SHA recorded."
   ],
+  "acceptance_met": [
+    "tests/test_review_wiring.py, tests/test_downstream_contract.py, actionlint, check_theseus_range and the 0.3.8 load_policy pass locally."
+  ],
+  "context": "2026-12-18: PR #257 (head d54ce5d1b). Local: range 7/7 gated; wiring+contract tests 10 passed/104 subtests; actionlint clean; 0.3.8 load_policy ok.",
   "description": "Lock 0.3.6 -> 0.3.8 (source_commit 67d296eb279329f990ecaed39ab01ddbdd519bcc, wheel f2bc3d52..., source a7641642..., delta 2e58ff59...) and both caller pins, lock-only. Starts after the datagen bump (theseus-lock-0-3-8-20261218 in benchbox-datagen) has merged, so a #165/#168 objection is met once. Gate: stop on a maintained finding (downstream/MAINTAINING.md). Guardrails: no stand-in, no ruleset change, manual merge with --match-head-commit.",
   "sessions": [
     {
@@ -20,6 +24,14 @@
       "generation": "f067de5b356842aca4124457ff069e5c",
       "op": "take",
       "op_id": "ddfa5966d1ba49e3ac3d79428d0bcedf",
+      "session_id": "6ee975345fc9412b8bf3db284fc82194"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:99ee30692ec5f3dd3254cc2e",
+      "at": "2026-12-18T02:08:51Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "16bb77bd6aa84d4c9f59e916b1fee7e5",
       "session_id": "6ee975345fc9412b8bf3db284fc82194"
     }
   ]
