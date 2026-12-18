@@ -3,6 +3,3 @@
 # declare execute_min_python 3.11. The engine tests keep their own pins in engines-requirements.txt.
 duckdb>=2; python_version >= '3.11'
 duckdb<2; python_version < '3.11'
-# mypy 2.5.0 reports "Cannot infer type of lambda" across generator.py and three other upstream
-# modules, on main as well as on every branch; 2.4.1 passes. Lift this when the upstream code checks clean.
-mypy<2.5
