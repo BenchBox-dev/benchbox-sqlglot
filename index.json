@@ -535,6 +535,13 @@
       "status": "done",
       "title": "Move the Theseus lock from 0.2.24 to 0.3.6 in steps (0.2.25, 0.2.28, 0.3.6)"
     },
+    "theseus-lock-0-3-8-20261218": {
+      "claim": null,
+      "needs": [],
+      "priority": "low",
+      "status": "open",
+      "title": "Move the Theseus lock to 0.3.8"
+    },
     "union-null-cast-position-20261214": {
       "claim": null,
       "needs": [],
