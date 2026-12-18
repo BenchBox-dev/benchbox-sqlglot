@@ -5959,7 +5959,12 @@ class Parser:
         while True:
             # Stop before consuming modifier tokens like LIMIT, OFFSET and WINDOW,
             # which are also valid identifiers
-            if self._match_set(self.QUERY_MODIFIER_TOKENS, advance=False):
+            # GROUP BY ALL has no grouping columns, so dialect-specific modifiers such as
+            # ClickHouse's SETTINGS and FORMAT end it too. QUERY_MODIFIER_TOKENS is computed once
+            # on the base class, and adding them there would stop `GROUP BY settings`.
+            if self._match_set(self.QUERY_MODIFIER_TOKENS, advance=False) or (
+                elements.get("all") and self._match_set(self.QUERY_MODIFIER_PARSERS, advance=False)
+            ):
                 break
 
             if parse_elements:
