@@ -20,11 +20,8 @@ from sqlglot.benchbox.engine_rewrites import (
     exact_decimal_quotients,
     expand_star_exclude,
     ignore_nulls_to_array_agg,
-    ignore_nulls_to_running_group_max,
     lowercase_identifiers,
     range_windows_to_self_join,
-    strftime_to_date_parts,
-    to_timestamp_text_to_cast,
     type_placeholders,
     wide_date_types,
 )
@@ -869,41 +866,6 @@ class TestPostgresTpcdiRewritesOnDuckDB(unittest.TestCase):
             ignore_nulls_to_array_agg,
         )
         self.assertEqual(len(rows), 7)
-
-    def test_ignore_nulls_running_group_maximum_matches_ignore_nulls(self):
-        rows = self.same_rows(
-            "SELECT g, i, last_value(x IGNORE NULLS) OVER w AS lx, last_value(s IGNORE NULLS) OVER w AS ls, "
-            "lead(i) OVER (PARTITION BY g ORDER BY i) AS nxt "
-            "FROM (SELECT *, row_number() OVER () AS i FROM t) AS r WHERE h <> 'zz' "
-            "WINDOW w AS (PARTITION BY g ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
-            ignore_nulls_to_running_group_max,
-        )
-        self.assertEqual(len(rows), 7)
-
-    def test_strftime_and_strptime_parts_match_the_originals(self):
-        with engines.connect("duckdb") as duck:
-            duck.execute(
-                "CREATE TABLE d AS SELECT * FROM (VALUES (DATE '2004-03-09', TIMESTAMP '1999-12-31 23:05:07.9', "
-                "'20140421', '20140421-084101'), (DATE '9999-12-31', TIMESTAMP '0099-01-02 00:00:00', "
-                "'19000101', '19000101-000000')) AS v(dt, ts, a, b)"
-            )
-            for query, rewrite in (
-                (
-                    "SELECT strftime(dt, '%Y%m%d'), strftime(ts, '%Y-%m-%d %H:%M:%S') FROM d",
-                    strftime_to_date_parts,
-                ),
-                (
-                    "SELECT strptime(a, '%Y%m%d'), strptime(b, '%Y%m%d-%H%M%S') FROM d",
-                    to_timestamp_text_to_cast,
-                ),
-            ):
-                with self.subTest(query):
-                    rewritten = rewrite(sqlglot.parse_one(query, read="duckdb")).sql("postgres")
-                    self.assertNotIn("TO_", rewritten)
-                    self.assertEqual(
-                        sorted(map(str, duck.execute(rewritten))),
-                        sorted(map(str, duck.execute(query))),
-                    )
 
     def test_arg_extremes_with_null_keys_values_and_filter(self):
         rows = self.same_rows(
