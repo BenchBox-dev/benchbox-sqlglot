@@ -235,6 +235,43 @@ takes an expression and options (every name or number it matches is an argument)
   `CASE WHEN s IS NULL THEN NULL ELSE COALESCE((REGEXP_MATCH(s, p))[n], '') END`, DuckDB's `''` for no match and NULL for a NULL
   input (group 0 wraps the literal pattern in a group).
 
+- `strftime_to_date_parts(expression, dialect="postgres")` writes `strftime(d, '%Y%m%d')` for CedarDB as a `||` of left-padded
+  `EXTRACT` parts, because CedarDB rejects the `TO_CHAR(date, 'YYYYMMDD')` the PostgreSQL generator writes. Codes `%Y %m %d %H %M %S`
+  and literal text; any other code is left alone. Apply it to the CedarDB profile only.
+- `to_timestamp_text_to_cast(expression, dialect="postgres")` writes `strptime(text, '%Y%m%d')` for CedarDB (which rejects
+  `TO_TIMESTAMP(text, fmt)`) as `CAST(<yyyy>-<mm>-<dd>[ <hh>:<mi>[:<ss>]] AS TIMESTAMP)` cut from the text with `SUBSTRING`, for
+  formats of `%Y %m %d` optionally followed by `%H %M [%S]`.
+- `ignore_nulls_to_running_group_max(expression, dialect="postgres")` writes `LAST_VALUE(x IGNORE NULLS) OVER (... ROWS BETWEEN
+  UNBOUNDED PRECEDING AND CURRENT ROW)` for CedarDB (no `ARRAY_AGG` window) and Doris (whose generator drops `IGNORE NULLS`) as
+  `MAX(x) OVER (PARTITION BY <partition>, __lvN)`, where `__lvN` is `COUNT(x) OVER w` computed in a derived table that replaces the
+  single-table `FROM` (the `WHERE` moves inside). Other frames, `FIRST_VALUE`, joins and grouped selects are left alone.
+- `temporary_table_to_table(expression, dialect="trino")` writes `CREATE TEMPORARY TABLE` and `DROP TEMPORARY TABLE` for Trino and
+  Presto without `TEMPORARY`. The table is then permanent, so the script's closing `DROP TABLE` is what removes it.
+- `timestamp_text_iso_cast(expression, columns=(), dialect="trino")` replaces the `T` of an ISO timestamp literal cast to `TIMESTAMP`
+  with a space (Trino rejects the `T`) and wraps a named text column in `REPLACE(col, 'T', ' ')` inside the cast.
+- `insert_select_cast_to_target(expression, columns, dialect="presto")` casts every select-list item of an `INSERT ... SELECT` (each
+  `UNION` branch too) to the type of the column it fills, which Presto does not coerce (`varchar` into `varchar(n)`, `decimal(38, 2)`
+  into `decimal(15, 2)`, `timestamp with time zone` into `timestamp`). `columns` maps each table to `{column: type}` in table order,
+  like `update_to_rebuild`; a table or column not in it raises `ValueError`; selects with `*`, `VALUES` and bare `NULL`s are left alone.
+- `statement_timestamp_naive(expression, dialect="trino")` casts `CURRENT_TIMESTAMP` to `TIMESTAMP` for Trino and Presto, where it is
+  `timestamp with time zone`. `cast_compared_dates(expression, columns, dialect="trino")` casts an ISO date literal compared with a
+  named date column to `DATE`, as Trino has no `date = varchar` comparison. Both change audit SQL text; a caller adopts them only
+  with the benchmark owner's approval.
+- `try_cast_to_cast(expression, dialect="starrocks")` writes `TRY_CAST` as `CAST`, which already returns NULL on a bad value there
+  (Doris keeps `TRY_CAST`). `drop_window_nulls_ordering(expression, dialect="starrocks")` sets each window `ORDER BY` key to
+  StarRocks's own NULL ordering so no `NULLS LAST` or `CASE` is written; use it only where the ordering columns are never NULL.
+- `update_alias_removal(expression, dialect="starrocks")` drops the alias of `UPDATE t AS a` (StarRocks and Doris reject it) and
+  qualifies the columns it qualified with the table name; a clashing source name leaves the statement alone.
+- `insert_cte_inside_query(expression, dialect="spark")` writes `WITH ... INSERT INTO t SELECT ...` as `INSERT INTO t WITH ... SELECT ...`
+  for Sail (LakeSail), which parses a `WITH` only before a query. The Spark generator hoists a nested `WITH` again, so the result is one
+  `Command`; apply it last.
+- `try_cast_empty_to_null(expression, columns=(), dialect="spark")` makes `CAST('' AS <number, date or timestamp>)` NULL on Sail, which
+  raises: a literal `''` becomes `CAST(NULL AS T)` and a named text column is cast as `CAST(NULLIF(col, '') AS T)`.
+- `drop_temporary_view(expression, temporary_views, dialect="spark")` writes `DROP TABLE v` as `DROP VIEW v` for a name created as a
+  temporary view (the Spark generator writes `CREATE TEMPORARY TABLE` as `CREATE TEMPORARY VIEW`); `temporary_view_names(statements)`
+  collects those names from a script.
+- The intervals `range_windows_to_self_join` writes are quoted (`INTERVAL '1' YEAR`), the only form Trino and Presto accept.
+
 StarRocks and Doris need no generator change: both already quote the reserved words that fail as aliases
 (checked unquoted on StarRocks 4.0.16 and Doris 4.1.3), write `SUBSTRING(x FROM a FOR b)` as
 `SUBSTRING(x, a, b)` and quote identifiers with backticks. The Netezza parser reads `<expr> + N days` and
