@@ -2590,3 +2590,30 @@ LIFETIME(MIN 0 MAX 0)""",
 
         # Digit separators still apply to actual numbers
         self.validate_identity("SELECT 1_000", "SELECT 1000")
+
+    def test_group_by_all_stops_at_dialect_modifiers(self):
+        # QUERY_MODIFIER_TOKENS is fixed on the base parser, so SETTINGS and FORMAT, which
+        # ClickHouse adds to QUERY_MODIFIER_PARSERS, were read as grouping columns after ALL
+        for sql in (
+            "SELECT a, COUNT() FROM t GROUP BY ALL SETTINGS x = 0",
+            "SELECT a, COUNT() FROM t GROUP BY ALL FORMAT JSON",
+            "SELECT a, COUNT() FROM t GROUP BY ALL WITH TOTALS SETTINGS x = 0",
+            "SELECT a, COUNT() FROM t GROUP BY ALL LIMIT 1",
+        ):
+            with self.subTest(sql=sql):
+                group = self.parse_one(sql).args["group"]
+                self.assertIs(group.args.get("all"), True)
+                self.assertFalse(group.expressions)
+                self.validate_identity(sql)
+
+        select = self.validate_identity("SELECT a, COUNT() FROM t GROUP BY ALL SETTINGS x = 0")
+        self.assertEqual(select.args["settings"][0].sql("clickhouse"), "x = 0")
+
+        # A column named like a modifier is still a grouping column
+        group = self.validate_identity("SELECT settings FROM t GROUP BY settings").args["group"]
+        self.assertEqual([e.sql("clickhouse") for e in group.expressions], ["settings"])
+
+        for dialect in (None, "duckdb", "postgres"):
+            with self.subTest(dialect=dialect):
+                sql = "SELECT a, COUNT(*) FROM t GROUP BY ALL"
+                self.assertEqual(parse_one(sql, read=dialect).sql(dialect), sql)

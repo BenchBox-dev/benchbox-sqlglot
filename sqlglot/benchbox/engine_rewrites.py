@@ -1993,7 +1993,7 @@ def _wrap_running_group_max(select: exp.Select) -> None:
         return
     inner = exp.Select(
         expressions=[exp.Star(), *counter_windows],
-        from_=exp.From(this=table.copy()),
+        from_=exp.From(this=table.pop()),
     )
     if select.args.get("where") is not None:
         inner.set("where", select.args["where"].pop())
@@ -2208,7 +2208,7 @@ def try_cast_to_cast(expression: E, dialect: str = "starrocks", copy: bool = Tru
     if not _targets(dialect, ("starrocks",)):
         return expression
     for node in list(expression.find_all(exp.TryCast)):
-        node.replace(exp.Cast(this=node.this.copy(), to=node.args["to"].copy()))
+        node.replace(exp.Cast(this=node.this, to=node.args["to"]))
     return expression
 
 

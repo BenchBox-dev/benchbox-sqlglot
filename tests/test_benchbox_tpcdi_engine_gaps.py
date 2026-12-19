@@ -145,6 +145,19 @@ class TestCedarDbRewrites(unittest.TestCase):
             "FROM raw AS s WHERE s.k = 1) AS s",
         )
 
+    def test_ignore_nulls_in_a_derived_table_source_is_rewritten_too(self):
+        frame = "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+        sql = (
+            f"SELECT a, last_value(y IGNORE NULLS) OVER (PARTITION BY g ORDER BY i {frame}) AS y "
+            f"FROM (SELECT a, g, i, last_value(x IGNORE NULLS) OVER (PARTITION BY g ORDER BY i {frame}) "
+            "AS y FROM t) AS s"
+        )
+        for dialect in ("postgres", "doris"):
+            with self.subTest(dialect):
+                rewritten = duckdb_to(dialect, ignore_nulls_to_running_group_max, sql)
+                self.assertNotIn("IGNORE", rewritten)
+                self.assertEqual(rewritten.count("MAX("), 2)
+
     def test_ignore_nulls_outside_the_contract_and_other_dialects_are_untouched(self):
         frame = "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
         for sql in (
@@ -391,6 +404,8 @@ class TestStarRocksAndDorisRewrites(unittest.TestCase):
         )
         untouched(self, ("duckdb", "doris", "trino", "spark", "postgres"), try_cast_to_cast, sql)
         idempotent(self, "starrocks", try_cast_to_cast, sql)
+        nested = parse_one("SELECT TRY_CAST(TRY_CAST(v AS INT) AS DECIMAL(9, 2))", read="duckdb")
+        self.assertIsNone(try_cast_to_cast(nested, dialect="starrocks").find(exp.TryCast))
 
     def test_window_nulls_ordering_is_dropped_for_starrocks_only(self):
         sql = (
