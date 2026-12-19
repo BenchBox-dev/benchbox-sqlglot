@@ -39,10 +39,10 @@ index 079975cdb..78a67ab5a 100644
      def _jsonpathsubscript_sql(self, expression: exp.JSONPathSubscript) -> str:
          this = self.json_path_part(expression.this)
 diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
-index 91d1e0171..611d0a2de 100644
+index 62775c31d..76b6c05e2 100644
 --- a/tests/dialects/test_clickhouse.py
 +++ b/tests/dialects/test_clickhouse.py
-@@ -2193,6 +2193,25 @@ LIFETIME(MIN 0 MAX 0)""",
+@@ -2192,6 +2192,25 @@ LIFETIME(MIN 0 MAX 0)""",
              },
          )
  

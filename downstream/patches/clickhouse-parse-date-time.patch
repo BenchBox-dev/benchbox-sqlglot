@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
-index ba174a51d..d62de2aab 100644
+index ba174a51d..079975cdb 100644
 --- a/sqlglot/generators/clickhouse.py
 +++ b/sqlglot/generators/clickhouse.py
 @@ -415,6 +415,9 @@ class ClickHouseGenerator(generator.Generator):
@@ -13,10 +13,10 @@ index ba174a51d..d62de2aab 100644
  
      PROPERTIES_LOCATION = {
 diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
-index ad97a77b3..fbd6c6e0f 100644
+index 7957804df..62775c31d 100644
 --- a/tests/dialects/test_clickhouse.py
 +++ b/tests/dialects/test_clickhouse.py
-@@ -2175,6 +2175,24 @@ LIFETIME(MIN 0 MAX 0)""",
+@@ -2174,6 +2174,24 @@ LIFETIME(MIN 0 MAX 0)""",
              "CAST('2020-01-01 00:00:01.000001' AS DateTime64(6, 'UTC'))",
          )
  
