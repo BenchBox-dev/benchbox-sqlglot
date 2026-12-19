@@ -20,6 +20,9 @@ T = t.TypeVar("T")
 BuilderArgs = Sequence[t.Any]
 """Sequence of arguments passed to builder functions."""
 
+Transform = t.Callable[[t.Any, t.Any], str]
+"""A generator's transform of an expression, called with the generator and the expression."""
+
 
 class _DialectArg(t.TypedDict, total=False):
     dialect: DialectType
@@ -30,6 +33,7 @@ class ParserNoDialectArgs(t.TypedDict, total=False):
     error_message_context: int
     max_errors: int
     max_nodes: int
+    schema: dict[str, object] | sqlglot.Schema | None
 
 
 class DataTypeArgs(ParserNoDialectArgs, total=False):

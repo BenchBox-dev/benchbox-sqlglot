@@ -624,7 +624,7 @@ class _Mapped:
             if self.zipped:
                 bracket = use.parent
                 assert isinstance(bracket, exp.Bracket)
-                position = int(bracket.expressions[0].name)
+                position = _subscript_position(bracket)
                 if bracket is body:
                     return ref(position)
                 bracket.replace(ref(position))
@@ -633,6 +633,11 @@ class _Mapped:
                     return ref(0)
                 use.replace(ref(0))
         return body
+
+
+def _subscript_position(bracket: exp.Bracket) -> int:
+    """The zero-based position a literal subscript names, whatever base its source dialect used."""
+    return int(bracket.expressions[0].name) - bracket.index_offset
 
 
 def _zip_arguments(node: exp.Expr) -> list[exp.Expr] | None:
@@ -666,7 +671,7 @@ def _mapped_array(node: exp.Expr) -> _Mapped:
                     and use.parent.this is use
                     and len(use.parent.expressions) == 1
                     and use.parent.expressions[0].is_int
-                    and 0 <= int(use.parent.expressions[0].name) < len(zipped)
+                    and 0 <= _subscript_position(use.parent) < len(zipped)
                     for use in uses
                 ):
                     return _Mapped(zipped, body, param, True)

@@ -1,5 +1,5 @@
 diff --git a/sqlglot/generator.py b/sqlglot/generator.py
-index afdb1e480..771434de9 100644
+index 7dab11d63..72a391795 100644
 --- a/sqlglot/generator.py
 +++ b/sqlglot/generator.py
 @@ -363,6 +363,9 @@ class Generator:
@@ -57,7 +57,7 @@ index d9d77f827..694912ea8 100644
      TYPE_MAPPING = {
          **MySQLGenerator.TYPE_MAPPING,
 diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
-index dc12d31b0..5586e9417 100644
+index 81a117bf9..5063d4654 100644
 --- a/sqlglot/generators/snowflake.py
 +++ b/sqlglot/generators/snowflake.py
 @@ -422,6 +422,7 @@ def _eliminate_dot_variant_lookup(expression: exp.Expr) -> exp.Expr:

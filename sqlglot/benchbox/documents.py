@@ -299,7 +299,7 @@ def _navigation(
     node: exp.Expr = base.copy()
     for segment in segments:
         if isinstance(segment, int):
-            node = exp.Bracket(this=node, expressions=[exp.Literal.number(segment)])
+            node = exp.Bracket(this=node, expressions=[exp.Literal.number(segment)], offset=0)
         elif dotted and "." in segment:
             # ClickHouse reads a dot inside a key as a path separator
             return None

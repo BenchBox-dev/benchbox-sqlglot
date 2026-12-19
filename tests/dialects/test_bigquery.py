@@ -1096,6 +1096,11 @@ LANGUAGE js AS
                 "presto": "CAST(x AS TIMESTAMP WITH TIME ZONE)",
             },
         )
+        timestamp = self.parse_one("TIMESTAMP(x)")
+        timestamp.type = exp.DType.UNKNOWN
+        self.assertEqual(timestamp.sql("duckdb"), "CAST(x AS TIMESTAMPTZ)")
+        timestamp.type = exp.DType.TIMESTAMP
+        self.assertEqual(timestamp.sql("duckdb"), "CAST(x AS TIMESTAMP)")
         self.validate_all(
             "SELECT TIMESTAMP('2008-12-25 15:30:00', 'America/Los_Angeles')",
             write={
@@ -2846,17 +2851,17 @@ WHERE
             self.validate_all(
                 "SELECT a[1], b[OFFSET(1)], c[ORDINAL(1)], d[SAFE_OFFSET(1)], e[SAFE_ORDINAL(1)]",
                 write={
-                    "duckdb": "SELECT a[2], b[2], c[1], d[2], e[1]",
+                    "duckdb": "SELECT a[1], b[2], c[1], d[2], e[1]",
                     "bigquery": "SELECT a[1], b[OFFSET(1)], c[ORDINAL(1)], d[SAFE_OFFSET(1)], e[SAFE_ORDINAL(1)]",
-                    "presto": "SELECT a[2], b[2], c[1], ELEMENT_AT(d, 2), ELEMENT_AT(e, 1)",
+                    "presto": "SELECT a[1], b[2], c[1], ELEMENT_AT(d, 2), ELEMENT_AT(e, 1)",
                 },
             )
             self.validate_all(
                 "a[0]",
                 read={
                     "bigquery": "a[0]",
-                    "duckdb": "a[1]",
-                    "presto": "a[1]",
+                    "duckdb": "a[0]",
+                    "presto": "a[0]",
                 },
             )
             self.validate_identity(
@@ -4586,6 +4591,25 @@ OPTIONS (
                 "duckdb": "SELECT CAST(DATE_TRUNC('WEEK', CAST('2008-11-10' AS DATE) + INTERVAL '1' DAY) + INTERVAL '-1' DAY AS DATE)",
                 "snowflake": UnsupportedError,
             },
+        )
+        self.validate_all(
+            "SELECT DATE_TRUNC(CAST(x AS DATE), WEEK(MONDAY))",
+            read={"trino": "SELECT DATE_TRUNC('WEEK', CAST(x AS DATE))"},
+        )
+        self.validate_all(
+            "SELECT TIMESTAMP_TRUNC(CAST(x AS DATETIME), WEEK(MONDAY))",
+            read={"duckdb": "SELECT DATE_TRUNC('WEEK', CAST(x AS TIMESTAMP))"},
+        )
+        self.validate_all(
+            "SELECT TIMESTAMP_TRUNC(x, WEEK(MONDAY), 'America/New_York')",
+            read={"snowflake": "SELECT TIMESTAMP_TRUNC(x, WEEK, 'America/New_York')"},
+        )
+        self.assertEqual(
+            exp.TimestampTrunc(this=exp.column("x")).sql("bigquery"), "TIMESTAMP_TRUNC(x)"
+        )
+        self.validate_all(
+            "SELECT DATETIME_TRUNC(x, WEEK(MONDAY))",
+            read={"": "SELECT DATETIME_TRUNC(x, WEEK)"},
         )
         self.validate_all(
             "SELECT TIMESTAMP_TRUNC(TIMESTAMP '2008-11-10 14:30:00', WEEK)",

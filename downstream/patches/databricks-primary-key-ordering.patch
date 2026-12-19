@@ -15,10 +15,10 @@ index 25044c073..2b820b01d 100644
          return f"{self.sql(expression, 'this')} TIMESERIES"
  
 diff --git a/sqlglot/parsers/databricks.py b/sqlglot/parsers/databricks.py
-index f0a2cf1d6..e2c78dbe0 100644
+index 438cb1121..5bdd44f68 100644
 --- a/sqlglot/parsers/databricks.py
 +++ b/sqlglot/parsers/databricks.py
-@@ -98,6 +98,11 @@ class DatabricksParser(SparkParser):
+@@ -100,6 +100,11 @@ class DatabricksParser(SparkParser):
          this = super()._parse_primary_key_part()
          if this and self._match_text_seq("TIMESERIES"):
              return self.expression(exp.TimeseriesKey(this=this))
