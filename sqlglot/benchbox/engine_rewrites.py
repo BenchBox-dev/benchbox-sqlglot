@@ -942,7 +942,7 @@ def _frame_start(offset: exp.Expr, key: exp.Expr) -> exp.Expr | None:
             continue
         unit = units[0] if len(units) == 2 and amount % 12 == 0 else units[-1]
         count = abs(amount) // 12 if unit == "YEAR" else abs(amount)
-        interval = exp.Interval(this=exp.Literal.number(count), unit=exp.var(unit))
+        interval = exp.Interval(this=exp.Literal.string(str(count)), unit=exp.var(unit))
         start = (exp.Sub if amount > 0 else exp.Add)(this=start, expression=interval)
     return start
 
@@ -1717,3 +1717,808 @@ def _own_nodes(select: exp.Select, *types: type[exp.Expr]) -> t.Iterator[exp.Exp
 def _copy(node: exp.Expr, key: str) -> exp.Expr | None:
     value = node.args.get(key)
     return value.copy() if value else None
+
+
+def _targets(dialect: str, supported: t.Collection[str]) -> bool:
+    return dialect.lower() in supported
+
+
+_FORMAT_FIELDS = {
+    "Y": ("YEAR", 4),
+    "m": ("MONTH", 2),
+    "d": ("DAY", 2),
+    "H": ("HOUR", 2),
+    "M": ("MINUTE", 2),
+    "S": ("SECOND", 2),
+}
+
+
+def _format_parts(format_: exp.Expr | None) -> list[tuple[str, str]] | None:
+    """Split a ``strftime`` format into ``("field", code)`` and ``("text", literal)`` parts."""
+    if not isinstance(format_, exp.Literal) or not format_.is_string:
+        return None
+    parts: list[tuple[str, str]] = []
+    text = format_.name
+    position = 0
+    while position < len(text):
+        char = text[position]
+        if char != "%":
+            parts.append(("text", char))
+            position += 1
+            continue
+        code = text[position + 1 : position + 2]
+        if code == "%":
+            parts.append(("text", "%"))
+        elif code in _FORMAT_FIELDS:
+            parts.append(("field", code))
+        else:
+            return None
+        position += 2
+    return parts
+
+
+def _concat(pieces: list[exp.Expr]) -> exp.Expr:
+    result = pieces[0]
+    for piece in pieces[1:]:
+        result = exp.DPipe(this=result, expression=piece)
+    return result
+
+
+def _guard_operator_operand(node: exp.Expr, replacement: exp.Expr) -> exp.Expr:
+    parent = node.parent
+    if isinstance(replacement, exp.DPipe) and isinstance(parent, (exp.Binary, exp.Unary)):
+        if not isinstance(parent, exp.DPipe):
+            return exp.Paren(this=replacement)
+    return replacement
+
+
+def strftime_to_date_parts(expression: E, dialect: str = "postgres", copy: bool = True) -> E:
+    """Rewrite ``strftime(d, '%Y%m%d')`` as a concatenation of ``EXTRACT`` parts for CedarDB.
+
+    The PostgreSQL generator writes ``strftime`` as ``TO_CHAR(d, 'YYYYMMDD')``, which CedarDB
+    rejects (``unsupported argument types (date, unknown) in call to to_char``). Each field of the
+    format becomes a left-padded ``EXTRACT`` (``LPAD(CAST(EXTRACT(YEAR FROM d) AS TEXT), 4, '0')``) and
+    the parts are joined with ``||``, so the text is ``YYYYMMDD`` for a date and the same digits for
+    a timestamp. Supported codes are ``%Y %m %d %H %M %S`` and literal text; seconds drop the
+    fraction. A format with any other code, or one that is not a string literal, is left alone.
+
+    Apply it to the CedarDB profile only: PostgreSQL itself accepts ``TO_CHAR``. ``dialect`` is the
+    dialect the SQL is written in (CedarDB speaks ``postgres``); any other dialect is returned
+    unchanged.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect; only ``postgres`` is rewritten.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("postgres",)):
+        return expression
+    for node in list(expression.find_all(exp.TimeToStr)):
+        parts = _format_parts(node.args.get("format"))
+        if not parts:
+            continue
+        pieces: list[exp.Expr] = []
+        for kind, value in parts:
+            if kind == "text":
+                pieces.append(exp.Literal.string(value))
+                continue
+            field, width = _FORMAT_FIELDS[value]
+            part: exp.Expr = exp.Extract(this=exp.var(field), expression=node.this.copy())
+            if field == "SECOND":
+                part = exp.cast(exp.Floor(this=part), exp.DType.BIGINT)
+            pieces.append(
+                exp.Pad(
+                    this=exp.cast(part, exp.DType.TEXT),
+                    expression=exp.Literal.number(width),
+                    fill_pattern=exp.Literal.string("0"),
+                    is_left=True,
+                )
+            )
+        node.replace(_guard_operator_operand(node, _concat(pieces)))
+    return expression
+
+
+def to_timestamp_text_to_cast(expression: E, dialect: str = "postgres", copy: bool = True) -> E:
+    """Rewrite ``strptime(text, '%Y%m%d')`` as a ``CAST`` of reassembled ISO text for CedarDB.
+
+    The PostgreSQL generator writes ``strptime`` as ``TO_TIMESTAMP(text, 'YYYYMMDD')``, which CedarDB
+    rejects for text input. The format is read as fixed-width fields (``%Y`` four digits, the other
+    codes two) and literal characters, so each field is cut out with ``SUBSTRING`` and the result is
+    ``CAST(<yyyy>-<mm>-<dd>[ <hh>:<mi>[:<ss>]] AS TIMESTAMP)``. The formats must hold ``%Y``, ``%m`` and
+    ``%d``, optionally followed by ``%H %M`` or ``%H %M %S``, each once and in that order; anything
+    else is left alone. Text that is not a valid date makes the cast fail, as ``strptime`` does.
+
+    Apply it to the CedarDB profile only; ``dialect`` is the dialect the SQL is written in and any
+    dialect other than ``postgres`` is returned unchanged.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect; only ``postgres`` is rewritten.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("postgres",)):
+        return expression
+    layouts = ("Ymd", "YmdHM", "YmdHMS")
+    for node in list(expression.find_all(exp.StrToTime)):
+        parts = _format_parts(node.args.get("format"))
+        if not parts or node.args.get("zone"):
+            continue
+        order = "".join(value for kind, value in parts if kind == "field")
+        if order not in layouts:
+            continue
+        fields: dict[str, exp.Expr] = {}
+        position = 1
+        for kind, value in parts:
+            if kind == "text":
+                position += 1
+                continue
+            width = _FORMAT_FIELDS[value][1]
+            fields[value] = exp.Substring(
+                this=node.this.copy(),
+                start=exp.Literal.number(position),
+                length=exp.Literal.number(width),
+            )
+            position += width
+        separators = {"m": "-", "d": "-", "H": " ", "M": ":", "S": ":"}
+        pieces: list[exp.Expr] = [fields["Y"]]
+        for code in order[1:]:
+            pieces += [exp.Literal.string(separators[code]), fields[code]]
+        node.replace(exp.cast(_concat(pieces), exp.DType.TIMESTAMP))
+    return expression
+
+
+def _window_definition(select: exp.Select, window: exp.Window) -> exp.Window | None:
+    alias = window.args.get("alias")
+    if alias is None:
+        return window
+    for definition in select.args.get("windows") or []:
+        if isinstance(definition.this, exp.Identifier) and definition.this.name == alias.name:
+            return definition
+    return None
+
+
+def _is_running_frame(definition: exp.Window) -> bool:
+    spec = definition.args.get("spec")
+    return (
+        definition.args.get("order") is not None
+        and spec is not None
+        and spec.args.get("kind") == "ROWS"
+        and str(spec.args.get("start")).upper() == "UNBOUNDED"
+        and spec.args.get("start_side") == "PRECEDING"
+        and str(spec.args.get("end")).upper() == "CURRENT ROW"
+        and not spec.args.get("end_side")
+    )
+
+
+def ignore_nulls_to_running_group_max(
+    expression: E, dialect: str = "postgres", copy: bool = True
+) -> E:
+    """Rewrite ``LAST_VALUE(x IGNORE NULLS) OVER w`` as a running group maximum, with no array window.
+
+    For CedarDB, which rejects the ``ARRAY_AGG`` window that ``ignore_nulls_to_array_agg`` writes, and
+    for Doris, whose generator drops ``IGNORE NULLS`` without a word. Over a frame that grows from
+    the partition start to the current row, ``COUNT(x) OVER w`` numbers the non-NULL values seen so
+    far, so a row and the NULL rows after it share a group number, and the last non-NULL value is the
+    one non-NULL value of its group: ``MAX(x) OVER (PARTITION BY <partition>, __lvN)``. A window
+    function cannot read another window's result in the same ``SELECT``, so the ``SELECT`` is wrapped::
+
+        SELECT ..., MAX(x) OVER (PARTITION BY g, __lv0) AS x
+        FROM (SELECT *, COUNT(x) OVER (PARTITION BY g ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING
+                                       AND CURRENT ROW) AS __lv0 FROM t WHERE ...) AS t
+
+    The derived table keeps the source's name or alias, so qualified columns still resolve, and the
+    ``WHERE`` moves inside it. Only windows ordered with ``ROWS BETWEEN UNBOUNDED PRECEDING AND
+    CURRENT ROW`` qualify (a ``RANGE`` or default frame includes peers); other windows, and
+    ``FIRST_VALUE``, are left alone, as is any ``SELECT`` with a join, ``GROUP BY``, ``HAVING``,
+    ``DISTINCT`` or ``QUALIFY``, one that selects ``*`` or ``t.*`` (the counters would join the
+    result), or whose source is neither a table nor an aliased derived table.
+    ``x`` must be orderable by ``MAX``.
+    A named window that nothing refers to afterwards is dropped.
+
+    ``dialect`` is the write dialect; only ``postgres`` (CedarDB) and ``doris`` are rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("postgres", "doris")):
+        return expression
+    for select in list(expression.find_all(exp.Select)):
+        _wrap_running_group_max(select)
+    return expression
+
+
+def _wrap_running_group_max(select: exp.Select) -> None:
+    from_ = select.args.get("from_")
+    table = from_.this if from_ is not None else None
+    if (
+        not isinstance(table, (exp.Table, exp.Subquery))
+        or not table.alias_or_name
+        or select.args.get("joins")
+        or any(select.args.get(key) for key in ("group", "having", "distinct", "qualify"))
+        or any(
+            isinstance(item, exp.Star) or (isinstance(item, exp.Column) and item.is_star)
+            for item in select.expressions
+        )
+    ):
+        return
+    counters: dict[tuple[str, str, str], str] = {}
+    counter_windows: list[exp.Expr] = []
+    for window in list(select.find_all(exp.Window)):
+        ignoring = window.this
+        if (
+            window.find_ancestor(exp.Select) is not select
+            or not isinstance(ignoring, exp.IgnoreNulls)
+            or not isinstance(ignoring.this, exp.LastValue)
+        ):
+            continue
+        definition = _window_definition(select, window)
+        if definition is None or not _is_running_frame(definition):
+            continue
+        value = ignoring.this.this
+        partition = definition.args.get("partition_by") or []
+        key = (
+            value.sql(),
+            ",".join(p.sql() for p in partition),
+            definition.args["order"].sql(),
+        )
+        if key not in counters:
+            counters[key] = f"__lv{len(counters)}"
+            running = definition.copy()
+            running.set("this", exp.Count(this=value.copy()))
+            counter_windows.append(exp.alias_(running, counters[key], copy=False))
+        window.replace(
+            exp.Window(
+                this=exp.Max(this=value.copy()),
+                partition_by=[p.copy() for p in partition] + [exp.column(counters[key])],
+            )
+        )
+    if not counters:
+        return
+    inner = exp.Select(
+        expressions=[exp.Star(), *counter_windows],
+        from_=exp.From(this=table.copy()),
+    )
+    if select.args.get("where") is not None:
+        inner.set("where", select.args["where"].pop())
+    select.set(
+        "from_",
+        exp.From(
+            this=exp.Subquery(
+                this=inner, alias=exp.TableAlias(this=exp.to_identifier(table.alias_or_name))
+            )
+        ),
+    )
+    used = {w.args["alias"].name for w in select.find_all(exp.Window) if w.args.get("alias")}
+    kept = [
+        w
+        for w in select.args.get("windows") or []
+        if isinstance(w.this, exp.Identifier) and w.this.name in used
+    ]
+    select.set("windows", kept or None)
+
+
+def temporary_table_to_table(expression: E, dialect: str = "trino", copy: bool = True) -> E:
+    """Rewrite ``CREATE TEMPORARY TABLE`` as ``CREATE TABLE`` for Trino and Presto, which have no temporary tables.
+
+    ``CREATE TEMPORARY TABLE t AS ...`` is a syntax error on both engines. The table becomes an
+    ordinary one, so the ``DROP TABLE t`` that ends the script is no longer optional: it is the
+    only thing that removes the table, and a failed run leaves it behind for the next ``CREATE``.
+    ``DROP TEMPORARY TABLE t`` loses its ``TEMPORARY`` for the same reason. Other statements are
+    unchanged. ``dialect`` is the write dialect; only ``trino``, ``presto`` and ``athena`` are rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("trino", "presto", "athena")):
+        return expression
+    if isinstance(expression, exp.Create) and str(expression.args.get("kind")).upper() == "TABLE":
+        properties = expression.args.get("properties")
+        if properties is not None:
+            kept = [p for p in properties.expressions if not isinstance(p, exp.TemporaryProperty)]
+            if len(kept) != len(properties.expressions):
+                properties.set("expressions", kept)
+                if not kept:
+                    expression.set("properties", None)
+    elif isinstance(expression, exp.Drop):
+        expression.set("temporary", None)
+    return expression
+
+
+_ISO_TIMESTAMP_TEXT = re.compile(r"^(\s*\d{4}-\d{2}-\d{2})[Tt](\d.*)$", re.DOTALL)
+
+
+def _is_naive_timestamp(data_type: exp.DataType) -> bool:
+    return data_type.this in (exp.DType.TIMESTAMP, exp.DType.DATETIME, exp.DType.TIMESTAMPNTZ)
+
+
+def timestamp_text_iso_cast(
+    expression: E,
+    columns: t.Iterable[str] = (),
+    dialect: str = "trino",
+    copy: bool = True,
+) -> E:
+    """Rewrite a ``CAST`` of ISO text with a ``T`` separator to ``TIMESTAMP`` for Trino.
+
+    DuckDB reads ``CAST('2014-04-21T08:41:01' AS TIMESTAMP)``; Trino requires a space and fails
+    with ``Value cannot be cast to timestamp``. A string literal of the form ``YYYY-MM-DDThh...`` gets
+    a space in place of the ``T``. For text read from a column, name the column in ``columns``
+    (case-insensitive, qualifier ignored): the cast operand becomes ``REPLACE(<operand>, 'T', ' ')``,
+    NULL staying NULL. Casts of other operands and to other types, ``TRY_CAST`` included, follow
+    the same rule; a cast that already holds the replacement is left alone. The ``TIMESTAMP WITH
+    TIME ZONE`` family is not touched. ``dialect`` is the write dialect; only ``trino`` is rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: text columns that hold ISO timestamps.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    named = {name.lower() for name in columns}
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("trino",)):
+        return expression
+    for cast in list(expression.find_all(exp.Cast, exp.TryCast)):
+        if not _is_naive_timestamp(cast.to):
+            continue
+        operand = cast.this
+        if isinstance(operand, exp.Literal) and operand.is_string:
+            match = _ISO_TIMESTAMP_TEXT.match(operand.name)
+            if match:
+                operand.replace(exp.Literal.string(f"{match.group(1)} {match.group(2)}"))
+            continue
+        if isinstance(operand, exp.Replace):
+            continue
+        refs = [c.name.lower() for c in operand.find_all(exp.Column)]
+        if refs and all(ref in named for ref in refs):
+            operand.replace(
+                exp.Replace(
+                    this=operand.copy(),
+                    expression=exp.Literal.string("T"),
+                    replacement=exp.Literal.string(" "),
+                )
+            )
+    return expression
+
+
+def _leaf_selects(query: exp.Expr | None) -> list[exp.Select]:
+    if isinstance(query, exp.Select):
+        return [query]
+    if isinstance(query, exp.SetOperation):
+        return _leaf_selects(query.this) + _leaf_selects(query.expression)
+    if isinstance(query, (exp.Subquery, exp.Paren)):
+        return _leaf_selects(query.this)
+    return []
+
+
+def insert_select_cast_to_target(
+    expression: E,
+    columns: t.Mapping[str, t.Mapping[str, str]],
+    dialect: str = "presto",
+    copy: bool = True,
+) -> E:
+    """Cast each ``INSERT ... SELECT`` value to the type of the column it fills, for Presto.
+
+    Presto does not coerce on insert: ``varchar`` into ``varchar(n)``, ``timestamp with time zone``
+    into ``timestamp``, ``decimal(38, 2)`` into ``decimal(15, 2)`` and ``integer`` into
+    ``decimal(6, 0)`` are all rejected. Every item of the select list (of every branch of a
+    ``UNION``) becomes ``CAST(<item> AS <column type>)``, in place under its alias. The target
+    columns are the ``INSERT``'s own column list, or else the table's columns in the order of
+    ``columns``. An item that already casts to exactly that type, a bare ``NULL`` and a select
+    that has a ``*`` are left alone; ``VALUES`` rows are not rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: table name (case-insensitive) to a mapping of column name to its SQL type, in table
+            order (``{"DimDate": {"SK_DateID": "BIGINT", "DateValue": "DATE"}}``).
+        dialect: the write dialect; only ``presto`` is rewritten.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+
+    Raises:
+        ValueError: when the target table is not in ``columns``, a listed column is not one of its
+            columns, or the select list does not have one item per target column.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("presto",)) or not isinstance(expression, exp.Insert):
+        return expression
+    target = expression.this
+    table = target.this if isinstance(target, exp.Schema) else target
+    if not isinstance(table, exp.Table):
+        return expression
+    spec = next((c for n, c in columns.items() if n.lower() == table.name.lower()), None)
+    if spec is None:
+        raise ValueError(f"No columns given for table {table.name!r}")
+    types = {name.lower(): type_ for name, type_ in spec.items()}
+    if isinstance(target, exp.Schema) and target.expressions:
+        names = [c.name.lower() for c in target.expressions]
+    else:
+        names = [name.lower() for name in spec]
+    unknown = [n for n in names if n not in types]
+    if unknown:
+        raise ValueError(f"{table.name!r} has no columns {unknown}")
+    for select in _leaf_selects(expression.expression):
+        items = select.expressions
+        if any(item.find(exp.Star) and isinstance(item.unalias(), exp.Star) for item in items):
+            continue
+        if len(items) != len(names):
+            raise ValueError(
+                f"INSERT into {table.name!r} has {len(names)} columns but the select gives {len(items)}"
+            )
+        for item, name in zip(items, names):
+            value = item.this if isinstance(item, exp.Alias) else item
+            data_type = exp.DataType.build(types[name])
+            if isinstance(value, exp.Null) or (
+                isinstance(value, exp.Cast) and value.to == data_type
+            ):
+                continue
+            value.replace(exp.Cast(this=value.copy(), to=data_type))
+    return expression
+
+
+def try_cast_to_cast(expression: E, dialect: str = "starrocks", copy: bool = True) -> E:
+    """Rewrite ``TRY_CAST(x AS T)`` as ``CAST(x AS T)`` for StarRocks.
+
+    StarRocks has no ``TRY_CAST`` and its ``CAST`` already returns NULL for a value that does not
+    convert, which is what ``TRY_CAST`` means, so the call changes name only. The generator writes
+    the same ``CAST`` but reports ``TRY_CAST is unsupported``, which fails a strict render. Doris
+    keeps ``TRY_CAST`` and is not rewritten. ``dialect`` is the write dialect; only ``starrocks``
+    is rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("starrocks",)):
+        return expression
+    for node in list(expression.find_all(exp.TryCast)):
+        node.replace(exp.Cast(this=node.this.copy(), to=node.args["to"].copy()))
+    return expression
+
+
+def drop_window_nulls_ordering(expression: E, dialect: str = "starrocks", copy: bool = True) -> E:
+    """Drop the ``NULLS FIRST``/``NULLS LAST`` ordering from window ``ORDER BY`` keys for StarRocks.
+
+    DuckDB sorts NULLs last, so every parsed key carries ``NULLS LAST``; StarRocks sorts NULLs
+    first and rejects the clause (the generator emulates it with ``CASE WHEN key IS NULL``, which a
+    window ``ORDER BY`` also refuses). Each key of a window's ``ORDER BY`` is set to StarRocks's own
+    NULL ordering (NULLs first ascending, last descending), so the plain key is written. This
+    changes where NULLs sort, so it is correct only where the ordering columns are never NULL
+    (the TPC-DI market-history key is not). ``ORDER BY`` outside a window is untouched.
+    ``dialect`` is the write dialect; only ``starrocks`` is rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("starrocks",)):
+        return expression
+    for window in expression.find_all(exp.Window):
+        order = window.args.get("order")
+        for key in order.expressions if order is not None else []:
+            if isinstance(key, exp.Ordered):
+                key.set("nulls_first", not key.args.get("desc"))
+    return expression
+
+
+def update_alias_removal(expression: E, dialect: str = "starrocks", copy: bool = True) -> E:
+    """Rewrite ``UPDATE t AS a SET ... WHERE a.x = ...`` without the alias, for StarRocks and Doris.
+
+    Neither engine accepts an alias on the ``UPDATE`` target. The alias is dropped and every column
+    qualified by it is qualified by the table name instead (``SET`` targets, ``WHERE``, ``FROM``
+    joins and subqueries). An ``UPDATE`` with no alias is unchanged, and so is one where the alias
+    is also the name of another source or the table name is used as one, since the references
+    could then not be told apart. ``dialect`` is the write dialect; ``starrocks`` and ``doris`` are
+    rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("starrocks", "doris")) or not isinstance(expression, exp.Update):
+        return expression
+    table = expression.this
+    if not isinstance(table, exp.Table) or not table.alias:
+        return expression
+    alias = table.alias
+    others = {
+        source.alias_or_name.lower()
+        for source in expression.find_all(exp.Table, exp.Subquery)
+        if source is not table and source.alias_or_name
+    }
+    if alias.lower() in others or table.name.lower() in others:
+        return expression
+    for column in expression.find_all(exp.Column):
+        if column.table.lower() == alias.lower():
+            column.set("table", exp.to_identifier(table.name))
+    table.set("alias", None)
+    return expression
+
+
+def insert_cte_inside_query(expression: E, dialect: str = "spark", copy: bool = True) -> exp.Expr:
+    """Rewrite ``WITH ... INSERT INTO t SELECT ...`` as ``INSERT INTO t WITH ... SELECT ...`` for Spark.
+
+    Sail (LakeSail) parses a ``WITH`` only before a query, so ``WITH c AS (...) INSERT INTO t ...``
+    fails. The Spark generator always hoists a nested ``WITH`` back above the ``INSERT``, so the
+    rewritten statement is returned as one ``Command`` written in ``dialect``, as
+    ``create_or_replace_table_to_drop_create`` does: apply it last. A ``WITH`` on the ``INSERT``
+    itself is merged into the query's own ``WITH``. An ``INSERT`` without any ``WITH``, and any
+    other statement, is unchanged. ``dialect`` is the write dialect; only ``spark`` is rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The statement as a ``Command``, or ``expression``.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("spark",)) or not isinstance(expression, exp.Insert):
+        return expression
+    query = expression.expression
+    outer_with = expression.args.get("with_")
+    if not isinstance(query, (exp.Select, exp.SetOperation)) or (
+        outer_with is None and query.args.get("with_") is None
+    ):
+        return expression
+    if outer_with is not None:
+        inner_with = query.args.get("with_")
+        if inner_with is not None:
+            outer_with.set("expressions", outer_with.expressions + inner_with.expressions)
+        query.set("with_", outer_with.pop())
+        expression.set("with_", None)
+    placeholder = "__bb_insert_query__"
+    expression.set("expression", exp.var(placeholder))
+    head = expression.sql(dialect)
+    if head.count(placeholder) != 1:
+        return expression
+    statement = head.replace(placeholder, query.sql(dialect))
+    keyword, rest = statement.split(" ", 1)
+    return exp.Command(this=keyword, expression=f" {rest}")
+
+
+_EMPTY_TEXT_TARGETS = exp.DataType.NUMERIC_TYPES | exp.DataType.TEMPORAL_TYPES
+
+
+def try_cast_empty_to_null(
+    expression: E,
+    columns: t.Iterable[str] = (),
+    dialect: str = "spark",
+    copy: bool = True,
+) -> E:
+    """Make ``CAST('' AS <number, date or timestamp>)`` give NULL for Spark and LakeSail.
+
+    DuckDB and classic Spark give NULL or an error depending on mode; Sail raises on an empty string
+    in a numeric cast. A literal ``''`` becomes ``CAST(NULL AS T)``. For text read from a column,
+    name the column in ``columns`` (case-insensitive, qualifier ignored): its cast becomes
+    ``CAST(NULLIF(col, '') AS T)``. Only plain ``CAST`` to a numeric, date or time type is
+    rewritten (``TRY_CAST`` is already NULL on bad input), and a cast whose operand is already a
+    ``NULLIF`` is left alone. ``dialect`` is the write dialect; only ``spark`` is rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: text columns that may hold an empty string.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    named = {name.lower() for name in columns}
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("spark",)):
+        return expression
+    for cast in list(expression.find_all(exp.Cast)):
+        if isinstance(cast, exp.TryCast) or cast.to.this not in _EMPTY_TEXT_TARGETS:
+            continue
+        operand = cast.this
+        if isinstance(operand, exp.Literal) and operand.is_string and operand.name == "":
+            operand.replace(exp.null())
+        elif isinstance(operand, exp.Column) and operand.name.lower() in named:
+            operand.replace(exp.Nullif(this=operand.copy(), expression=exp.Literal.string("")))
+    return expression
+
+
+def temporary_view_names(statements: t.Iterable[exp.Expr]) -> set[str]:
+    """Names (lower case) that ``CREATE TEMPORARY TABLE`` or ``CREATE TEMPORARY VIEW`` statements create.
+
+    Spark writes a temporary table as a temporary view, so these are the names ``drop_temporary_view``
+    must rewrite; collect them from a script before rewriting its ``DROP`` statements.
+    """
+    names: set[str] = set()
+    for statement in statements:
+        if not isinstance(statement, exp.Create) or str(statement.args.get("kind")).upper() not in (
+            "TABLE",
+            "VIEW",
+        ):
+            continue
+        properties = statement.args.get("properties")
+        if properties is not None and any(
+            isinstance(p, exp.TemporaryProperty) for p in properties.expressions
+        ):
+            target = statement.this
+            target = target.this if isinstance(target, exp.Schema) else target
+            if isinstance(target, exp.Table):
+                names.add(target.name.lower())
+    return names
+
+
+def drop_temporary_view(
+    expression: E,
+    temporary_views: t.Collection[str],
+    dialect: str = "spark",
+    copy: bool = True,
+) -> E:
+    """Rewrite ``DROP TABLE v`` as ``DROP VIEW v`` where ``v`` was created as a temporary view, for Spark.
+
+    The Spark generator writes ``CREATE TEMPORARY TABLE v AS ...`` as ``CREATE TEMPORARY VIEW``, and
+    Spark and Sail refuse ``DROP TABLE`` on a view. ``temporary_views`` holds the names the script
+    created (see ``temporary_view_names``, case-insensitive); a ``DROP TABLE`` that names any other table, and
+    every other statement, is unchanged. ``dialect`` is the write dialect; only ``spark`` is rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        temporary_views: names created as temporary views.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    names = {name.lower() for name in temporary_views}
+    if copy:
+        expression = expression.copy()
+    if (
+        _targets(dialect, ("spark",))
+        and isinstance(expression, exp.Drop)
+        and str(expression.args.get("kind")).upper() == "TABLE"
+        and expression.args.get("tables")
+        and all(table.name.lower() in names for table in expression.args["tables"])
+    ):
+        expression.set("kind", "VIEW")
+    return expression
+
+
+def statement_timestamp_naive(expression: E, dialect: str = "trino", copy: bool = True) -> E:
+    """Cast ``CURRENT_TIMESTAMP`` to a timestamp without time zone for Trino and Presto.
+
+    ``CURRENT_TIMESTAMP`` is ``timestamp with time zone`` on both engines, and an ``INSERT`` of it
+    into a ``TIMESTAMP`` column (``DImessages.MessageDateAndTime``) is rejected. Each call becomes
+    ``CAST(CURRENT_TIMESTAMP AS TIMESTAMP)``, the session-zone wall-clock time of the statement. A call
+    already inside a cast to ``TIMESTAMP`` is unchanged. This alters the audit SQL's text, so a caller
+    adopts it only with the owner's approval. ``dialect`` is the write dialect; only ``trino``
+    and ``presto`` are rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("trino", "presto")):
+        return expression
+    for node in list(expression.find_all(exp.CurrentTimestamp)):
+        parent = node.parent
+        if isinstance(parent, exp.Cast) and _is_naive_timestamp(parent.to):
+            continue
+        node.replace(exp.Cast(this=node.copy(), to=exp.DataType.build("TIMESTAMP")))
+    return expression
+
+
+_ISO_DATE_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATE_COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+
+
+def cast_compared_dates(
+    expression: E,
+    columns: t.Iterable[str],
+    dialect: str = "trino",
+    copy: bool = True,
+) -> E:
+    """Cast the ISO date literal that a named date column is compared with, for Trino.
+
+    DuckDB compares ``DATE = '9999-12-31'`` by reading the text as a date; Trino has no common type
+    for ``date`` and ``varchar(10)`` and fails. In a comparison (``=``, ``<>``, ``<``, ``<=``, ``>``,
+    ``>=``) or a ``BETWEEN`` of a column in ``columns`` (case-insensitive, qualifier ignored) with a
+    string literal of the form ``YYYY-MM-DD``, the literal becomes ``CAST('...' AS DATE)``. Other
+    literals, columns and comparisons are untouched. This alters the audit SQL's text, so a caller
+    adopts it only with the owner's approval. ``dialect`` is the write dialect; only ``trino`` is
+    rewritten.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: date columns that the audit compares with text.
+        dialect: the write dialect.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    named = {name.lower() for name in columns}
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("trino",)):
+        return expression
+
+    def is_named(node: exp.Expr | None) -> bool:
+        return isinstance(node, exp.Column) and node.name.lower() in named
+
+    def is_iso_date(node: exp.Expr | None) -> bool:
+        return (
+            isinstance(node, exp.Literal)
+            and node.is_string
+            and bool(_ISO_DATE_TEXT.match(node.name))
+        )
+
+    def to_date(literal: exp.Expr) -> None:
+        literal.replace(exp.Cast(this=literal.copy(), to=exp.DataType.build("DATE")))
+
+    for comparison in list(expression.find_all(*_DATE_COMPARISONS)):
+        for column, other in (
+            (comparison.this, comparison.expression),
+            (comparison.expression, comparison.this),
+        ):
+            if is_named(column) and is_iso_date(other):
+                to_date(other)
+                break
+    for between in list(expression.find_all(exp.Between)):
+        if is_named(between.this):
+            for bound in (between.args.get("low"), between.args.get("high")):
+                if bound is not None and is_iso_date(bound):
+                    to_date(bound)
+    return expression
