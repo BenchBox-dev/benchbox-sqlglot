@@ -1,0 +1,22 @@
+{
+  "acceptance": [
+    "reduce_list_aggregates renders the 1_v7 shape for Snowflake with no LIST_* or LIST_ZIP calls, and the new tests fail without the change.",
+    "Other dialects' renders are unchanged (existing compat tests pass).",
+    "Fork PR merged after hosted SHIP and green CI; 30.41.0.2 delivered and its wheel sha256 recorded here."
+  ],
+  "context": "Prior art: Presto family REDUCE fold and BigQuery scalar-subquery fold in the same function. Probe 2026-12-20: REDUCE, TRANSFORM(ARRAYS_ZIP), GET and ARRAY_SIZE(ARRAY_COMPACT) round-trip through sqlglot's Snowflake dialect on fork main.",
+  "description": "## Problem\nsqlglot/benchbox/compat.py reduce_list_aggregates (_list_family) has no Snowflake family, so DuckDB LIST_SUM, LIST_AVG and LIST_ZIP survive in Snowflake output (TPC-Havoc 1_v7). BenchBox #5153 is held until this exists (owner decision 2026-12-20).\n\n## Change\n- Add a 'snowflake' family: folds as REDUCE over the mapped array, written in DOUBLE, skipping NULL elements and returning NULL for an empty or all-NULL list (as DuckDB does); averages as the sum over the count of non-NULL elements; zipped arrays as TRANSFORM(ARRAYS_ZIP(...)) reading each field with GET(r, '$k') cast to DOUBLE; LEN of a list column as ARRAY_SIZE. A bare LIST_ZIP stays unchanged (no subscriptable equivalent).\n- Update the docstring's per-dialect list. Fork tests in tests/test_benchbox_compat.py for sum, avg, the two- and three-array zipped 1_v7 shapes, NULL and empty lists (render assertions), idempotence, and other dialects untouched.\n- Release through the fork's process as 30.41.0.2 (version bump in downstream/patches.json; delivery run verified).\n\n## Decision gates\n- No Snowflake engine is available locally; render tests and sqlglot Snowflake round-trips are the proof here. Live proof belongs to BenchBox item tpchavoc-snowflake-1v7-skip-20261220 (owner-gated).\n- If a needed Snowflake function does not round-trip through sqlglot's Snowflake dialect, stop and report rather than emitting raw text.\n\n## Guardrails\n- Commit identity Joe Harris <joeharris76@gmail.com>; stage paths explicitly; Conventional Commits ending ' CLAUDE'.\n- No stand-in reviews, adjudications or backoff resets; settings and rulesets are owner-only. Findings are fixed or disputed with file:line evidence, never waived.\n- A failed gate is reported to the owner, never re-scoped.\n- Fork: worktree ../sqlglot.wt-<slug>; merge only after the App-posted review-gate success and green CI: gh pr merge N --merge --match-head-commit <sha> --delete-branch.\n",
+  "links": [
+    "https://github.com/BenchBox-dev/benchbox/pull/5153"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:0a1898213246da8d2a5a2130",
+      "at": "2026-12-20T15:50:13Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "4832aeef8f6c4079a6affc5c8ccb7d57",
+      "session_id": "560af59e68c9467b862359d9e0397496"
+    }
+  ]
+}
