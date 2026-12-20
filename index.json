@@ -213,6 +213,15 @@
       "status": "open",
       "title": "Hand refresh v30.41.0: presto-generator-semantics conflicts in trino.py"
     },
+    "hosted-routes-20261220": {
+      "claim": null,
+      "needs": [
+        "omp-stable-pin-20261220"
+      ],
+      "priority": "high",
+      "status": "open",
+      "title": "Verify sqlglot hosted routes and named client"
+    },
     "local-mypy-parity-with-ci-python39-20261203": {
       "claim": null,
       "needs": [],
