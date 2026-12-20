@@ -207,10 +207,15 @@
       "title": "Hand refresh v30.40.0: rerecord SQLite identity after upstream #9569"
     },
     "hand-refresh-v30-41-0-20261217": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-21T21:13:09Z",
+        "generation": "962d17fd57234bc489ea5b8e91ccd5c9",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:85d3deb447b525560d8c23d5"
+      },
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Hand refresh v30.41.0: presto-generator-semantics conflicts in trino.py"
     },
     "hosted-routes-20261220": {
