@@ -453,7 +453,7 @@
       "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "blocked",
+      "status": "open",
       "title": "Bump the fork's theseus pin (0.2.24) to the release whose review sweep retries quota failures"
     },
     "review-skips-hand-commits-on-app-prs-20261211": {
