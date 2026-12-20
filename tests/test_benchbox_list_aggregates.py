@@ -72,6 +72,58 @@ class TestReduceListAggregates(unittest.TestCase):
         self.assertIn("(SELECT AVG(_item) FROM UNNEST(prices) AS _item) AS avg_price", out)
         self.assertIn("ARRAY_LENGTH(quantities) AS count_order", out)
 
+    def test_snowflake(self):
+        out = rewrite(Q1_V7, "snowflake")
+        self.assertNotIn("LIST_", out)
+        self.assertIn(
+            "ARRAY_AGG(COALESCE(TO_VARIANT(l_quantity), PARSE_JSON('null'))) "
+            "WITHIN GROUP (ORDER BY l_orderkey, l_linenumber) AS quantities",
+            out,
+        )
+        total = (
+            "REDUCE({m}, CAST(NULL AS DOUBLE), (_acc, _v) -> CASE WHEN CAST(_v AS DOUBLE) IS NULL "
+            "THEN _acc WHEN _acc IS NULL THEN CAST(_v AS DOUBLE) ELSE _acc + CAST(_v AS DOUBLE) END)"
+        )
+        self.assertIn(total.format(m="quantities") + " AS sum_qty", out)
+        self.assertIn(
+            total.format(
+                m="TRANSFORM(ARRAYS_ZIP(prices, discounts), _r -> "
+                "CAST(GET(_r, '$1') AS DOUBLE) * (1 - CAST(GET(_r, '$2') AS DOUBLE)))"
+            )
+            + " AS sum_disc_price",
+            out,
+        )
+        self.assertIn(
+            "TRANSFORM(ARRAYS_ZIP(prices, discounts, taxes), _r -> CAST(GET(_r, '$1') AS DOUBLE) "
+            "* (1 - CAST(GET(_r, '$2') AS DOUBLE)) * (1 + CAST(GET(_r, '$3') AS DOUBLE)))",
+            out,
+        )
+        self.assertIn(
+            total.format(m="prices")
+            + " / NULLIF(REDUCE(prices, 0, (_n, _v) -> _n + IFF(CAST(_v AS DOUBLE) IS NULL, 0, 1)), 0)"
+            + " AS avg_price",
+            out,
+        )
+        self.assertIn("ARRAY_SIZE(quantities) AS count_order", out)
+        self.assertEqual(sqlglot.parse_one(out, read="snowflake").sql("snowflake"), out)
+
+    def test_snowflake_zip_shapes_and_idempotence(self):
+        for sql, expected in (
+            (
+                "SELECT list_transform(list_zip(a, b), x -> x[1] + x[2]) FROM t",
+                "SELECT TRANSFORM(ARRAYS_ZIP(a, b), _r -> "
+                "CAST(GET(_r, '$1') AS DOUBLE) + CAST(GET(_r, '$2') AS DOUBLE)) FROM t",
+            ),
+            ("SELECT list_zip(a, b) FROM t", "SELECT LIST_ZIP(a, b) FROM t"),
+        ):
+            with self.subTest(sql):
+                out = reduce_list_aggregates(sqlglot.parse_one(sql, read="duckdb"), "snowflake")
+                self.assertEqual(out.sql("snowflake"), expected)
+                again = reduce_list_aggregates(
+                    sqlglot.parse_one(expected, read="snowflake"), "snowflake"
+                )
+                self.assertEqual(again.sql("snowflake"), expected)
+
     def test_bigquery_standalone_transform_keeps_order(self):
         tree = sqlglot.parse_one(
             "SELECT list_transform(xs, v -> v + 1) AS ys FROM (SELECT list(x) AS xs FROM t)",
@@ -156,7 +208,7 @@ class TestReduceListAggregates(unittest.TestCase):
 
     def test_other_dialects_unchanged(self):
         tree = sqlglot.parse_one(Q1_V7, read="duckdb")
-        for dialect in ("duckdb", "snowflake", "redshift", "clickhouse"):
+        for dialect in ("duckdb", "redshift", "clickhouse"):
             with self.subTest(dialect):
                 self.assertEqual(
                     reduce_list_aggregates(tree, dialect).sql(dialect), tree.sql(dialect)

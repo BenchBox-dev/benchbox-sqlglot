@@ -15,6 +15,7 @@ from sqlglot.dialects.datafusion import DataFusion
 from sqlglot.dialects.dialect import Dialect, DialectType
 from sqlglot.dialects.postgres import Postgres
 from sqlglot.dialects.presto import Presto
+from sqlglot.dialects.snowflake import Snowflake
 from sqlglot.dialects.sqlite import SQLite
 from sqlglot.dialects.spark2 import Spark2
 from sqlglot.errors import OptimizeError
@@ -513,7 +514,9 @@ def order_list_aggregates(
     is left alone. SQLite has no arrays, so the list is built as a JSON array,
     ``JSON_GROUP_ARRAY(x)``; SQLite steps every aggregate of a ``GROUP BY`` query over the same rows in
     the same order, so lists built together align, and ``order_by`` is not applied (an ordered aggregate
-    needs SQLite 3.44).
+    needs SQLite 3.44). Snowflake's ``ARRAY_AGG`` drops ``NULL`` values, which would shorten a list and
+    misalign the lists a zip reads, so each value is aggregated as
+    ``COALESCE(TO_VARIANT(x), PARSE_JSON('null'))``, keeping a JSON ``null`` in its place.
 
     Args:
         expression: the expression to rewrite.
@@ -546,6 +549,12 @@ def order_list_aggregates(
         )
         if isinstance(resolved, SQLite):
             replacement = exp.JSONArrayAgg(this=value.copy())
+        elif isinstance(resolved, Snowflake):
+            ordering.set(
+                "this",
+                _build("COALESCE(TO_VARIANT(__x), PARSE_JSON('null'))", dialect, __x=value),
+            )
+            replacement = exp.ArrayAgg(this=ordering)
         elif isinstance(resolved, Spark2):
             fields = [f"{key} AS _k{i}" for i, key in enumerate(order_by)]
             fields.append(f"{value.sql(dialect)} AS _v")
@@ -577,6 +586,8 @@ def _list_family(dialect: DialectType) -> str | None:
         return "sqlite"
     if isinstance(resolved, DataFusion):
         return "datafusion"
+    if isinstance(resolved, Snowflake):
+        return "snowflake"
     if type(resolved) is Postgres:
         return "postgres"
     return None
@@ -707,6 +718,8 @@ class _ListRewriter:
             return self.sqlite_select(mapped, None)
         if self.family == "postgres":
             return self.postgres_select(mapped, None)
+        if self.family == "snowflake":
+            return self.snowflake_transform(mapped)
         n = len(arrays)
         parts = self.parts(mapped)
         names = [self.fresh(f"_v{i}") for i in range(n)]
@@ -766,6 +779,8 @@ class _ListRewriter:
             return self.sqlite_select(mapped, "SUM" if kind == "sum" else "AVG")
         if self.family == "postgres":
             return self.postgres_select(mapped, "SUM" if kind == "sum" else "AVG")
+        if self.family == "snowflake":
+            return self.snowflake_fold(kind, mapped)
         array = self.array_value(mapped)
         acc, v, state = self.fresh("_acc"), self.fresh("_v"), self.fresh("_state")
         if kind == "sum":
@@ -789,6 +804,51 @@ class _ListRewriter:
                 f"{state} -> CASE WHEN {state}.c = 0 THEN NULL ELSE {state}.s / {state}.c END)"
             )
         return _build(sql, self.dialect, __m=array)
+
+    def snowflake_transform(self, mapped: _Mapped) -> exp.Expr:
+        """``TRANSFORM`` over one array or over ``ARRAYS_ZIP(...)``, reading each element as ``DOUBLE``.
+
+        Snowflake arrays hold ``VARIANT`` elements, and ``ARRAYS_ZIP`` gives objects keyed ``$1``,
+        ``$2``, ..., with ``null`` past the end of a shorter array.
+        """
+        assert mapped.body is not None
+        arrays = mapped.arrays
+        parts = self.parts(mapped)
+        if len(arrays) == 1:
+            item = self.fresh("_v")
+            parts["__body"] = mapped.substitute(
+                lambda _: _build(f"CAST({item} AS DOUBLE)", self.dialect)
+            )
+            return _build(f"TRANSFORM(__a0, {item} -> __body)", self.dialect, **parts)
+        row = self.fresh("_r")
+        parts["__body"] = mapped.substitute(
+            lambda k: _build(f"CAST(GET({row}, '${k + 1}') AS DOUBLE)", self.dialect)
+        )
+        arguments = ", ".join(f"__a{i}" for i in range(len(arrays)))
+        return _build(f"TRANSFORM(ARRAYS_ZIP({arguments}), {row} -> __body)", self.dialect, **parts)
+
+    def snowflake_fold(self, kind: str, mapped: _Mapped) -> exp.Expr:
+        """``REDUCE`` in ``DOUBLE`` that skips ``NULL`` (SQL or JSON) elements; an average divides by
+        a second ``REDUCE`` that counts them, so an empty or all-``NULL`` list gives ``NULL``."""
+        array = mapped.arrays[0] if mapped.body is None else self.snowflake_transform(mapped)
+        acc, v = self.fresh("_acc"), self.fresh("_v")
+        total = _build(
+            f"REDUCE(__m, CAST(NULL AS DOUBLE), ({acc}, {v}) -> "
+            f"CASE WHEN CAST({v} AS DOUBLE) IS NULL THEN {acc} "
+            f"WHEN {acc} IS NULL THEN CAST({v} AS DOUBLE) ELSE {acc} + CAST({v} AS DOUBLE) END)",
+            self.dialect,
+            __m=array,
+        )
+        if kind == "sum":
+            return total
+        count = self.fresh("_n")
+        return _build(
+            f"__total / NULLIF(REDUCE(__m, 0, ({count}, {v}) -> "
+            f"{count} + IFF(CAST({v} AS DOUBLE) IS NULL, 0, 1)), 0)",
+            self.dialect,
+            __total=total,
+            __m=array,
+        )
 
     def sqlite_select(self, mapped: _Mapped, aggregate: str | None) -> exp.Expr:
         """``(SELECT agg(body) FROM JSON_EACH(...))``, or the mapped JSON array when ``aggregate`` is None.
@@ -1063,7 +1123,7 @@ def reduce_list_aggregates(expression: E, dialect: DialectType, copy: bool = Tru
     """Rewrite DuckDB list aggregates for engines without DuckDB's list functions.
 
     DuckDB's ``LIST_SUM``, ``LIST_AVG``, ``LIST_TRANSFORM``, ``LIST_ZIP`` and ``LEN`` over a list
-    column have no spelling in Presto, Trino, Athena, BigQuery, Spark, Databricks or SQLite. A bare
+    column have no spelling in Presto, Trino, Athena, BigQuery, Spark, Databricks, Snowflake or SQLite. A bare
     ``LIST_SUM(list)`` or ``LIST_AVG(list)``, and the zipped and mapped shape
     ``LIST_SUM(LIST_TRANSFORM(LIST_ZIP(a, b, ...), x -> f(x[1], x[2], ...)))`` (TPC-Havoc ``1_v7``),
     become:
@@ -1082,6 +1142,10 @@ def reduce_list_aggregates(expression: E, dialect: DialectType, copy: bool = Tru
     - PostgreSQL (the ``postgres`` dialect itself, not its derivatives): a scalar
       ``(SELECT SUM(...) FROM UNNEST(a, b, ...) AS t(v0, v1, ...))`` subquery; the multi-argument
       ``UNNEST`` zips its arrays and pads the shorter ones with ``NULL``.
+    - Snowflake: ``REDUCE`` over the array, or over ``TRANSFORM(ARRAYS_ZIP(...))`` reading each field
+      as ``GET(r, '$k')``, written in ``DOUBLE``; an average is that sum over a second ``REDUCE`` that
+      counts the non-``NULL`` elements. A bare ``LIST_ZIP`` has no subscriptable equivalent and is
+      left alone.
     - DataFusion: no array fold and no correlated ``UNNEST`` exist, so each fold moves into the
       ``WITH`` or derived table that builds the lists (see ``_push_down_list_folds``).
 

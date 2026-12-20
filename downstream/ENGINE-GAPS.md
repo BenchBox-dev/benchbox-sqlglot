@@ -71,7 +71,10 @@ the BigQuery `FIRST_VALUE`/`LAST_VALUE`/`NTH_VALUE` window NULLS handling (upstr
 expected rows, the SQLite form executes on `sqlite3` (JSON arrays), the PostgreSQL form (multi-argument `UNNEST`) on the PostgreSQL service (`postgres` job), the DataFusion form (folds pushed into the query that builds the lists) on DataFusion (`in-process` job), the Spark and Databricks forms execute on PySpark (`in-process` job) and the Presto, Trino and Athena forms on Trino
 (`trino` job; Presto and Athena are not engines of their own there). BigQuery's `UNNEST` form is a gap: it executes as its text
 transpiled to DuckDB with `SAFE_OFFSET(i)` read as `SAFE_ORDINAL(i + 1)` (the DuckDB generator drops the base shift for a column
-offset), and `tests/test_benchbox_list_aggregates.py` pins the BigQuery text.
+offset), and `tests/test_benchbox_list_aggregates.py` pins the BigQuery text. Snowflake's `REDUCE` over `TRANSFORM(ARRAYS_ZIP(...))`
+form is a gap with no stand-in: DuckDB has no `VARIANT` arrays or `$k`-keyed zip objects, so a transpiled run would test the
+transpiler, not the form. `tests/test_benchbox_list_aggregates.py` pins the Snowflake text and its round trip, and BenchBox keeps
+TPC-Havoc `1_v7` skipped on Snowflake until a live run proves it.
 `tests/test_benchbox_obt_postgres_engines.py` (`postgres` job) runs the one-big-table Q36 and Q2 shapes, written in DuckDB over `DOUBLE` columns, on PostgreSQL: the engine rejects `lochierarchy` inside an `ORDER BY` expression and `round(double precision, integer)`, and `inline_order_by_aliases` and `round_inputs_to_decimal` give DuckDB's rows. The `GROUP BY ()` drop also runs on SQLite (`TestGeneratorsOnSQLite`, `in-process` job), which rejects the original.
 `tests/test_benchbox_runner_overrides_engines.py` runs TPC-DS Q36, Q70, Q86 and Q90 on PostgreSQL (`postgres` job), Q47, Q57, Q66 and Q90 on
 chDB (`in-process` and `postgres` jobs) and the guarded Q90 on DuckDB, which also runs each query unrewritten as the reference. Each test
