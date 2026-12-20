@@ -1,0 +1,19 @@
+{
+  "acceptance": [
+    "Verify current lock, wheel, range, exact caller pins, permissions and independent gate before migration.",
+    "Demonstrate parity on ungated history, changed trees, missing identity and ordinary changes before removing copy; guard against candidate tampering.",
+    "Run wiring and downstream contract tests, update patch inventory. Stop on maintained finding."
+  ],
+  "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.",
+  "description": "Use trusted base first, then remove local script and update callers with proof. Keep existing required check. External gate: Theseus verified-patch-20261220 published; datagen pilot must pass first.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:70f385febff401d09f48911f",
+      "at": "2026-12-20T18:33:53Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "742536b23caf4a9f833ef4af80e6c9df",
+      "session_id": "951c32f895324898959678fd325e5b19"
+    }
+  ]
+}
