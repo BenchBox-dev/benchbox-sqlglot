@@ -315,10 +315,12 @@ every gate (which columns, which alias, which keys) to the caller and returns a 
   into `ARRAY_AGG(x ORDER BY keys)`, on Spark, Spark 2 and Databricks into
   `TRANSFORM(SORT_ARRAY(COLLECT_LIST(STRUCT(keys..., x AS _v))), r -> r._v)`, or on SQLite into the JSON array
   `JSON_GROUP_ARRAY(x)` (SQLite steps every aggregate of a `GROUP BY` query over the same rows in the same order, so
-  the lists align; an ordered aggregate needs SQLite 3.44, so `order_by` is not applied); `dialect` picks the NULL
-  ordering that needs no clause.
+  the lists align; an ordered aggregate needs SQLite 3.44, so `order_by` is not applied); on Snowflake, whose
+  `ARRAY_AGG` drops `NULL` values (which would shorten a list and misalign the lists a zip reads), each value is
+  aggregated as `COALESCE(TO_VARIANT(x), PARSE_JSON('null'))`, so every list Snowflake builds keeps a JSON `null`
+  in place of each `NULL`; `dialect` picks the NULL ordering that needs no clause.
 - `reduce_list_aggregates(expression, dialect)` rewrites DuckDB's list functions for `presto`, `trino`, `athena`,
-  `bigquery`, `spark`, `databricks`, `sqlite`, `postgres` and `datafusion` (other dialects, including the PostgreSQL derivatives, are returned unchanged). `LIST_SUM(list)` and `LIST_AVG(list)`,
+  `bigquery`, `spark`, `databricks`, `snowflake`, `sqlite`, `postgres` and `datafusion` (other dialects, including the PostgreSQL derivatives, are returned unchanged). `LIST_SUM(list)` and `LIST_AVG(list)`,
   alone or over `LIST_TRANSFORM(LIST_ZIP(a, b, ...), x -> f(x[1], x[2], ...))` (TPC-Havoc `1_v7`), become `REDUCE`
   over `ZIP_WITH` (two arrays) or `TRANSFORM(ZIP(...))` (three to five) on Presto, Trino and Athena; `AGGREGATE`
   over `ZIP_WITH` (arrays beyond the second are zipped into structs first) on Spark and Databricks; and a scalar
@@ -326,14 +328,16 @@ every gate (which columns, which alias, which keys) to the caller and returns a 
   `GENERATE_ARRAY(0, GREATEST(ARRAY_LENGTH(...)) - 1)` on BigQuery, and a scalar
   `(SELECT SUM(...) FROM JSON_EACH(...))` that aligns the zipped JSON arrays by their `key` position in one grouped pass on SQLite, a scalar
   `(SELECT SUM(...) FROM UNNEST(a, b, ...) AS t(v0, v1, ...))` on PostgreSQL (its multi-argument `UNNEST` zips and pads with `NULL`, and a transform outside an
-  aggregate becomes `ARRAY(SELECT ... WITH ORDINALITY ... ORDER BY ordinality)`), and, on DataFusion (which has neither array folds nor a correlated `UNNEST`),
+  aggregate becomes `ARRAY(SELECT ... WITH ORDINALITY ... ORDER BY ordinality)`), `REDUCE` over the list or over
+  `TRANSFORM(ARRAYS_ZIP(...), r -> f(CAST(GET(r, '$1') AS DOUBLE), ...))` on Snowflake (an average divides that sum by a second
+  `REDUCE` that counts the non-`NULL` elements, and a bare `LIST_ZIP` is left unchanged), and, on DataFusion (which has neither array folds nor a correlated `UNNEST`),
   a `SUM`, `AVG(CAST(... AS DOUBLE))` or `SUM(f(...))` column added to the `WITH` or derived table that builds the lists, read in place of the fold; lists with different
   `FILTER`s, a lambda that reads another column, and lists that no `GROUP BY` select builds are left unchanged on DataFusion. The `REDUCE`/`AGGREGATE` forms compute in `DOUBLE`
   (BigQuery keeps the column type); `NULL` elements are skipped and an empty or all-`NULL` list gives `NULL`, as in
   DuckDB, and a shorter zipped array reads `NULL` past its end, as `LIST_ZIP` pads. A `LIST_TRANSFORM` over
-  `LIST_ZIP` outside an aggregate becomes the same `ZIP_WITH` forms (an ordered `ARRAY(SELECT ...)` on BigQuery),
-  a bare `LIST_ZIP` becomes `ZIP` or `ARRAYS_ZIP`, and `LEN`/`LENGTH` of a column that a `LIST` or `ARRAY_AGG` defines
-  in a `WITH` or derived table becomes `CARDINALITY`, `SIZE`, `ARRAY_LENGTH` or `JSON_ARRAY_LENGTH`. A lambda that uses its parameter other
+  `LIST_ZIP` outside an aggregate becomes the same `ZIP_WITH` forms (an ordered `ARRAY(SELECT ...)` on BigQuery,
+  `TRANSFORM(ARRAYS_ZIP(...))` on Snowflake), a bare `LIST_ZIP` becomes `ZIP` or `ARRAYS_ZIP` (Presto and Spark families), and `LEN`/`LENGTH` of a column that a `LIST` or `ARRAY_AGG` defines
+  in a `WITH` or derived table becomes `CARDINALITY`, `SIZE`, `ARRAY_LENGTH`, `ARRAY_SIZE` (Snowflake) or `JSON_ARRAY_LENGTH`. A lambda that uses its parameter other
   than as `x[<literal>]` over a zip is left unchanged. It is a rewrite, not a generator change, because the
   array-typed `LEN` and the correlated `UNNEST` need the surrounding query. Call `order_list_aggregates` first so
   every zipped list is built in the same order; BenchBox calls
