@@ -339,6 +339,13 @@
       "status": "done",
       "title": "Pin omp 19.4.8 (pin-only change)"
     },
+    "omp-stable-pin-20261220": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Pin newest qualified stable omp in sqlglot"
+    },
     "publish-patch-preimage-blobs-20261201": {
       "claim": null,
       "needs": [
