@@ -4,6 +4,7 @@
     "Other dialects' renders are unchanged (existing compat tests pass).",
     "Fork PR merged after hosted SHIP and green CI; 30.41.0.2 delivered and its wheel sha256 recorded here."
   ],
+  "closing_note": "Fork #259 merged as 7520a5dfa78b after hosted review (two Low README findings fixed in e67727911) and green CI. Snowflake family in reduce_list_aggregates: REDUCE over the list or TRANSFORM(ARRAYS_ZIP(...)) read with CAST(GET(r, '$k') AS DOUBLE); avg = sum / REDUCE count of non-NULL; ARRAY_SIZE for LEN; bare LIST_ZIP unchanged. order_list_aggregates aggregates COALESCE(TO_VARIANT(x), PARSE_JSON('null')) for Snowflake (ARRAY_AGG drops NULLs). Text and round-trip tests fail without the change; other dialects unchanged; ENGINE-GAPS.md and README document it. Delivered 30.41.0.2 (verified delivery run 50655056222, wheel sha256 89b1634549c3e2c81358f2cd15ef65cd044949607911b432cfd7c675b1da525f). BenchBox #5153 adopts it; live proof is BenchBox item tpchavoc-snowflake-1v7-skip-20261220 (owner-gated).",
   "context": "Prior art: Presto family REDUCE fold and BigQuery scalar-subquery fold in the same function. Probe 2026-12-20: REDUCE, TRANSFORM(ARRAYS_ZIP), GET and ARRAY_SIZE(ARRAY_COMPACT) round-trip through sqlglot's Snowflake dialect on fork main.\n\n2026-12-20: fork #259 (feat/snowflake-list-aggregates, 144d5720f2) opened: Snowflake family (REDUCE, TRANSFORM(ARRAYS_ZIP) with GET, DOUBLE; avg = sum / REDUCE count) and NULL-preserving ARRAY_AGG for Snowflake in order_list_aggregates; version 30.41.0.2; text tests fail without the change; ENGINE-GAPS.md records the gap.",
   "description": "## Problem\nsqlglot/benchbox/compat.py reduce_list_aggregates (_list_family) has no Snowflake family, so DuckDB LIST_SUM, LIST_AVG and LIST_ZIP survive in Snowflake output (TPC-Havoc 1_v7). BenchBox #5153 is held until this exists (owner decision 2026-12-20).\n\n## Change\n- Add a 'snowflake' family: folds as REDUCE over the mapped array, written in DOUBLE, skipping NULL elements and returning NULL for an empty or all-NULL list (as DuckDB does); averages as the sum over the count of non-NULL elements; zipped arrays as TRANSFORM(ARRAYS_ZIP(...)) reading each field with GET(r, '$k') cast to DOUBLE; LEN of a list column as ARRAY_SIZE. A bare LIST_ZIP stays unchanged (no subscriptable equivalent).\n- Update the docstring's per-dialect list. Fork tests in tests/test_benchbox_compat.py for sum, avg, the two- and three-array zipped 1_v7 shapes, NULL and empty lists (render assertions), idempotence, and other dialects untouched.\n- Release through the fork's process as 30.41.0.2 (version bump in downstream/patches.json; delivery run verified).\n\n## Decision gates\n- No Snowflake engine is available locally; render tests and sqlglot Snowflake round-trips are the proof here. Live proof belongs to BenchBox item tpchavoc-snowflake-1v7-skip-20261220 (owner-gated).\n- If a needed Snowflake function does not round-trip through sqlglot's Snowflake dialect, stop and report rather than emitting raw text.\n\n## Guardrails\n- Commit identity Joe Harris <joeharris76@gmail.com>; stage paths explicitly; Conventional Commits ending ' CLAUDE'.\n- No stand-in reviews, adjudications or backoff resets; settings and rulesets are owner-only. Findings are fixed or disputed with file:line evidence, never waived.\n- A failed gate is reported to the owner, never re-scoped.\n- Fork: worktree ../sqlglot.wt-<slug>; merge only after the App-posted review-gate success and green CI: gh pr merge N --merge --match-head-commit <sha> --delete-branch.\n",
   "links": [
@@ -33,6 +34,15 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "ffd494a2c2724a48a56dbb446a15e5cf",
+      "session_id": "560af59e68c9467b862359d9e0397496"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:0a1898213246da8d2a5a2130",
+      "at": "2026-12-20T17:21:03Z",
+      "client": "omp-coding-agent",
+      "generation": "438b65db21b14a5aaa1501cfd173bb3d",
+      "op": "finish",
+      "op_id": "205116b4ef5c4ccfb44c6422595b249c",
       "session_id": "560af59e68c9467b862359d9e0397496"
     }
   ]

@@ -448,15 +448,10 @@
       "title": "Review workflows skip hand commits pushed to the controller's refresh PRs"
     },
     "snowflake-list-aggregates-20261220": {
-      "claim": {
-        "expires_at": "2026-12-21T15:51:52Z",
-        "generation": "438b65db21b14a5aaa1501cfd173bb3d",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:0a1898213246da8d2a5a2130"
-      },
+      "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "active",
+      "status": "done",
       "title": "Add a Snowflake form to reduce_list_aggregates and release it as 30.41.0.2"
     },
     "sqlglot-controller-mergeability-retry-misses-new-hold-20261107": {
