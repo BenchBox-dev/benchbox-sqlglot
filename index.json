@@ -450,10 +450,15 @@
       "title": "Scheduled review health fails: omp fallback chains still name google-antigravity"
     },
     "review-retry-quota-failures-20261216": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-21T19:21:50Z",
+        "generation": "ef60568626934ec5a347286e2a35b1b2",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:70f385febff401d09f48911f"
+      },
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Bump the fork's theseus pin (0.2.24) to the release whose review sweep retries quota failures"
     },
     "review-skips-hand-commits-on-app-prs-20261211": {
