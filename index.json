@@ -352,7 +352,7 @@
       "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "blocked",
       "title": "Pin newest qualified stable omp in sqlglot"
     },
     "publish-patch-preimage-blobs-20261201": {
