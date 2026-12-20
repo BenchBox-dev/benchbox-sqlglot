@@ -219,7 +219,7 @@
         "omp-stable-pin-20261220"
       ],
       "priority": "high",
-      "status": "open",
+      "status": "blocked",
       "title": "Verify sqlglot hosted routes and named client"
     },
     "local-mypy-parity-with-ci-python39-20261203": {

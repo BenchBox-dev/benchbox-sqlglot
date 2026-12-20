@@ -3,6 +3,7 @@
     "Check capacity, efforts, overlay parity, provider-loss behavior and no Google. No changes for ties or unknowns.",
     "Use one authorized isolated primary-exclusion probe per client and a fitting retained Sol control within shared 96 cap. Correlate selected/answering model, client, effort and response without secret or production state mutation. Roll back regression."
   ],
+  "blocked_reason": "Wait for effort-pairs-20261220 evidence and BenchBox pilot and verified grants.",
   "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.",
   "description": "Large/huge shared Opus fallback Astra 6.3 medium, maximum Fable fallback Astra 6.3 high only for winners. Preserve Sonnet/Sol medium and Luna/Sonnet medium. No provider retry duplication. External gate: omp-setup effort-pairs-20261220 winners; BenchBox hosted-routes-20261220 pilot and grants verified.",
   "sessions": [
@@ -12,6 +13,14 @@
       "client": "omp-coding-agent",
       "op": "create",
       "op_id": "8d5e0856757744488d4d9cb04a02390a",
+      "session_id": "951c32f895324898959678fd325e5b19"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:70f385febff401d09f48911f",
+      "at": "2026-12-20T18:35:05Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "6ad0af9f2c8a4f4c93380a9f0f83603b",
       "session_id": "951c32f895324898959678fd325e5b19"
     }
   ]
