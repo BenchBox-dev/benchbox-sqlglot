@@ -569,7 +569,7 @@
       "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "blocked",
       "title": "Adopt verified Theseus release and retire sqlglot range copy"
     },
     "union-null-cast-position-20261214": {
