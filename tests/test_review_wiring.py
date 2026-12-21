@@ -34,6 +34,7 @@ class TestReviewWiring(unittest.TestCase):
         promotion = policy["promotion"]
         self.assertIsInstance(promotion, dict)
         self.assertIs(promotion.get("verify_first_parent_range"), True)
+
     def test_theseus_pin_is_one_commit(self):
         # Theseus's runtime guard checks theseus_ref against the trusted lock, but it cannot see
         # the uses: ref that called it; this check closes that gap (Theseus hosted-workflows.md).
