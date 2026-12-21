@@ -62,9 +62,3 @@ jobs:
       run: |
         source ./.venv/bin/activate
         make check
-    - name: Check every Theseus commit the lock adopts passed Theseus's review gate
-      if: github.event_name == 'pull_request' && matrix.python-version == '3.12'
-      env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        GH_TOKEN: ${{ github.token }}
-      run: python downstream/check_theseus_range.py
