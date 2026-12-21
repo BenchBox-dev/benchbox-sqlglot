@@ -154,6 +154,7 @@ promotion:
   package: theseus-reviewer
   repository: joeharris76/theseus
   gate_login: theseus-review
+  verify_first_parent_range: true
   dependencies: {}
 infra:
   store: {backend: keychain}
