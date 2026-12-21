@@ -566,15 +566,10 @@
       "title": "Move the Theseus lock to 0.3.8"
     },
     "trusted-range-adopt-20261220": {
-      "claim": {
-        "expires_at": "2026-12-22T04:56:18Z",
-        "generation": "a7344280b2ca49c2935dedbe9d5a54ac",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:70f385febff401d09f48911f"
-      },
+      "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "active",
+      "status": "done",
       "title": "Adopt verified Theseus release and retire sqlglot range copy"
     },
     "union-null-cast-position-20261214": {

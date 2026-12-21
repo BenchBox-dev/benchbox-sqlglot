@@ -4,6 +4,7 @@
     "Demonstrate parity on ungated history, changed trees, missing identity and ordinary changes before removing copy; guard against candidate tampering.",
     "Run wiring and downstream contract tests, update patch inventory. Stop on maintained finding."
   ],
+  "closing_note": "SQLGlot #260 adopted verified Theseus v0.3.9, merged 838b5825; the previous duplicate accepted all six first-parent merges with review-gate, and lock/callers match datagen #88 byte-for-byte except caller context. #261 enabled and pinned the shared proof from trusted main 6ec0c523 and #262 removed the byte-identical duplicate and inventory entry, merged 033d26c45ce1434fdedfe49e9d87e515ec4c08aa. Parity on ungated, wrong-tree, missing identity and ordinary changes from datagen #89; duplicate/disabled flags fail the wiring test. Ruff on touched Python; wiring and downstream contract tests 11 passed, 104 subtests; all required checks, hosted SHIP and independent exact-head SHIP for each. Preserved full checkout history for other steps; actionlint reported only the existing unrelated SC2086 notice.",
   "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.",
   "description": "Use trusted base first, then remove local script and update callers with proof. Keep existing required check. External gate: Theseus verified-patch-20261220 published; datagen pilot must pass first.",
   "sessions": [
@@ -38,6 +39,15 @@
       "generation": "a7344280b2ca49c2935dedbe9d5a54ac",
       "op": "take",
       "op_id": "c29f54dd8ccc4a5c96cc171694f733f9",
+      "session_id": "951c32f895324898959678fd325e5b19"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:70f385febff401d09f48911f",
+      "at": "2026-12-21T04:56:20Z",
+      "client": "omp-coding-agent",
+      "generation": "a7344280b2ca49c2935dedbe9d5a54ac",
+      "op": "finish",
+      "op_id": "a3b86bbdfdaa4dd7834d77f0f26856f4",
       "session_id": "951c32f895324898959678fd325e5b19"
     }
   ]
