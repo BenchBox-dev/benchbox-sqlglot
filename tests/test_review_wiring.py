@@ -3,13 +3,38 @@ import re
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 CALLERS = ("review-verdict.yml", "review-gate.yml")
 USES = re.compile(r"^\s*uses:\s*joeharris76/theseus/\S+@(\S+)\s*$", re.MULTILINE)
 REF = re.compile(r"^\s*theseus_ref:\s*(\S+)\s*$", re.MULTILINE)
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects a mapping key repeated at any level, which PyYAML otherwise lets override silently."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"duplicate key {key!r}", key_node.start_mark
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 class TestReviewWiring(unittest.TestCase):
+    def test_policy_keeps_first_parent_range_verification_on(self):
+        # Theseus checks every first-parent commit a lock change adopts only when the trusted policy
+        # sets this flag; the downstream checker that did this is being removed, so it must stay on.
+        policy = yaml.load((ROOT / ".github" / "review.yml").read_text(), Loader=_UniqueKeyLoader)
+        promotion = policy["promotion"]
+        self.assertIsInstance(promotion, dict)
+        self.assertIs(promotion.get("verify_first_parent_range"), True)
+
     def test_theseus_pin_is_one_commit(self):
         # Theseus's runtime guard checks theseus_ref against the trusted lock, but it cannot see
         # the uses: ref that called it; this check closes that gap (Theseus hosted-workflows.md).
