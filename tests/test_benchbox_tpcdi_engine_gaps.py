@@ -354,6 +354,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             "SELECT DISTINCT v FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v)",
             "SELECT 'ax' AS v UNION SELECT 'ay' UNION SELECT 'ax'",
             "SELECT v FROM (VALUES ('ax'), ('ay')) AS s(v) ORDER BY v LIMIT 1",
+            "SELECT v FROM (VALUES ('ax'), ('ay')) AS s(v) GROUP BY 1",
         ):
             with self.subTest(query=query):
                 sql = f"INSERT INTO t {query}"
@@ -362,6 +363,21 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                     f"INSERT INTO t SELECT CAST(_c0 AS VARCHAR(1)) FROM ({query}) AS _insert_source(_c0)",
                 )
                 idempotent(self, "trino", insert_select_cast_to_target, sql, columns)
+
+    def test_trino_aligns_casts_to_the_set_result_not_its_operands(self):
+        columns = {"t": {"v": "VARCHAR(10)"}}
+        for query in (
+            "SELECT NULL UNION ALL (VALUES (42))",
+            "SELECT 1 AS v, 2 AS l UNION ALL CORRESPONDING SELECT 3 AS v, 4 AS r",
+        ):
+            with self.subTest(query=query):
+                source = parse_one(f"INSERT INTO t {query}", read="trino")
+                rewritten = insert_select_cast_to_target(source, columns, dialect="trino")
+                self.assertEqual(
+                    rewritten.sql("trino"),
+                    f"INSERT INTO t SELECT CAST(_c0 AS VARCHAR(10)) "
+                    f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0)",
+                )
 
     def test_insert_select_leaves_stars_values_and_other_statements(self):
         for sql in (
@@ -428,7 +444,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                 conn.execute(f"DROP TABLE {table}")
 
     @engines.requires_engine("trino")
-    def test_narrowing_cast_does_not_change_distinct_row_count_on_trino(self):
+    def test_casts_preserve_group_and_set_results_on_trino(self):
         table = f"insert_distinct_{uuid.uuid4().hex}"
         with engines.connect("trino") as conn:
             conn.execute(f"CREATE TABLE {table} (v VARCHAR(1), source_kind VARCHAR(8))")
@@ -436,21 +452,35 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                 for query in (
                     "SELECT DISTINCT v, 'distinct' FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v)",
                     "SELECT 'ax', 'union' UNION SELECT 'ay', 'union' UNION SELECT 'ax', 'union'",
+                    "SELECT v, CAST(COUNT(*) AS VARCHAR(8)) "
+                    "FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v) GROUP BY 1",
+                    "SELECT NULL, 'values' UNION ALL (VALUES (42, 'values'))",
+                    "SELECT 1 AS v, 'corr' AS source_kind, 2 AS l UNION ALL CORRESPONDING "
+                    "SELECT 3 AS v, 'corr' AS source_kind, 4 AS r",
                 ):
+                    source = parse_one(f"INSERT INTO {table} {query}", read="trino")
                     conn.execute(
-                        duckdb_to(
-                            "trino",
-                            insert_select_cast_to_target,
-                            f"INSERT INTO {table} {query}",
+                        insert_select_cast_to_target(
+                            source,
                             {table: {"v": "VARCHAR(1)", "source_kind": "VARCHAR(8)"}},
-                        )
+                            dialect="trino",
+                        ).sql("trino")
                     )
                 self.assertEqual(
                     conn.execute(
                         f"SELECT source_kind, v, COUNT(*) FROM {table} "
-                        "GROUP BY source_kind, v ORDER BY source_kind"
+                        "GROUP BY source_kind, v ORDER BY source_kind, v NULLS LAST"
                     ),
-                    [("distinct", "a", 2), ("union", "a", 2)],
+                    [
+                        ("1", "a", 1),
+                        ("2", "a", 1),
+                        ("corr", "1", 1),
+                        ("corr", "3", 1),
+                        ("distinct", "a", 2),
+                        ("union", "a", 2),
+                        ("values", "4", 1),
+                        ("values", None, 1),
+                    ],
                 )
             finally:
                 conn.execute(f"DROP TABLE {table}")

@@ -2118,6 +2118,25 @@ def _leaf_selects(query: exp.Expr | None) -> list[exp.Select]:
     return []
 
 
+def _cast_insert_source(query: exp.Expr, cast_types: t.Sequence[exp.DataType | None]) -> exp.Select:
+    names = [f"_c{index}" for index in range(len(cast_types))]
+    source = exp.Subquery(
+        this=query,
+        alias=exp.TableAlias(
+            this=exp.to_identifier("_insert_source"),
+            columns=[exp.to_identifier(name) for name in names],
+        ),
+    )
+    values = (exp.column(name) for name in names)
+    return exp.select(
+        *(
+            exp.Cast(this=value, to=data_type) if data_type is not None else value
+            for value, data_type in zip(values, cast_types)
+        ),
+        copy=False,
+    ).from_(source, copy=False)
+
+
 def insert_select_cast_to_target(
     expression: E,
     columns: t.Mapping[str, t.Mapping[str, str]],
@@ -2128,10 +2147,11 @@ def insert_select_cast_to_target(
 
     The engines reject some implicit conversions on insert, such as ``bigint`` into ``varchar``
     on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Trino casts after
-    set operations, deduplication, ordering and row limits; Presto casts each ``UNION`` branch
-    in place. The target columns are the ``INSERT``'s own column list, or else the table's columns
-    in the order of ``columns``. An item already cast to the target type, a bare ``NULL`` and a select
-    that has a ``*`` are left alone; ``VALUES`` rows are not rewritten.
+    set operations, grouping, deduplication, ordering and row limits; Presto casts each
+    ``UNION`` branch in place. The target columns are the ``INSERT``'s own column list, or else
+    the table's column order in ``columns``. Outside a Trino set operation, matching casts,
+    bare ``NULL`` and select lists containing a ``*`` are left alone. ``VALUES`` rows are not
+    rewritten.
 
     Args:
         expression: the expression to rewrite.
@@ -2168,12 +2188,18 @@ def insert_select_cast_to_target(
     if unknown:
         raise ValueError(f"{table.name!r} has no columns {unknown}")
     query = expression.expression
-    selects = _leaf_selects(query)
-    if not selects:
+    if query is None:
         return expression
+    if dialect == "trino" and isinstance(query.unnest(), exp.SetOperation):
+        expression.set(
+            "expression",
+            _cast_insert_source(query, [exp.DataType.build(types[name]) for name in names]),
+        )
+        return expression
+    selects = _leaf_selects(query)
     wrap = dialect == "trino" and (
         not isinstance(query, exp.Select)
-        or any(query.args.get(key) for key in ("distinct", "order", "limit", "offset"))
+        or any(query.args.get(key) for key in ("group", "distinct", "order", "limit", "offset"))
     )
     data_types: list[exp.DataType] = []
     outer_casts: set[int] = set()
@@ -2183,8 +2209,6 @@ def insert_select_cast_to_target(
             item.unalias().is_star if dialect == "trino" else isinstance(item.unalias(), exp.Star)
             for item in items
         ):
-            if wrap:
-                return expression
             continue
         if len(items) != len(names):
             raise ValueError(
@@ -2211,23 +2235,15 @@ def insert_select_cast_to_target(
                     )
                 )
     if outer_casts:
-        columns_by_position = [exp.to_identifier(f"_c{index}") for index in range(len(names))]
-        source = exp.Subquery(
-            this=query,
-            alias=exp.TableAlias(
-                this=exp.to_identifier("_insert_source"), columns=columns_by_position
-            ),
-        )
-        values = [exp.Column(this=column.copy()) for column in columns_by_position]
         expression.set(
             "expression",
-            exp.select(
-                *(
-                    exp.Cast(this=value, to=data_types[index]) if index in outer_casts else value
-                    for index, value in enumerate(values)
-                ),
-                copy=False,
-            ).from_(source, copy=False),
+            _cast_insert_source(
+                query,
+                [
+                    data_type if index in outer_casts else None
+                    for index, data_type in enumerate(data_types)
+                ],
+            ),
         )
     return expression
 
