@@ -1,6 +1,8 @@
 import unittest
+import uuid
 
 from sqlglot import exp, parse_one
+from sqlglot.benchbox.compat import inline_select_aliases
 from sqlglot.benchbox.engine_rewrites import (
     cast_compared_dates,
     drop_temporary_view,
@@ -18,6 +20,28 @@ from sqlglot.benchbox.engine_rewrites import (
     try_cast_empty_to_null,
     try_cast_to_cast,
     update_alias_removal,
+)
+from tests import engines
+
+AUDIT_COLUMNS = {
+    "MessageDateAndTime": "TIMESTAMP",
+    "BatchID": "INTEGER",
+    "MessageSource": "VARCHAR(30)",
+    "MessageText": "VARCHAR(50)",
+    "MessageType": "VARCHAR(12)",
+    "MessageData": "VARCHAR(100)",
+}
+AUDIT_FROM = (
+    "FROM (SELECT MAX(BatchID) AS BatchID FROM {table}) AS x CROSS JOIN "
+    "(SELECT 'DimAccount' AS MessageSource, 'Row count' AS MessageText, COUNT(*) AS MessageData "
+    "FROM (VALUES (1), (2)) AS dimaccount(id) UNION "
+    "SELECT 'DimBroker' AS MessageSource, 'Row count' AS MessageText, COUNT(*) AS MessageData "
+    "FROM (VALUES (1)) AS dimbroker(id)) AS y"
+)
+AUDIT_INSERT = (
+    "INSERT INTO {table} SELECT CURRENT_TIMESTAMP AS MessageDateAndTime, "
+    "CASE WHEN BatchID IS NULL THEN 0 ELSE BatchID END AS BatchID, "
+    "MessageSource, MessageText, 'Validation' AS MessageType, MessageData " + AUDIT_FROM
 )
 
 
@@ -298,6 +322,162 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             "SELECT CAST(w AS DECIMAL(15, 2)), NULL FROM u",
         )
 
+    def test_trino_casts_only_the_audit_insert_projection(self):
+        sql = AUDIT_INSERT.format(table="DImessages")
+        columns = {"DImessages": AUDIT_COLUMNS}
+        expected = (
+            "INSERT INTO DImessages SELECT CAST(CURRENT_TIMESTAMP AS TIMESTAMP) AS MessageDateAndTime, "
+            "CAST(CASE WHEN BatchID IS NULL THEN 0 ELSE BatchID END AS INTEGER) AS BatchID, "
+            "CAST(MessageSource AS VARCHAR), CAST(MessageText AS VARCHAR), "
+            "CAST('Validation' AS VARCHAR) AS MessageType, CAST(MessageData AS VARCHAR) "
+            + AUDIT_FROM.format(table="DImessages")
+        )
+        self.assertEqual(duckdb_to("trino", insert_select_cast_to_target, sql, columns), expected)
+        idempotent(self, "trino", insert_select_cast_to_target, sql, columns)
+
+    def test_trino_casts_reordered_columns_without_recasting_matching_types(self):
+        self.assertEqual(
+            duckdb_to(
+                "trino",
+                insert_select_cast_to_target,
+                "INSERT INTO DImessages (MessageData, MessageDateAndTime, BatchID) "
+                "SELECT COUNT(*), CAST(CURRENT_TIMESTAMP AS TIMESTAMP), 0 FROM s",
+                {"DImessages": AUDIT_COLUMNS},
+            ),
+            "INSERT INTO DImessages (MessageData, MessageDateAndTime, BatchID) "
+            "SELECT CAST(COUNT(*) AS VARCHAR), CAST(CURRENT_TIMESTAMP AS TIMESTAMP), "
+            "CAST(0 AS INTEGER) FROM s",
+        )
+
+    def test_trino_casts_after_distinct_set_operations_and_limits(self):
+        columns = {"t": {"v": "VARCHAR(1)"}}
+        for query in (
+            "SELECT DISTINCT v FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v)",
+            "SELECT 'ax' AS v UNION SELECT 'ay' UNION SELECT 'ax'",
+            "SELECT v FROM (VALUES ('ax'), ('ay')) AS s(v) ORDER BY v LIMIT 1",
+            "SELECT v FROM (VALUES ('ax'), ('ay')) AS s(v) GROUP BY 1",
+        ):
+            with self.subTest(query=query):
+                sql = f"INSERT INTO t {query}"
+                self.assertEqual(
+                    duckdb_to("trino", insert_select_cast_to_target, sql, columns),
+                    f"INSERT INTO t SELECT CAST(_c0 AS VARCHAR) FROM ({query}) AS _insert_source(_c0)",
+                )
+                idempotent(self, "trino", insert_select_cast_to_target, sql, columns)
+
+    def test_trino_aligns_casts_to_the_set_result_not_its_operands(self):
+        columns = {"t": {"v": "VARCHAR(10)"}}
+        for query in (
+            "SELECT NULL UNION ALL (VALUES (42))",
+            "SELECT 1 AS v, 2 AS l UNION ALL CORRESPONDING SELECT 3 AS v, 4 AS r",
+        ):
+            with self.subTest(query=query):
+                source = parse_one(f"INSERT INTO t {query}", read="trino")
+                rewritten = insert_select_cast_to_target(source, columns, dialect="trino")
+                self.assertEqual(
+                    rewritten.sql("trino"),
+                    f"INSERT INTO t SELECT CAST(_c0 AS VARCHAR) "
+                    f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0)",
+                )
+
+    def test_trino_accepts_aliased_row_expansion_in_positional_set(self):
+        source = parse_one(
+            "INSERT INTO t SELECT (CAST(ROW(1, 2) AS ROW(x INTEGER, y INTEGER))).* AS (a, b) "
+            "UNION ALL SELECT 3, 4",
+            read="trino",
+        )
+        rewritten = insert_select_cast_to_target(
+            source, {"t": {"a": "VARCHAR(1)", "b": "INTEGER"}}, dialect="trino"
+        )
+        self.assertEqual(
+            rewritten.sql("trino"),
+            f"INSERT INTO t SELECT CAST(_c0 AS VARCHAR), CAST(_c1 AS INTEGER) "
+            f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0, _c1)",
+        )
+
+    def test_trino_casts_nested_bounded_varchar_without_truncating(self):
+        rewritten = insert_select_cast_to_target(
+            parse_one("INSERT INTO t SELECT ARRAY['ab']", read="trino"),
+            {"t": {"a": "ARRAY<VARCHAR(1)>"}},
+            dialect="trino",
+        )
+        self.assertEqual(
+            rewritten.sql("trino"), "INSERT INTO t SELECT CAST(ARRAY['ab'] AS ARRAY(VARCHAR))"
+        )
+
+    @engines.requires_engine("trino")
+    def test_char_targets_keep_native_length_checks_on_trino(self):
+        from trino.exceptions import TrinoUserError
+
+        table = f"insert_char_{uuid.uuid4().hex}"
+        spec = {table: {"c": "CHAR(2)", "a": "ARRAY<CHAR(2)>"}}
+        with engines.connect("trino") as conn:
+            conn.execute(f"CREATE TABLE {table} (c CHAR(2), a ARRAY(CHAR(2)))")
+            try:
+                conn.execute(
+                    duckdb_to(
+                        "trino",
+                        insert_select_cast_to_target,
+                        f"INSERT INTO {table} SELECT 'a ', ARRAY['b  ']",
+                        spec,
+                    )
+                )
+                self.assertEqual(conn.execute(f"SELECT c, a FROM {table}"), [("a ", ["b "])])
+                for values in ("'abc', ARRAY['a']", "'a', ARRAY['abc']"):
+                    with (
+                        self.subTest(values=values),
+                        self.assertRaisesRegex(TrinoUserError, "Cannot truncate non-space"),
+                    ):
+                        conn.execute(
+                            duckdb_to(
+                                "trino",
+                                insert_select_cast_to_target,
+                                f"INSERT INTO {table} SELECT {values}",
+                                spec,
+                            )
+                        )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
+    def test_trino_leaves_char_length_checks_to_the_insert(self):
+        for target, expected in (
+            ("CHAR(1)", "CAST('ab' AS VARCHAR)"),
+            ("ARRAY<CHAR(1)>", "CAST(ARRAY['ab'] AS ARRAY(VARCHAR))"),
+        ):
+            value = "'ab'" if target == "CHAR(1)" else "ARRAY['ab']"
+            with self.subTest(target):
+                rewritten = insert_select_cast_to_target(
+                    parse_one(f"INSERT INTO t SELECT {value}", read="trino"),
+                    {"t": {"a": target}},
+                    dialect="trino",
+                )
+                self.assertEqual(rewritten.sql("trino"), f"INSERT INTO t SELECT {expected}")
+
+    def test_trino_rejects_positional_casts_of_posexplode(self):
+        for query in (
+            "SELECT POSEXPLODE(ARRAY(4))",
+            "SELECT (POSEXPLODE(ARRAY(4)))",
+            "SELECT POSEXPLODE(ARRAY(4)) AS (pos, value) UNION ALL SELECT 0, 9",
+        ):
+            with self.subTest(query=query), self.assertRaisesRegex(ValueError, "POSEXPLODE"):
+                insert_select_cast_to_target(
+                    parse_one(f"INSERT INTO t {query}", read="spark"),
+                    {"t": {"pos": "VARCHAR(1)", "value": "INTEGER"}},
+                    dialect="trino",
+                )
+
+    def test_trino_rejects_positional_set_with_wrong_projection_width(self):
+        for query in (
+            "SELECT 1, 2 UNION ALL SELECT 3, 4",
+            "SELECT 1 UNION ALL SELECT 2, 3",
+        ):
+            with self.subTest(query=query), self.assertRaisesRegex(ValueError, "select gives 2"):
+                insert_select_cast_to_target(
+                    parse_one(f"INSERT INTO t {query}", read="trino"),
+                    {"t": {"v": "VARCHAR(10)"}},
+                    dialect="trino",
+                )
+
     def test_insert_select_leaves_stars_values_and_other_statements(self):
         for sql in (
             "INSERT INTO DimDate SELECT * FROM s",
@@ -311,7 +491,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                 )
         untouched(
             self,
-            ("duckdb", "trino", "postgres"),
+            ("duckdb", "postgres"),
             insert_select_cast_to_target,
             "INSERT INTO DimDate SELECT a, b, c, d FROM s",
             self.COLUMNS,
@@ -334,6 +514,136 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                 insert_select_cast_to_target(
                     parse_one(sql, read="duckdb"), self.COLUMNS, dialect="presto"
                 )
+
+    @engines.requires_engine("trino")
+    def test_audit_insert_executes_on_trino(self):
+        table = f"di_messages_{uuid.uuid4().hex}"
+        definitions = ", ".join(f"{name} {type_}" for name, type_ in AUDIT_COLUMNS.items())
+        statement = duckdb_to(
+            "trino",
+            insert_select_cast_to_target,
+            AUDIT_INSERT.format(table=table),
+            {table: AUDIT_COLUMNS},
+        )
+        with engines.connect("trino") as conn:
+            conn.execute(f"CREATE TABLE {table} ({definitions})")
+            try:
+                conn.execute(statement)
+                conn.execute(
+                    duckdb_to(
+                        "trino",
+                        insert_select_cast_to_target,
+                        f"INSERT INTO {table} (MessageData, MessageType, MessageText, "
+                        "MessageSource, BatchID, MessageDateAndTime) "
+                        "SELECT COUNT(*), 'Validation', 'Rows reordered', 'Reordered', "
+                        "42, CURRENT_TIMESTAMP FROM (VALUES (1)) AS s(id)",
+                        {table: AUDIT_COLUMNS},
+                    )
+                )
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT BatchID, MessageSource, MessageText, MessageType, MessageData, "
+                        "typeof(MessageData) "
+                        f"FROM {table} WHERE MessageDateAndTime IS NOT NULL ORDER BY MessageSource"
+                    ),
+                    [
+                        (0, "DimAccount", "Row count", "Validation", "2", "varchar(100)"),
+                        (0, "DimBroker", "Row count", "Validation", "1", "varchar(100)"),
+                        (42, "Reordered", "Rows reordered", "Validation", "1", "varchar(100)"),
+                    ],
+                )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
+    @engines.requires_engine("trino")
+    def test_casts_preserve_group_and_set_results_on_trino(self):
+        from trino.exceptions import TrinoUserError
+
+        table = f"insert_distinct_{uuid.uuid4().hex}"
+        with engines.connect("trino") as conn:
+            conn.execute(f"CREATE TABLE {table} (v VARCHAR(1), source_kind VARCHAR(8))")
+            try:
+                queries = (
+                    "SELECT DISTINCT v, 'distinct' FROM (VALUES ('a '), ('a  '), ('a ')) AS s(v)",
+                    "SELECT 'a ', 'union' UNION SELECT 'a  ', 'union' UNION SELECT 'a ', 'union'",
+                    "SELECT v, CAST(COUNT(*) AS VARCHAR(8)) "
+                    "FROM (VALUES ('a '), ('a  '), ('a ')) AS s(v) GROUP BY 1",
+                    "SELECT NULL, 'values' UNION ALL (VALUES (7, 'values'))",
+                    "SELECT 1 AS v, 'corr' AS source_kind, 2 AS l UNION ALL CORRESPONDING "
+                    "SELECT 3 AS v, 'corr' AS source_kind, 4 AS r",
+                    "SELECT (CAST(ROW(8, 'row') AS ROW(x INTEGER, y VARCHAR(3)))).* AS (v, source_kind) "
+                    "UNION ALL SELECT 9, 'row'",
+                    "SELECT (ROW(6, 'single')).* AS (v, source_kind)",
+                )
+                sources = [
+                    parse_one(f"INSERT INTO {table} {query}", read="trino") for query in queries
+                ]
+                sources.extend(
+                    parse_one(f"INSERT INTO {table} {query}", read=dialect)
+                    for dialect, query in (
+                        (
+                            "duckdb",
+                            "SELECT ROW_NUMBER() OVER (ORDER BY id) AS n, "
+                            "'qualify' AS source_kind FROM (VALUES (1), (2)) AS s(id) QUALIFY n = 1",
+                        ),
+                        (
+                            "duckdb",
+                            "SELECT SUM(x) AS n, 'having' AS source_kind "
+                            "FROM (VALUES (1), (2)) AS s(x) HAVING n > 2",
+                        ),
+                        (
+                            "duckdb",
+                            "SELECT x + 1 AS n, 'where' AS source_kind "
+                            "FROM (VALUES (1), (2)) AS s(x) WHERE n = 3",
+                        ),
+                    )
+                )
+                for source in sources:
+                    target = insert_select_cast_to_target(
+                        source,
+                        {table: {"v": "VARCHAR(1)", "source_kind": "VARCHAR(8)"}},
+                        dialect="trino",
+                    )
+                    conn.execute(inline_select_aliases(target, copy=False).sql("trino"))
+                for query in ("SELECT 'ab', 'overflow'", "SELECT DISTINCT 'ab', 'overflow'"):
+                    with (
+                        self.subTest(query=query),
+                        self.assertRaisesRegex(
+                            TrinoUserError, "Cannot truncate non-space characters"
+                        ),
+                    ):
+                        conn.execute(
+                            duckdb_to(
+                                "trino",
+                                insert_select_cast_to_target,
+                                f"INSERT INTO {table} {query}",
+                                {table: {"v": "NVARCHAR(1)", "source_kind": "VARCHAR(8)"}},
+                            )
+                        )
+                self.assertEqual(
+                    conn.execute(
+                        f"SELECT source_kind, v, COUNT(*) FROM {table} "
+                        "GROUP BY source_kind, v ORDER BY source_kind, v NULLS LAST"
+                    ),
+                    [
+                        ("1", "a", 1),
+                        ("2", "a", 1),
+                        ("corr", "1", 1),
+                        ("corr", "3", 1),
+                        ("distinct", "a", 2),
+                        ("having", "3", 1),
+                        ("qualify", "1", 1),
+                        ("row", "8", 1),
+                        ("row", "9", 1),
+                        ("single", "6", 1),
+                        ("union", "a", 2),
+                        ("values", "7", 1),
+                        ("values", None, 1),
+                        ("where", "3", 1),
+                    ],
+                )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
 
     def test_current_timestamp_is_cast_to_a_naive_timestamp(self):
         for dialect in ("trino", "presto"):

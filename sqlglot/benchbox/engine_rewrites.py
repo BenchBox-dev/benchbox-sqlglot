@@ -2108,14 +2108,63 @@ def timestamp_text_iso_cast(
     return expression
 
 
-def _leaf_selects(query: exp.Expr | None) -> list[exp.Select]:
+def _leaf_selects(query: exp.Expr | None, *, positional_only: bool = False) -> list[exp.Select]:
     if isinstance(query, exp.Select):
         return [query]
     if isinstance(query, exp.SetOperation):
-        return _leaf_selects(query.this) + _leaf_selects(query.expression)
+        if positional_only and query.args.get("by_name"):
+            return []
+        return _leaf_selects(query.this, positional_only=positional_only) + _leaf_selects(
+            query.expression, positional_only=positional_only
+        )
     if isinstance(query, (exp.Subquery, exp.Paren)):
-        return _leaf_selects(query.this)
+        return _leaf_selects(query.this, positional_only=positional_only)
     return []
+
+
+def _trino_insert_projection_width(items: t.Sequence[exp.Expr]) -> int | None:
+    width = 0
+    for item in items:
+        value = item.unalias()
+        if isinstance(item, exp.Aliases):
+            width += len(item.expressions)
+        elif value.is_star or isinstance(value, exp.Explode):
+            return None
+        else:
+            width += 1
+    return width
+
+
+def _insert_projection_type(target_type: exp.DataType, dialect: str) -> exp.DataType:
+    if dialect != "trino":
+        return target_type
+    bounded = ("VARCHAR(", "CHAR(")
+    if target_type.sql(dialect).startswith(bounded):
+        return exp.DataType.build("VARCHAR")
+    projection_type = target_type.copy()
+    for node in list(projection_type.find_all(exp.DataType)):
+        if node is not projection_type and node.sql(dialect).startswith(bounded):
+            node.replace(exp.DataType.build("VARCHAR"))
+    return projection_type
+
+
+def _cast_insert_source(query: exp.Expr, cast_types: t.Sequence[exp.DataType | None]) -> exp.Select:
+    names = [f"_c{index}" for index in range(len(cast_types))]
+    source = exp.Subquery(
+        this=query,
+        alias=exp.TableAlias(
+            this=exp.to_identifier("_insert_source"),
+            columns=[exp.to_identifier(name) for name in names],
+        ),
+    )
+    values = (exp.column(name) for name in names)
+    return exp.select(
+        *(
+            exp.Cast(this=value, to=data_type) if data_type is not None else value
+            for value, data_type in zip(values, cast_types)
+        ),
+        copy=False,
+    ).from_(source, copy=False)
 
 
 def insert_select_cast_to_target(
@@ -2124,21 +2173,22 @@ def insert_select_cast_to_target(
     dialect: str = "presto",
     copy: bool = True,
 ) -> E:
-    """Cast each ``INSERT ... SELECT`` value to the type of the column it fills, for Presto.
+    """Cast each ``INSERT ... SELECT`` value to its target column type for Trino and Presto.
 
-    Presto does not coerce on insert: ``varchar`` into ``varchar(n)``, ``timestamp with time zone``
-    into ``timestamp``, ``decimal(38, 2)`` into ``decimal(15, 2)`` and ``integer`` into
-    ``decimal(6, 0)`` are all rejected. Every item of the select list (of every branch of a
-    ``UNION``) becomes ``CAST(<item> AS <column type>)``, in place under its alias. The target
-    columns are the ``INSERT``'s own column list, or else the table's columns in the order of
-    ``columns``. An item that already casts to exactly that type, a bare ``NULL`` and a select
-    that has a ``*`` are left alone; ``VALUES`` rows are not rewritten.
+    The engines reject some implicit conversions on insert, such as ``bigint`` into ``varchar``
+    on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Trino casts after
+    source operations that can depend on output aliases or positions; Presto casts each ``UNION``
+    branch in place. On Trino, the projection converts bounded ``VARCHAR`` targets to unbounded
+    ``VARCHAR`` so the store assignment enforces the length without silently truncating text.
+    The target columns are the ``INSERT``'s own column list, or else the table's column order in
+    ``columns``. Matching casts, bare ``NULL`` and wildcard projections outside wrapped sources
+    are left alone. ``VALUES`` rows are not rewritten.
 
     Args:
         expression: the expression to rewrite.
         columns: table name (case-insensitive) to a mapping of column name to its SQL type, in table
             order (``{"DimDate": {"SK_DateID": "BIGINT", "DateValue": "DATE"}}``).
-        dialect: the write dialect; only ``presto`` is rewritten.
+        dialect: the write dialect; only ``trino`` and ``presto`` are rewritten.
         copy: rewrite a copy instead of mutating ``expression``.
 
     Returns:
@@ -2146,11 +2196,14 @@ def insert_select_cast_to_target(
 
     Raises:
         ValueError: when the target table is not in ``columns``, a listed column is not one of its
-            columns, or the select list does not have one item per target column.
+            columns, an explicit positional select list has the wrong number of items, or a Trino
+            source projection uses ``POSEXPLODE``, whose lowered element and ordinal do not match
+            the source output positions.
     """
     if copy:
         expression = expression.copy()
-    if not _targets(dialect, ("presto",)) or not isinstance(expression, exp.Insert):
+    dialect = dialect.lower()
+    if dialect not in ("presto", "trino") or not isinstance(expression, exp.Insert):
         return expression
     target = expression.this
     table = target.this if isinstance(target, exp.Schema) else target
@@ -2167,22 +2220,104 @@ def insert_select_cast_to_target(
     unknown = [n for n in names if n not in types]
     if unknown:
         raise ValueError(f"{table.name!r} has no columns {unknown}")
-    for select in _leaf_selects(expression.expression):
-        items = select.expressions
-        if any(item.find(exp.Star) and isinstance(item.unalias(), exp.Star) for item in items):
-            continue
-        if len(items) != len(names):
-            raise ValueError(
-                f"INSERT into {table.name!r} has {len(names)} columns but the select gives {len(items)}"
+    query = expression.expression
+    if query is None:
+        return expression
+    trino_set = dialect == "trino" and isinstance(query.unnest(), exp.SetOperation)
+    selects = _leaf_selects(query, positional_only=trino_set)
+    if dialect == "trino" and any(
+        item.find(exp.Posexplode)
+        for select in (_leaf_selects(query) if trino_set else selects)
+        for item in select.expressions
+    ):
+        raise ValueError("Trino INSERT target casts do not support POSEXPLODE output positions")
+    cast_source = trino_set
+    wrap = dialect == "trino" and (
+        not isinstance(query, exp.Select)
+        or any(
+            query.args.get(key)
+            for key in (
+                "where",
+                "group",
+                "having",
+                "qualify",
+                "distinct",
+                "order",
+                "limit",
+                "offset",
             )
-        for item, name in zip(items, names):
-            value = item.this if isinstance(item, exp.Alias) else item
-            data_type = exp.DataType.build(types[name])
+        )
+    )
+    data_types: list[exp.DataType] = []
+    outer_casts: set[int] = set()
+    for select in selects:
+        items = select.expressions
+        expands = False
+        if dialect == "trino":
+            width = _trino_insert_projection_width(items)
+            expands = any(
+                isinstance(item, exp.Aliases) or isinstance(item.unalias(), exp.Explode)
+                for item in items
+            )
+        else:
+            if any(isinstance(item.unalias(), exp.Star) for item in items):
+                continue
+            width = len(items)
+        if width is not None and width != len(names):
+            raise ValueError(
+                f"INSERT into {table.name!r} has {len(names)} columns but the select gives {width}"
+            )
+        cast_source |= expands
+        if trino_set or expands or width is None:
+            continue
+        if not data_types:
+            data_types = [exp.DataType.build(types[name]) for name in names]
+        for index, (item, data_type) in enumerate(zip(items, data_types)):
+            value = item.unalias()
+            projection_type = _insert_projection_type(data_type, dialect)
             if isinstance(value, exp.Null) or (
-                isinstance(value, exp.Cast) and value.to == data_type
+                isinstance(value, exp.Cast)
+                and (
+                    value.to == data_type
+                    or (
+                        dialect == "trino"
+                        and value.to.sql(dialect)
+                        in (data_type.sql(dialect), projection_type.sql(dialect))
+                    )
+                )
             ):
                 continue
-            value.replace(exp.Cast(this=value.copy(), to=data_type))
+            if wrap:
+                outer_casts.add(index)
+            else:
+                value.replace(
+                    exp.Cast(
+                        this=value.copy(),
+                        to=projection_type.copy() if len(selects) > 1 else projection_type,
+                    )
+                )
+    if cast_source:
+        expression.set(
+            "expression",
+            _cast_insert_source(
+                query,
+                [
+                    _insert_projection_type(exp.DataType.build(types[name]), dialect)
+                    for name in names
+                ],
+            ),
+        )
+    elif outer_casts:
+        expression.set(
+            "expression",
+            _cast_insert_source(
+                query,
+                [
+                    _insert_projection_type(data_type, dialect) if index in outer_casts else None
+                    for index, data_type in enumerate(data_types)
+                ],
+            ),
+        )
     return expression
 
 
