@@ -2136,13 +2136,15 @@ def _trino_insert_projection_width(items: t.Sequence[exp.Expr]) -> int | None:
 
 
 def _insert_projection_type(target_type: exp.DataType, dialect: str) -> exp.DataType:
-    if (
-        dialect == "trino"
-        and target_type.expressions
-        and target_type.sql(dialect).startswith("VARCHAR(")
-    ):
+    if dialect != "trino":
+        return target_type
+    if target_type.sql(dialect).startswith("VARCHAR("):
         return exp.DataType.build("VARCHAR")
-    return target_type
+    projection_type = target_type.copy()
+    for node in list(projection_type.find_all(exp.DataType)):
+        if node is not projection_type and node.sql(dialect).startswith("VARCHAR("):
+            node.replace(exp.DataType.build("VARCHAR"))
+    return projection_type
 
 
 def _cast_insert_source(query: exp.Expr, cast_types: t.Sequence[exp.DataType | None]) -> exp.Select:
@@ -2223,7 +2225,7 @@ def insert_select_cast_to_target(
     trino_set = dialect == "trino" and isinstance(query.unnest(), exp.SetOperation)
     selects = _leaf_selects(query, positional_only=trino_set)
     if dialect == "trino" and any(
-        isinstance(item.this if isinstance(item, exp.Aliases) else item.unalias(), exp.Posexplode)
+        item.find(exp.Posexplode)
         for select in (_leaf_selects(query) if trino_set else selects)
         for item in select.expressions
     ):

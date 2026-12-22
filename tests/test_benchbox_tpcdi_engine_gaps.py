@@ -395,9 +395,20 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0, _c1)",
         )
 
+    def test_trino_casts_nested_bounded_varchar_without_truncating(self):
+        rewritten = insert_select_cast_to_target(
+            parse_one("INSERT INTO t SELECT ARRAY['ab']", read="trino"),
+            {"t": {"a": "ARRAY<VARCHAR(1)>"}},
+            dialect="trino",
+        )
+        self.assertEqual(
+            rewritten.sql("trino"), "INSERT INTO t SELECT CAST(ARRAY['ab'] AS ARRAY(VARCHAR))"
+        )
+
     def test_trino_rejects_positional_casts_of_posexplode(self):
         for query in (
             "SELECT POSEXPLODE(ARRAY(4))",
+            "SELECT (POSEXPLODE(ARRAY(4)))",
             "SELECT POSEXPLODE(ARRAY(4)) AS (pos, value) UNION ALL SELECT 0, 9",
         ):
             with self.subTest(query=query), self.assertRaisesRegex(ValueError, "POSEXPLODE"):
