@@ -381,7 +381,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
 
     def test_trino_accepts_aliased_row_expansion_in_positional_set(self):
         source = parse_one(
-            "INSERT INTO t SELECT r.* AS (a, b) FROM (SELECT ROW(1, 2) AS r) AS s "
+            "INSERT INTO t SELECT (CAST(ROW(1, 2) AS ROW(x INTEGER, y INTEGER))).* AS (a, b) "
             "UNION ALL SELECT 3, 4",
             read="trino",
         )
@@ -484,7 +484,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                     "SELECT NULL, 'values' UNION ALL (VALUES (7, 'values'))",
                     "SELECT 1 AS v, 'corr' AS source_kind, 2 AS l UNION ALL CORRESPONDING "
                     "SELECT 3 AS v, 'corr' AS source_kind, 4 AS r",
-                    "SELECT r.* AS (v, source_kind) FROM (SELECT ROW(8, 'row') AS r) AS s "
+                    "SELECT (CAST(ROW(8, 'row') AS ROW(x INTEGER, y VARCHAR(3)))).* AS (v, source_kind) "
                     "UNION ALL SELECT 9, 'row'",
                 )
                 sources = [
