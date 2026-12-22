@@ -2128,8 +2128,6 @@ def _trino_insert_projection_width(items: t.Sequence[exp.Expr]) -> int | None:
         value = item.unalias()
         if isinstance(item, exp.Aliases):
             width += len(item.expressions)
-        elif isinstance(value, exp.Posexplode):
-            width += 2
         elif value.is_star or isinstance(value, exp.Explode):
             return None
         else:
@@ -2138,7 +2136,11 @@ def _trino_insert_projection_width(items: t.Sequence[exp.Expr]) -> int | None:
 
 
 def _insert_projection_type(target_type: exp.DataType, dialect: str) -> exp.DataType:
-    if dialect == "trino" and target_type.is_type(exp.DType.VARCHAR) and target_type.expressions:
+    if (
+        dialect == "trino"
+        and target_type.expressions
+        and target_type.sql(dialect).startswith("VARCHAR(")
+    ):
         return exp.DataType.build("VARCHAR")
     return target_type
 
@@ -2191,7 +2193,9 @@ def insert_select_cast_to_target(
 
     Raises:
         ValueError: when the target table is not in ``columns``, a listed column is not one of its
-            columns, or an explicit positional select list has the wrong number of items.
+            columns, an explicit positional select list has the wrong number of items, or a Trino
+            source projection uses ``POSEXPLODE``, whose lowered element and ordinal do not match
+            the source output positions.
     """
     if copy:
         expression = expression.copy()
@@ -2218,6 +2222,12 @@ def insert_select_cast_to_target(
         return expression
     trino_set = dialect == "trino" and isinstance(query.unnest(), exp.SetOperation)
     selects = _leaf_selects(query, positional_only=trino_set)
+    if dialect == "trino" and any(
+        isinstance(item.this if isinstance(item, exp.Aliases) else item.unalias(), exp.Posexplode)
+        for select in (_leaf_selects(query) if trino_set else selects)
+        for item in select.expressions
+    ):
+        raise ValueError("Trino INSERT target casts do not support POSEXPLODE output positions")
     cast_source = trino_set
     wrap = dialect == "trino" and (
         not isinstance(query, exp.Select)

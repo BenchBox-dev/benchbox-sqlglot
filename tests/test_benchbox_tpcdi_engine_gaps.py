@@ -395,19 +395,17 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0, _c1)",
         )
 
-    def test_trino_casts_both_outputs_of_a_projection_expander(self):
-        rewritten = insert_select_cast_to_target(
-            parse_one("INSERT INTO t SELECT POSEXPLODE(ARRAY(4))", read="spark"),
-            {"t": {"a": "BIGINT", "b": "INTEGER"}},
-            dialect="trino",
-        )
-        generated = parse_one(rewritten.sql("trino"), read="trino")
-        source = generated.expression.args["from_"].this
-        self.assertEqual(len(source.this.expressions), 2)
-        self.assertEqual(
-            [item.sql("trino") for item in generated.expression.expressions],
-            ["CAST(_c0 AS BIGINT)", "CAST(_c1 AS INTEGER)"],
-        )
+    def test_trino_rejects_positional_casts_of_posexplode(self):
+        for query in (
+            "SELECT POSEXPLODE(ARRAY(4))",
+            "SELECT POSEXPLODE(ARRAY(4)) AS (pos, value) UNION ALL SELECT 0, 9",
+        ):
+            with self.subTest(query=query), self.assertRaisesRegex(ValueError, "POSEXPLODE"):
+                insert_select_cast_to_target(
+                    parse_one(f"INSERT INTO t {query}", read="spark"),
+                    {"t": {"pos": "VARCHAR(1)", "value": "INTEGER"}},
+                    dialect="trino",
+                )
 
     def test_trino_rejects_positional_set_with_wrong_projection_width(self):
         for query in (
@@ -560,7 +558,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                                 "trino",
                                 insert_select_cast_to_target,
                                 f"INSERT INTO {table} {query}",
-                                {table: {"v": "VARCHAR(1)", "source_kind": "VARCHAR(8)"}},
+                                {table: {"v": "NVARCHAR(1)", "source_kind": "VARCHAR(8)"}},
                             )
                         )
                 self.assertEqual(
