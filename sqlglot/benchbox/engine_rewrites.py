@@ -2122,6 +2122,27 @@ def _leaf_selects(query: exp.Expr | None, *, positional_only: bool = False) -> l
     return []
 
 
+def _trino_insert_projection_width(items: t.Sequence[exp.Expr]) -> int | None:
+    width = 0
+    for item in items:
+        value = item.unalias()
+        if isinstance(item, exp.Aliases):
+            width += len(item.expressions)
+        elif isinstance(value, exp.Posexplode):
+            width += 2
+        elif value.is_star or isinstance(value, exp.Explode):
+            return None
+        else:
+            width += 1
+    return width
+
+
+def _insert_projection_type(target_type: exp.DataType, dialect: str) -> exp.DataType:
+    if dialect == "trino" and target_type.is_type(exp.DType.VARCHAR) and target_type.expressions:
+        return exp.DataType.build("VARCHAR")
+    return target_type
+
+
 def _cast_insert_source(query: exp.Expr, cast_types: t.Sequence[exp.DataType | None]) -> exp.Select:
     names = [f"_c{index}" for index in range(len(cast_types))]
     source = exp.Subquery(
@@ -2151,11 +2172,12 @@ def insert_select_cast_to_target(
 
     The engines reject some implicit conversions on insert, such as ``bigint`` into ``varchar``
     on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Trino casts after
-    set operations, grouping, filtering with ``QUALIFY``, deduplication, ordering and row
-    limits; Presto casts each ``UNION`` branch in place. The target columns are the ``INSERT``'s
-    own column list, or else the table's column order in ``columns``. Outside a Trino set
-    operation, matching casts, bare ``NULL`` and select lists containing a ``*`` are left alone.
-    ``VALUES`` rows are not rewritten.
+    source operations that can depend on output aliases or positions; Presto casts each ``UNION``
+    branch in place. On Trino, the projection converts bounded ``VARCHAR`` targets to unbounded
+    ``VARCHAR`` so the store assignment enforces the length without silently truncating text.
+    The target columns are the ``INSERT``'s own column list, or else the table's column order in
+    ``columns``. Matching casts, bare ``NULL`` and wildcard projections outside wrapped sources
+    are left alone. ``VALUES`` rows are not rewritten.
 
     Args:
         expression: the expression to rewrite.
@@ -2196,39 +2218,59 @@ def insert_select_cast_to_target(
         return expression
     trino_set = dialect == "trino" and isinstance(query.unnest(), exp.SetOperation)
     selects = _leaf_selects(query, positional_only=trino_set)
+    cast_source = trino_set
     wrap = dialect == "trino" and (
         not isinstance(query, exp.Select)
         or any(
             query.args.get(key)
-            for key in ("group", "qualify", "distinct", "order", "limit", "offset")
+            for key in (
+                "where",
+                "group",
+                "having",
+                "qualify",
+                "distinct",
+                "order",
+                "limit",
+                "offset",
+            )
         )
     )
     data_types: list[exp.DataType] = []
     outer_casts: set[int] = set()
     for select in selects:
         items = select.expressions
-        if any(
-            (isinstance(item, exp.Aliases) or item.unalias().is_star)
-            if dialect == "trino"
-            else isinstance(item.unalias(), exp.Star)
-            for item in items
-        ):
-            continue
-        if len(items) != len(names):
-            raise ValueError(
-                f"INSERT into {table.name!r} has {len(names)} columns but the select gives {len(items)}"
+        expands = False
+        if dialect == "trino":
+            width = _trino_insert_projection_width(items)
+            expands = any(
+                isinstance(item, exp.Aliases) or isinstance(item.unalias(), exp.Explode)
+                for item in items
             )
-        if trino_set:
+        else:
+            if any(isinstance(item.unalias(), exp.Star) for item in items):
+                continue
+            width = len(items)
+        if width is not None and width != len(names):
+            raise ValueError(
+                f"INSERT into {table.name!r} has {len(names)} columns but the select gives {width}"
+            )
+        cast_source |= expands
+        if trino_set or expands or width is None:
             continue
         if not data_types:
             data_types = [exp.DataType.build(types[name]) for name in names]
         for index, (item, data_type) in enumerate(zip(items, data_types)):
             value = item.unalias()
+            projection_type = _insert_projection_type(data_type, dialect)
             if isinstance(value, exp.Null) or (
                 isinstance(value, exp.Cast)
                 and (
                     value.to == data_type
-                    or (dialect == "trino" and value.to.sql(dialect) == data_type.sql(dialect))
+                    or (
+                        dialect == "trino"
+                        and value.to.sql(dialect)
+                        in (data_type.sql(dialect), projection_type.sql(dialect))
+                    )
                 )
             ):
                 continue
@@ -2237,13 +2279,20 @@ def insert_select_cast_to_target(
             else:
                 value.replace(
                     exp.Cast(
-                        this=value.copy(), to=data_type.copy() if len(selects) > 1 else data_type
+                        this=value.copy(),
+                        to=projection_type.copy() if len(selects) > 1 else projection_type,
                     )
                 )
-    if trino_set:
+    if cast_source:
         expression.set(
             "expression",
-            _cast_insert_source(query, [exp.DataType.build(types[name]) for name in names]),
+            _cast_insert_source(
+                query,
+                [
+                    _insert_projection_type(exp.DataType.build(types[name]), dialect)
+                    for name in names
+                ],
+            ),
         )
     elif outer_casts:
         expression.set(
@@ -2251,7 +2300,7 @@ def insert_select_cast_to_target(
             _cast_insert_source(
                 query,
                 [
-                    data_type if index in outer_casts else None
+                    _insert_projection_type(data_type, dialect) if index in outer_casts else None
                     for index, data_type in enumerate(data_types)
                 ],
             ),
