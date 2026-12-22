@@ -348,6 +348,21 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             "CAST(0 AS INTEGER) FROM s",
         )
 
+    def test_trino_casts_after_distinct_set_operations_and_limits(self):
+        columns = {"t": {"v": "VARCHAR(1)"}}
+        for query in (
+            "SELECT DISTINCT v FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v)",
+            "SELECT 'ax' AS v UNION SELECT 'ay' UNION SELECT 'ax'",
+            "SELECT v FROM (VALUES ('ax'), ('ay')) AS s(v) ORDER BY v LIMIT 1",
+        ):
+            with self.subTest(query=query):
+                sql = f"INSERT INTO t {query}"
+                self.assertEqual(
+                    duckdb_to("trino", insert_select_cast_to_target, sql, columns),
+                    f"INSERT INTO t SELECT CAST(_c0 AS VARCHAR(1)) FROM ({query}) AS _insert_source(_c0)",
+                )
+                idempotent(self, "trino", insert_select_cast_to_target, sql, columns)
+
     def test_insert_select_leaves_stars_values_and_other_statements(self):
         for sql in (
             "INSERT INTO DimDate SELECT * FROM s",
@@ -408,6 +423,34 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                         (0, "DimAccount", "Row count", "Validation", "2"),
                         (0, "DimBroker", "Row count", "Validation", "1"),
                     ],
+                )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
+    @engines.requires_engine("trino")
+    def test_narrowing_cast_does_not_change_distinct_row_count_on_trino(self):
+        table = f"insert_distinct_{uuid.uuid4().hex}"
+        with engines.connect("trino") as conn:
+            conn.execute(f"CREATE TABLE {table} (v VARCHAR(1), source_kind VARCHAR(8))")
+            try:
+                for query in (
+                    "SELECT DISTINCT v, 'distinct' FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v)",
+                    "SELECT 'ax', 'union' UNION SELECT 'ay', 'union' UNION SELECT 'ax', 'union'",
+                ):
+                    conn.execute(
+                        duckdb_to(
+                            "trino",
+                            insert_select_cast_to_target,
+                            f"INSERT INTO {table} {query}",
+                            {table: {"v": "VARCHAR(1)", "source_kind": "VARCHAR(8)"}},
+                        )
+                    )
+                self.assertEqual(
+                    conn.execute(
+                        f"SELECT source_kind, v, COUNT(*) FROM {table} "
+                        "GROUP BY source_kind, v ORDER BY source_kind"
+                    ),
+                    [("distinct", "a", 2), ("union", "a", 2)],
                 )
             finally:
                 conn.execute(f"DROP TABLE {table}")

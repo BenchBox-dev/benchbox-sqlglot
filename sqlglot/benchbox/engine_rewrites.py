@@ -2127,9 +2127,9 @@ def insert_select_cast_to_target(
     """Cast each ``INSERT ... SELECT`` value to its target column type for Trino and Presto.
 
     The engines reject some implicit conversions on insert, such as ``bigint`` into ``varchar``
-    on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Each select item
-    (including in each ``UNION`` branch) becomes ``CAST(<item> AS <column type>)`` under its
-    alias. The target columns are the ``INSERT``'s own column list, or else the table's columns
+    on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Trino casts after
+    set operations, deduplication, ordering and row limits; Presto casts each ``UNION`` branch
+    in place. The target columns are the ``INSERT``'s own column list, or else the table's columns
     in the order of ``columns``. An item already cast to the target type, a bare ``NULL`` and a select
     that has a ``*`` are left alone; ``VALUES`` rows are not rewritten.
 
@@ -2167,17 +2167,33 @@ def insert_select_cast_to_target(
     unknown = [n for n in names if n not in types]
     if unknown:
         raise ValueError(f"{table.name!r} has no columns {unknown}")
-    for select in _leaf_selects(expression.expression):
+    query = expression.expression
+    selects = _leaf_selects(query)
+    if not selects:
+        return expression
+    wrap = dialect == "trino" and (
+        not isinstance(query, exp.Select)
+        or any(query.args.get(key) for key in ("distinct", "order", "limit", "offset"))
+    )
+    data_types: list[exp.DataType] = []
+    outer_casts: set[int] = set()
+    for select in selects:
         items = select.expressions
-        if any(item.find(exp.Star) and isinstance(item.unalias(), exp.Star) for item in items):
+        if any(
+            item.unalias().is_star if dialect == "trino" else isinstance(item.unalias(), exp.Star)
+            for item in items
+        ):
+            if wrap:
+                return expression
             continue
         if len(items) != len(names):
             raise ValueError(
                 f"INSERT into {table.name!r} has {len(names)} columns but the select gives {len(items)}"
             )
-        for item, name in zip(items, names):
-            value = item.this if isinstance(item, exp.Alias) else item
-            data_type = exp.DataType.build(types[name])
+        if not data_types:
+            data_types = [exp.DataType.build(types[name]) for name in names]
+        for index, (item, data_type) in enumerate(zip(items, data_types)):
+            value = item.unalias()
             if isinstance(value, exp.Null) or (
                 isinstance(value, exp.Cast)
                 and (
@@ -2186,7 +2202,33 @@ def insert_select_cast_to_target(
                 )
             ):
                 continue
-            value.replace(exp.Cast(this=value.copy(), to=data_type))
+            if wrap:
+                outer_casts.add(index)
+            else:
+                value.replace(
+                    exp.Cast(
+                        this=value.copy(), to=data_type.copy() if len(selects) > 1 else data_type
+                    )
+                )
+    if outer_casts:
+        columns_by_position = [exp.to_identifier(f"_c{index}") for index in range(len(names))]
+        source = exp.Subquery(
+            this=query,
+            alias=exp.TableAlias(
+                this=exp.to_identifier("_insert_source"), columns=columns_by_position
+            ),
+        )
+        values = [exp.Column(this=column.copy()) for column in columns_by_position]
+        expression.set(
+            "expression",
+            exp.select(
+                *(
+                    exp.Cast(this=value, to=data_types[index]) if index in outer_casts else value
+                    for index, value in enumerate(values)
+                ),
+                copy=False,
+            ).from_(source, copy=False),
+        )
     return expression
 
 
