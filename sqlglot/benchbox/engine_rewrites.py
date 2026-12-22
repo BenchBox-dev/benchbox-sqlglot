@@ -2124,21 +2124,20 @@ def insert_select_cast_to_target(
     dialect: str = "presto",
     copy: bool = True,
 ) -> E:
-    """Cast each ``INSERT ... SELECT`` value to the type of the column it fills, for Presto.
+    """Cast each ``INSERT ... SELECT`` value to its target column type for Trino and Presto.
 
-    Presto does not coerce on insert: ``varchar`` into ``varchar(n)``, ``timestamp with time zone``
-    into ``timestamp``, ``decimal(38, 2)`` into ``decimal(15, 2)`` and ``integer`` into
-    ``decimal(6, 0)`` are all rejected. Every item of the select list (of every branch of a
-    ``UNION``) becomes ``CAST(<item> AS <column type>)``, in place under its alias. The target
-    columns are the ``INSERT``'s own column list, or else the table's columns in the order of
-    ``columns``. An item that already casts to exactly that type, a bare ``NULL`` and a select
+    The engines reject some implicit conversions on insert, such as ``bigint`` into ``varchar``
+    on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Each select item
+    (including in each ``UNION`` branch) becomes ``CAST(<item> AS <column type>)`` under its
+    alias. The target columns are the ``INSERT``'s own column list, or else the table's columns
+    in the order of ``columns``. An item already cast to the target type, a bare ``NULL`` and a select
     that has a ``*`` are left alone; ``VALUES`` rows are not rewritten.
 
     Args:
         expression: the expression to rewrite.
         columns: table name (case-insensitive) to a mapping of column name to its SQL type, in table
             order (``{"DimDate": {"SK_DateID": "BIGINT", "DateValue": "DATE"}}``).
-        dialect: the write dialect; only ``presto`` is rewritten.
+        dialect: the write dialect; only ``trino`` and ``presto`` are rewritten.
         copy: rewrite a copy instead of mutating ``expression``.
 
     Returns:
@@ -2150,7 +2149,8 @@ def insert_select_cast_to_target(
     """
     if copy:
         expression = expression.copy()
-    if not _targets(dialect, ("presto",)) or not isinstance(expression, exp.Insert):
+    dialect = dialect.lower()
+    if dialect not in ("presto", "trino") or not isinstance(expression, exp.Insert):
         return expression
     target = expression.this
     table = target.this if isinstance(target, exp.Schema) else target
@@ -2179,7 +2179,11 @@ def insert_select_cast_to_target(
             value = item.this if isinstance(item, exp.Alias) else item
             data_type = exp.DataType.build(types[name])
             if isinstance(value, exp.Null) or (
-                isinstance(value, exp.Cast) and value.to == data_type
+                isinstance(value, exp.Cast)
+                and (
+                    value.to == data_type
+                    or (dialect == "trino" and value.to.sql(dialect) == data_type.sql(dialect))
+                )
             ):
                 continue
             value.replace(exp.Cast(this=value.copy(), to=data_type))

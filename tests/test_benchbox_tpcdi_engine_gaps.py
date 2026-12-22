@@ -1,4 +1,5 @@
 import unittest
+import uuid
 
 from sqlglot import exp, parse_one
 from sqlglot.benchbox.engine_rewrites import (
@@ -18,6 +19,28 @@ from sqlglot.benchbox.engine_rewrites import (
     try_cast_empty_to_null,
     try_cast_to_cast,
     update_alias_removal,
+)
+from tests import engines
+
+AUDIT_COLUMNS = {
+    "MessageDateAndTime": "TIMESTAMP",
+    "BatchID": "INTEGER",
+    "MessageSource": "VARCHAR(30)",
+    "MessageText": "VARCHAR(50)",
+    "MessageType": "VARCHAR(12)",
+    "MessageData": "VARCHAR(100)",
+}
+AUDIT_FROM = (
+    "FROM (SELECT MAX(BatchID) AS BatchID FROM {table}) AS x CROSS JOIN "
+    "(SELECT 'DimAccount' AS MessageSource, 'Row count' AS MessageText, COUNT(*) AS MessageData "
+    "FROM (VALUES (1), (2)) AS dimaccount(id) UNION "
+    "SELECT 'DimBroker' AS MessageSource, 'Row count' AS MessageText, COUNT(*) AS MessageData "
+    "FROM (VALUES (1)) AS dimbroker(id)) AS y"
+)
+AUDIT_INSERT = (
+    "INSERT INTO {table} SELECT CURRENT_TIMESTAMP AS MessageDateAndTime, "
+    "CASE WHEN BatchID IS NULL THEN 0 ELSE BatchID END AS BatchID, "
+    "MessageSource, MessageText, 'Validation' AS MessageType, MessageData " + AUDIT_FROM
 )
 
 
@@ -298,6 +321,33 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             "SELECT CAST(w AS DECIMAL(15, 2)), NULL FROM u",
         )
 
+    def test_trino_casts_only_the_audit_insert_projection(self):
+        sql = AUDIT_INSERT.format(table="DImessages")
+        columns = {"DImessages": AUDIT_COLUMNS}
+        expected = (
+            "INSERT INTO DImessages SELECT CAST(CURRENT_TIMESTAMP AS TIMESTAMP) AS MessageDateAndTime, "
+            "CAST(CASE WHEN BatchID IS NULL THEN 0 ELSE BatchID END AS INTEGER) AS BatchID, "
+            "CAST(MessageSource AS VARCHAR(30)), CAST(MessageText AS VARCHAR(50)), "
+            "CAST('Validation' AS VARCHAR(12)) AS MessageType, CAST(MessageData AS VARCHAR(100)) "
+            + AUDIT_FROM.format(table="DImessages")
+        )
+        self.assertEqual(duckdb_to("trino", insert_select_cast_to_target, sql, columns), expected)
+        idempotent(self, "trino", insert_select_cast_to_target, sql, columns)
+
+    def test_trino_casts_reordered_columns_without_recasting_matching_types(self):
+        self.assertEqual(
+            duckdb_to(
+                "trino",
+                insert_select_cast_to_target,
+                "INSERT INTO DImessages (MessageData, MessageDateAndTime, BatchID) "
+                "SELECT COUNT(*), CAST(CURRENT_TIMESTAMP AS TIMESTAMP), 0 FROM s",
+                {"DImessages": AUDIT_COLUMNS},
+            ),
+            "INSERT INTO DImessages (MessageData, MessageDateAndTime, BatchID) "
+            "SELECT CAST(COUNT(*) AS VARCHAR(100)), CAST(CURRENT_TIMESTAMP AS TIMESTAMP), "
+            "CAST(0 AS INTEGER) FROM s",
+        )
+
     def test_insert_select_leaves_stars_values_and_other_statements(self):
         for sql in (
             "INSERT INTO DimDate SELECT * FROM s",
@@ -311,7 +361,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                 )
         untouched(
             self,
-            ("duckdb", "trino", "postgres"),
+            ("duckdb", "postgres"),
             insert_select_cast_to_target,
             "INSERT INTO DimDate SELECT a, b, c, d FROM s",
             self.COLUMNS,
@@ -334,6 +384,33 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                 insert_select_cast_to_target(
                     parse_one(sql, read="duckdb"), self.COLUMNS, dialect="presto"
                 )
+
+    @engines.requires_engine("trino")
+    def test_audit_insert_executes_on_trino(self):
+        table = f"di_messages_{uuid.uuid4().hex}"
+        definitions = ", ".join(f"{name} {type_}" for name, type_ in AUDIT_COLUMNS.items())
+        statement = duckdb_to(
+            "trino",
+            insert_select_cast_to_target,
+            AUDIT_INSERT.format(table=table),
+            {table: AUDIT_COLUMNS},
+        )
+        with engines.connect("trino") as conn:
+            conn.execute(f"CREATE TABLE {table} ({definitions})")
+            try:
+                conn.execute(statement)
+                self.assertEqual(
+                    conn.execute(
+                        "SELECT BatchID, MessageSource, MessageText, MessageType, MessageData "
+                        f"FROM {table} WHERE MessageDateAndTime IS NOT NULL ORDER BY MessageSource"
+                    ),
+                    [
+                        (0, "DimAccount", "Row count", "Validation", "2"),
+                        (0, "DimBroker", "Row count", "Validation", "1"),
+                    ],
+                )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
 
     def test_current_timestamp_is_cast_to_a_naive_timestamp(self):
         for dialect in ("trino", "presto"):
