@@ -2138,11 +2138,12 @@ def _trino_insert_projection_width(items: t.Sequence[exp.Expr]) -> int | None:
 def _insert_projection_type(target_type: exp.DataType, dialect: str) -> exp.DataType:
     if dialect != "trino":
         return target_type
-    if target_type.sql(dialect).startswith("VARCHAR("):
+    bounded = ("VARCHAR(", "CHAR(")
+    if target_type.sql(dialect).startswith(bounded):
         return exp.DataType.build("VARCHAR")
     projection_type = target_type.copy()
     for node in list(projection_type.find_all(exp.DataType)):
-        if node is not projection_type and node.sql(dialect).startswith("VARCHAR("):
+        if node is not projection_type and node.sql(dialect).startswith(bounded):
             node.replace(exp.DataType.build("VARCHAR"))
     return projection_type
 

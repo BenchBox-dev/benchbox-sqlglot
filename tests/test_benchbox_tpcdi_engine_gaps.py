@@ -405,6 +405,20 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             rewritten.sql("trino"), "INSERT INTO t SELECT CAST(ARRAY['ab'] AS ARRAY(VARCHAR))"
         )
 
+    def test_trino_leaves_char_length_checks_to_the_insert(self):
+        for target, expected in (
+            ("CHAR(1)", "CAST('ab' AS VARCHAR)"),
+            ("ARRAY<CHAR(1)>", "CAST(ARRAY['ab'] AS ARRAY(VARCHAR))"),
+        ):
+            value = "'ab'" if target == "CHAR(1)" else "ARRAY['ab']"
+            with self.subTest(target):
+                rewritten = insert_select_cast_to_target(
+                    parse_one(f"INSERT INTO t SELECT {value}", read="trino"),
+                    {"t": {"a": target}},
+                    dialect="trino",
+                )
+                self.assertEqual(rewritten.sql("trino"), f"INSERT INTO t SELECT {expected}")
+
     def test_trino_rejects_positional_casts_of_posexplode(self):
         for query in (
             "SELECT POSEXPLODE(ARRAY(4))",
