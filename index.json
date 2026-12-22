@@ -549,6 +549,13 @@
       "status": "done",
       "title": "Let a drifting carried patch be fixed before upstream tags the release that breaks it"
     },
+    "theseus-lock-0-3-10-20261222": {
+      "claim": null,
+      "needs": [],
+      "priority": "high",
+      "status": "open",
+      "title": "Move the Theseus lock from 0.3.9 to 0.3.10"
+    },
     "theseus-lock-0-3-7-20261211": {
       "claim": null,
       "needs": [
