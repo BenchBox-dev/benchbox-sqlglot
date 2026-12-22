@@ -1,8 +1,10 @@
 import unittest
+from unittest import mock
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.benchbox.subqueries import (
+    _decorrelate_one,
     aggregate_correlated_scalar_subqueries,
     decorrelate_aggregate_scalar_subqueries,
     decorrelate_subqueries,
@@ -384,6 +386,25 @@ class TestAggregateCorrelatedScalarSubqueries(unittest.TestCase):
 
 
 class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
+    def test_a_rewrite_rechecks_only_the_query_block_it_changed(self):
+        arm = (
+            "SELECT a.k, (SELECT MAX(t.v) FROM t WHERE t.k = a.k) AS v, "
+            "(SELECT MAX(u.v) FROM u WHERE u.k = a.k LIMIT 1) AS w FROM a"
+        )
+
+        def attempts(arms):
+            tree = sqlglot.parse_one(
+                f"SELECT q.k FROM ({' UNION ALL '.join([arm] * arms)}) AS q", read="postgres"
+            )
+            with mock.patch(
+                "sqlglot.benchbox.subqueries._decorrelate_one", wraps=_decorrelate_one
+            ) as attempt:
+                rewritten = decorrelate_aggregate_scalar_subqueries(tree)
+            self.assertEqual(rewritten.sql().count("LEFT JOIN"), 2 * arms)
+            return attempt.call_count
+
+        self.assertLessEqual(attempts(20), 2 * attempts(10))
+
     def test_inequality_correlation_becomes_a_grouped_left_join(self):
         self.assertEqual(
             sql(
