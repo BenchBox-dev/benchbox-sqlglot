@@ -6,7 +6,7 @@
     "Rollback: revert through review, after any 5.6 overlay is back on 5.5.",
     "downstream/MAINTAINING.md is followed: only the owner overrules a maintained finding."
   ],
-  "blocked_reason": "Wait for Theseus omp-newest-qualified-20261220 qualified version and build.",
+  "blocked_reason": "Wait for BenchBox gateway-restart-19-8-9-20261222.",
   "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.\n\n22 Dec 2026: retargeted to 19.8.9; the lock must land first. Guardrails: merge only with a hosted SHIP on the exact head and green required checks, using --match-head-commit (BenchBox: make pr-arm). Never bypass a gate, edit a ruleset, admin-merge or post an owner ruling. Contest a finding once with evidence; if it is maintained, make the smallest real fix and ask the owner only if there is none. Commit as Joe Harris with no agent trailers. No secrets, raw logs or host configuration in the tracker or PRs.",
   "description": "Pin the same build as BenchBox, changing only the omp section. This repository declares no fixtures of its own, so qualify with the fixtures from the pinned Theseus wheel. External gate: BenchBox gateway-restart-19-8-9-20261222 is done.",
   "sessions": [
@@ -32,6 +32,14 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "cf9d71bba9784fe3a51f0a8807c9ed71",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-22T15:25:03Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "fb2f309a1dc84fd79411cd0cefe4fcac",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
