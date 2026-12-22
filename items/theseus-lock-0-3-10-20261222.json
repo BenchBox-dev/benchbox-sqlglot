@@ -11,6 +11,7 @@
     "No pending omp pin PR is open or armed when this merges.",
     "Merged with a SHIP and green checks. Rollback: revert through review."
   ],
+  "closing_note": "Merged as PR #267 (reviewed head 930fe066a0, merge 6a6a96a5f7) with a hosted SHIP and all 21 required checks passing. Lock and both caller workflows name Theseus 0.3.10 merge commit 9f4bfb3f28; hashes were computed from the release tree and checked against the published wheel. The first sweeps after the merge, review-gate run 51135354530 and review-verdict run 51135354464, succeeded on 0.3.10. No omp pin PR was open. Rollback: revert through review.",
   "context": "Plan: replace Opus 5.5 and Sonnet 5.5 with 5.6 in every chain, and pin hosted reviews to omp 19.8.9 or later in Theseus, BenchBox, benchbox-datagen and benchbox-sqlglot. Guardrails: merge only with a hosted SHIP on the exact head and green required checks, using --match-head-commit (BenchBox: make pr-arm). Never bypass a gate, edit a ruleset, admin-merge or post an owner ruling. Contest a finding once with evidence; if it is maintained, make the smallest real fix and ask the owner only if there is none. Commit as Joe Harris with no agent trailers. No secrets, raw logs or host configuration in the tracker or PRs.\n\n22 Dec 2026: release v0.3.10 is published and verified. Lock change is benchbox-sqlglot #267. The currently pinned Theseus version accepts the new lock in a local promotion check.",
   "description": "Lock-only pull request from 0.3.9 to 0.3.10. Needed first because the current gate cannot read contract 2 omp evidence. External gate: Theseus theseus-release-0-3-10-20261222 is published and both wheels are verified.",
   "sessions": [
@@ -53,6 +54,15 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "52436b7e89de408b804f200e8febd655",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-22T20:01:04Z",
+      "client": "omp-coding-agent",
+      "generation": "1ac80b0cb2f6440e92f282db1bd77f0e",
+      "op": "finish",
+      "op_id": "366ac7e853ba4d12bc8da1f7f9ec2465",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
