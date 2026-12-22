@@ -220,7 +220,7 @@
       ],
       "priority": "high",
       "status": "blocked",
-      "title": "Verify sqlglot hosted routes and named client"
+      "title": "Switch benchbox-sqlglot hosted reviews to Claude 5.6"
     },
     "local-mypy-parity-with-ci-python39-20261203": {
       "claim": null,

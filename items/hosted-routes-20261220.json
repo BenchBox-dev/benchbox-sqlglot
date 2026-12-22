@@ -1,11 +1,13 @@
 {
   "acceptance": [
-    "Check capacity, efforts, overlay parity, provider-loss behavior and no Google. No changes for ties or unknowns.",
-    "Use one authorized isolated primary-exclusion probe per client and a fitting retained Sol control within shared 96 cap. Correlate selected/answering model, client, effort and response without secret or production state mutation. Roll back regression."
+    ".github/review-omp-config.yml is byte-identical to the approved overlay: review opus-5-6:medium, plan opus-5-6:xhigh, slow opus-5-6:max, default sonnet-5-6:high, smol gpt-6-luna:xhigh, with GPT-6.2 fallbacks and no Google.",
+    "The pinned omp lists every model and effort, and an unchanged-policy load succeeds.",
+    "Merged with a SHIP. The first review afterwards names a 5.6 answering model, returns valid JSON and has full read coverage.",
+    "The held Astra draft #263 is closed with a note."
   ],
   "blocked_reason": "All available post-19.4.8 stable candidates fail clean-home restart. No approved replacement after evaluation. Reopen on qualified release and new owner-approved route.",
-  "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.\n\n20 Dec baseline: isolated gateway-only omp 19.4.8 with current shared overlay and review-sqlglot scoped credential; exclude Anthropic for resolver, @review at 200k selected gpt-6.2-sol:high. Exact nonce 4210de34291b returned by openai-codex/gpt-6.2-sol, exit 0, stop. Additional review-ci @default gpt-6.2-sol:medium control 18637c945ad1 passed. Client receipts, not independent gateway logs or midrun failover. No route winner; no new grants. Qualification failed through 19.8.6; re-prove after pin changes.",
-  "description": "Large/huge shared Opus fallback Astra 6.3 medium, maximum Fable fallback Astra 6.3 high only for winners. Preserve Sonnet/Sol medium and Luna/Sonnet medium. No provider retry duplication. External gate: omp-setup effort-pairs-20261220 winners; BenchBox hosted-routes-20261220 pilot and grants verified.",
+  "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.\n\n20 Dec baseline: isolated gateway-only omp 19.4.8 with current shared overlay and review-sqlglot scoped credential; exclude Anthropic for resolver, @review at 200k selected gpt-6.2-sol:high. Exact nonce 4210de34291b returned by openai-codex/gpt-6.2-sol, exit 0, stop. Additional review-ci @default gpt-6.2-sol:medium control 18637c945ad1 passed. Client receipts, not independent gateway logs or midrun failover. No route winner; no new grants. Qualification failed through 19.8.6; re-prove after pin changes.\n\n22 Dec 2026: retargeted from the Astra 6.3 evaluation, which stays held, to the approved Claude 5.6 chains. Guardrails: merge only with a hosted SHIP on the exact head and green required checks, using --match-head-commit (BenchBox: make pr-arm). Never bypass a gate, edit a ruleset, admin-merge or post an owner ruling. Contest a finding once with evidence; if it is maintained, make the smallest real fix and ask the owner only if there is none. Commit as Joe Harris with no agent trailers. No secrets, raw logs or host configuration in the tracker or PRs.",
+  "description": "Copy the approved overlay. External gate: the BenchBox hosted-routes-20261220 pilot passed. Stop on invalid review JSON, missed required reads or an unexpected answering model. Rollback: restore the 5.5 overlay and keep the pin; 19.8.9 serves both.",
   "sessions": [
     {
       "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:70f385febff401d09f48911f",
@@ -30,6 +32,14 @@
       "op": "update",
       "op_id": "990b85735ba54ced91015e16b624f3d9",
       "session_id": "951c32f895324898959678fd325e5b19"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-22T15:25:06Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "345036e115b04456b9a0c939e01af486",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
 }
