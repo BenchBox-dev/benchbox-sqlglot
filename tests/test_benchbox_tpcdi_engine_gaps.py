@@ -405,6 +405,42 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             rewritten.sql("trino"), "INSERT INTO t SELECT CAST(ARRAY['ab'] AS ARRAY(VARCHAR))"
         )
 
+    @engines.requires_engine("trino")
+    def test_char_targets_keep_native_length_checks_on_trino(self):
+        from trino.exceptions import TrinoUserError
+
+        table = f"insert_char_{uuid.uuid4().hex}"
+        spec = {table: {"c": "CHAR(2)", "a": "ARRAY<CHAR(2)>"}}
+        with engines.connect("trino") as conn:
+            conn.execute(f"CREATE TABLE {table} (c CHAR(2), a ARRAY(CHAR(2)))")
+            try:
+                conn.execute(
+                    duckdb_to(
+                        "trino",
+                        insert_select_cast_to_target,
+                        f"INSERT INTO {table} SELECT 'a ', ARRAY['b  ']",
+                        spec,
+                    )
+                )
+                self.assertEqual(
+                    conn.execute(f"SELECT c, a FROM {table}"), [("a ", ["b "])]
+                )
+                for values in ("'abc', ARRAY['a']", "'a', ARRAY['abc']"):
+                    with (
+                        self.subTest(values=values),
+                        self.assertRaisesRegex(TrinoUserError, "Cannot truncate non-space"),
+                    ):
+                        conn.execute(
+                            duckdb_to(
+                                "trino",
+                                insert_select_cast_to_target,
+                                f"INSERT INTO {table} SELECT {values}",
+                                spec,
+                            )
+                        )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
     def test_trino_leaves_char_length_checks_to_the_insert(self):
         for target, expected in (
             ("CHAR(1)", "CAST('ab' AS VARCHAR)"),
