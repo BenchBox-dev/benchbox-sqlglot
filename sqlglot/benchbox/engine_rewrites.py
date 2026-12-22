@@ -2108,13 +2108,17 @@ def timestamp_text_iso_cast(
     return expression
 
 
-def _leaf_selects(query: exp.Expr | None) -> list[exp.Select]:
+def _leaf_selects(query: exp.Expr | None, *, positional_only: bool = False) -> list[exp.Select]:
     if isinstance(query, exp.Select):
         return [query]
     if isinstance(query, exp.SetOperation):
-        return _leaf_selects(query.this) + _leaf_selects(query.expression)
+        if positional_only and query.args.get("by_name"):
+            return []
+        return _leaf_selects(query.this, positional_only=positional_only) + _leaf_selects(
+            query.expression, positional_only=positional_only
+        )
     if isinstance(query, (exp.Subquery, exp.Paren)):
-        return _leaf_selects(query.this)
+        return _leaf_selects(query.this, positional_only=positional_only)
     return []
 
 
@@ -2165,7 +2169,7 @@ def insert_select_cast_to_target(
 
     Raises:
         ValueError: when the target table is not in ``columns``, a listed column is not one of its
-            columns, or the select list does not have one item per target column.
+            columns, or an explicit positional select list has the wrong number of items.
     """
     if copy:
         expression = expression.copy()
@@ -2190,13 +2194,8 @@ def insert_select_cast_to_target(
     query = expression.expression
     if query is None:
         return expression
-    if dialect == "trino" and isinstance(query.unnest(), exp.SetOperation):
-        expression.set(
-            "expression",
-            _cast_insert_source(query, [exp.DataType.build(types[name]) for name in names]),
-        )
-        return expression
-    selects = _leaf_selects(query)
+    trino_set = dialect == "trino" and isinstance(query.unnest(), exp.SetOperation)
+    selects = _leaf_selects(query, positional_only=trino_set)
     wrap = dialect == "trino" and (
         not isinstance(query, exp.Select)
         or any(query.args.get(key) for key in ("group", "distinct", "order", "limit", "offset"))
@@ -2214,6 +2213,8 @@ def insert_select_cast_to_target(
             raise ValueError(
                 f"INSERT into {table.name!r} has {len(names)} columns but the select gives {len(items)}"
             )
+        if trino_set:
+            continue
         if not data_types:
             data_types = [exp.DataType.build(types[name]) for name in names]
         for index, (item, data_type) in enumerate(zip(items, data_types)):
@@ -2234,7 +2235,12 @@ def insert_select_cast_to_target(
                         this=value.copy(), to=data_type.copy() if len(selects) > 1 else data_type
                     )
                 )
-    if outer_casts:
+    if trino_set:
+        expression.set(
+            "expression",
+            _cast_insert_source(query, [exp.DataType.build(types[name]) for name in names]),
+        )
+    elif outer_casts:
         expression.set(
             "expression",
             _cast_insert_source(

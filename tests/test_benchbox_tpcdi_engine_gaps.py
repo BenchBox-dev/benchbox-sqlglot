@@ -379,6 +379,18 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                     f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0)",
                 )
 
+    def test_trino_rejects_positional_set_with_wrong_projection_width(self):
+        for query in (
+            "SELECT 1, 2 UNION ALL SELECT 3, 4",
+            "SELECT 1 UNION ALL SELECT 2, 3",
+        ):
+            with self.subTest(query=query), self.assertRaisesRegex(ValueError, "select gives 2"):
+                insert_select_cast_to_target(
+                    parse_one(f"INSERT INTO t {query}", read="trino"),
+                    {"t": {"v": "VARCHAR(10)"}},
+                    dialect="trino",
+                )
+
     def test_insert_select_leaves_stars_values_and_other_statements(self):
         for sql in (
             "INSERT INTO DimDate SELECT * FROM s",
