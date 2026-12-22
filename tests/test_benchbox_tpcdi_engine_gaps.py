@@ -422,9 +422,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                         spec,
                     )
                 )
-                self.assertEqual(
-                    conn.execute(f"SELECT c, a FROM {table}"), [("a ", ["b "])]
-                )
+                self.assertEqual(conn.execute(f"SELECT c, a FROM {table}"), [("a ", ["b "])])
                 for values in ("'abc', ARRAY['a']", "'a', ARRAY['abc']"):
                     with (
                         self.subTest(values=values),
