@@ -454,7 +454,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                     "SELECT 'ax', 'union' UNION SELECT 'ay', 'union' UNION SELECT 'ax', 'union'",
                     "SELECT v, CAST(COUNT(*) AS VARCHAR(8)) "
                     "FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v) GROUP BY 1",
-                    "SELECT NULL, 'values' UNION ALL (VALUES (42, 'values'))",
+                    "SELECT NULL, 'values' UNION ALL (VALUES (7, 'values'))",
                     "SELECT 1 AS v, 'corr' AS source_kind, 2 AS l UNION ALL CORRESPONDING "
                     "SELECT 3 AS v, 'corr' AS source_kind, 4 AS r",
                 ):
@@ -478,7 +478,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                         ("corr", "3", 1),
                         ("distinct", "a", 2),
                         ("union", "a", 2),
-                        ("values", "4", 1),
+                        ("values", "7", 1),
                         ("values", None, 1),
                     ],
                 )
