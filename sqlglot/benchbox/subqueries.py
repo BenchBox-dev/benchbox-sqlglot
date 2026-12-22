@@ -1169,15 +1169,22 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
         for table in expression.find_all(exp.TableAlias)
         if table.name.startswith("__d") and table.name[3:].isdigit()
     )
-    skipped: list[exp.Expr] = []
+    # Each declined subquery with the closed query block its verdict was read from.
+    declined: dict[int, tuple[exp.Subquery, exp.Select | None]] = {}
+    # Every subquery in breadth-first order; a rewrite refreshes only the closed block it changed.
+    ordered = _subqueries_by_position(expression, expression)
     hoisted = 0
     progress = True
     while progress:
         progress = False
-        subqueries = list(expression.find_all(exp.Subquery))
-        for index, subquery in enumerate(subqueries):
-            if any(subquery is other for other in skipped):
+        for index, (_, subquery) in enumerate(ordered):
+            if (
+                id(subquery) in declined
+                or not _is_scalar_position(subquery)
+                or subquery.args.get("alias")
+            ):
                 continue
+            block = _closed_block(subquery, expression)
             parts = _uncorrelated_hoist_parts(subquery)
             if parts is not None and _hoist_pays_off(expression, index):
                 _hoist_uncorrelated(subquery, f"__u{hoisted}", parts)
@@ -1185,12 +1192,61 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
             elif _decorrelate_one(subquery, f"__d{used}"):
                 used += 1
             else:
-                skipped.append(subquery)
+                declined[id(subquery)] = (subquery, block)
                 continue
             progress = True
-            skipped.clear()
+            if block is None:
+                declined.clear()
+                ordered = _subqueries_by_position(expression, expression)
+                break
+            affected = {id(block), id(expression)}
+            affected.update(id(node) for node in _ancestors_until(block, expression))
+            declined = {
+                key: (other, read)
+                for key, (other, read) in declined.items()
+                if read is not None and id(read) not in affected
+            }
+            _, path = _position(block, expression)
+            ordered = sorted(
+                [
+                    *(entry for entry in ordered if entry[0][1][: len(path)] != path),
+                    *_subqueries_by_position(block, expression),
+                ],
+                key=lambda entry: entry[0],
+            )
             break
     return expression
+
+
+def _position(node: exp.Expr, root: exp.Expr) -> tuple[int, tuple[int, ...]]:
+    """The depth of ``node`` below ``root`` and its child indexes; sorts in breadth-first order."""
+    path = []
+    while node is not root:
+        parent = t.cast(exp.Expr, node.parent)
+        path.append(next(i for i, child in enumerate(parent.iter_expressions()) if child is node))
+        node = parent
+    return len(path), tuple(reversed(path))
+
+
+def _subqueries_by_position(
+    block: exp.Expr, root: exp.Expr
+) -> list[tuple[tuple[int, tuple[int, ...]], exp.Subquery]]:
+    return [(_position(subquery, root), subquery) for subquery in block.find_all(exp.Subquery)]
+
+
+def _closed_block(subquery: exp.Subquery, root: exp.Expr) -> exp.Select | None:
+    """The nearest ``SELECT`` around ``subquery`` that reads no column of a query enclosing it.
+
+    Every name the decorrelation resolves for ``subquery`` is defined inside that block, so whether it
+    can be rewritten changes only when the block does. ``None`` when no ``SELECT`` up to ``root`` is
+    closed.
+    """
+    node: exp.Expr = subquery
+    while node is not root and node.parent is not None:
+        node = node.parent
+        if isinstance(node, exp.Select) and not _external_columns(node):
+            return node
+    return None
 
 
 def _hoist_pays_off(expression: exp.Expr, index: int) -> bool:
