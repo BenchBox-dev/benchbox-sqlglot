@@ -379,6 +379,21 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                     f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0)",
                 )
 
+    def test_trino_accepts_aliased_row_expansion_in_positional_set(self):
+        source = parse_one(
+            "INSERT INTO t SELECT r.* AS (a, b) FROM (SELECT ROW(1, 2) AS r) AS s "
+            "UNION ALL SELECT 3, 4",
+            read="trino",
+        )
+        rewritten = insert_select_cast_to_target(
+            source, {"t": {"a": "VARCHAR(1)", "b": "INTEGER"}}, dialect="trino"
+        )
+        self.assertEqual(
+            rewritten.sql("trino"),
+            f"INSERT INTO t SELECT CAST(_c0 AS VARCHAR(1)), CAST(_c1 AS INTEGER) "
+            f"FROM ({source.expression.sql('trino')}) AS _insert_source(_c0, _c1)",
+        )
+
     def test_trino_rejects_positional_set_with_wrong_projection_width(self):
         for query in (
             "SELECT 1, 2 UNION ALL SELECT 3, 4",
@@ -461,7 +476,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
         with engines.connect("trino") as conn:
             conn.execute(f"CREATE TABLE {table} (v VARCHAR(1), source_kind VARCHAR(8))")
             try:
-                for query in (
+                queries = (
                     "SELECT DISTINCT v, 'distinct' FROM (VALUES ('ax'), ('ay'), ('ax')) AS s(v)",
                     "SELECT 'ax', 'union' UNION SELECT 'ay', 'union' UNION SELECT 'ax', 'union'",
                     "SELECT v, CAST(COUNT(*) AS VARCHAR(8)) "
@@ -469,8 +484,20 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                     "SELECT NULL, 'values' UNION ALL (VALUES (7, 'values'))",
                     "SELECT 1 AS v, 'corr' AS source_kind, 2 AS l UNION ALL CORRESPONDING "
                     "SELECT 3 AS v, 'corr' AS source_kind, 4 AS r",
-                ):
-                    source = parse_one(f"INSERT INTO {table} {query}", read="trino")
+                    "SELECT r.* AS (v, source_kind) FROM (SELECT ROW(8, 'row') AS r) AS s "
+                    "UNION ALL SELECT 9, 'row'",
+                )
+                sources = [
+                    parse_one(f"INSERT INTO {table} {query}", read="trino") for query in queries
+                ]
+                sources.append(
+                    parse_one(
+                        f"INSERT INTO {table} SELECT ROW_NUMBER() OVER (ORDER BY id) AS n, "
+                        "'qualify' AS source_kind FROM (VALUES (1), (2)) AS s(id) QUALIFY n = 1",
+                        read="duckdb",
+                    )
+                )
+                for source in sources:
                     conn.execute(
                         insert_select_cast_to_target(
                             source,
@@ -489,6 +516,9 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                         ("corr", "1", 1),
                         ("corr", "3", 1),
                         ("distinct", "a", 2),
+                        ("qualify", "1", 1),
+                        ("row", "8", 1),
+                        ("row", "9", 1),
                         ("union", "a", 2),
                         ("values", "7", 1),
                         ("values", None, 1),

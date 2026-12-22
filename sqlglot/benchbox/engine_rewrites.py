@@ -2151,11 +2151,11 @@ def insert_select_cast_to_target(
 
     The engines reject some implicit conversions on insert, such as ``bigint`` into ``varchar``
     on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Trino casts after
-    set operations, grouping, deduplication, ordering and row limits; Presto casts each
-    ``UNION`` branch in place. The target columns are the ``INSERT``'s own column list, or else
-    the table's column order in ``columns``. Outside a Trino set operation, matching casts,
-    bare ``NULL`` and select lists containing a ``*`` are left alone. ``VALUES`` rows are not
-    rewritten.
+    set operations, grouping, filtering with ``QUALIFY``, deduplication, ordering and row
+    limits; Presto casts each ``UNION`` branch in place. The target columns are the ``INSERT``'s
+    own column list, or else the table's column order in ``columns``. Outside a Trino set
+    operation, matching casts, bare ``NULL`` and select lists containing a ``*`` are left alone.
+    ``VALUES`` rows are not rewritten.
 
     Args:
         expression: the expression to rewrite.
@@ -2198,14 +2198,19 @@ def insert_select_cast_to_target(
     selects = _leaf_selects(query, positional_only=trino_set)
     wrap = dialect == "trino" and (
         not isinstance(query, exp.Select)
-        or any(query.args.get(key) for key in ("group", "distinct", "order", "limit", "offset"))
+        or any(
+            query.args.get(key)
+            for key in ("group", "qualify", "distinct", "order", "limit", "offset")
+        )
     )
     data_types: list[exp.DataType] = []
     outer_casts: set[int] = set()
     for select in selects:
         items = select.expressions
         if any(
-            item.unalias().is_star if dialect == "trino" else isinstance(item.unalias(), exp.Star)
+            (isinstance(item, exp.Aliases) or item.unalias().is_star)
+            if dialect == "trino"
+            else isinstance(item.unalias(), exp.Star)
             for item in items
         ):
             continue
