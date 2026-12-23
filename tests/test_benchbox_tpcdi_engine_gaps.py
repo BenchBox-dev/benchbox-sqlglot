@@ -5,6 +5,7 @@ from sqlglot import exp, parse_one
 from sqlglot.benchbox.compat import inline_select_aliases
 from sqlglot.benchbox.engine_rewrites import (
     cast_compared_dates,
+    create_or_replace_table_to_drop_create,
     drop_temporary_view,
     drop_window_nulls_ordering,
     ignore_nulls_to_running_group_max,
@@ -21,6 +22,7 @@ from sqlglot.benchbox.engine_rewrites import (
     try_cast_to_cast,
     update_alias_removal,
 )
+from sqlglot.benchbox.rewrites import update_to_rebuild
 from tests import engines
 
 AUDIT_COLUMNS = {
@@ -771,6 +773,149 @@ class TestStarRocksAndDorisRewrites(unittest.TestCase):
                     duckdb_to("starrocks", update_alias_removal, sql),
                     parse_one(sql, read="duckdb").sql("starrocks"),
                 )
+
+
+class TestRebuildOfATableFromItself(unittest.TestCase):
+    """``update_to_rebuild`` output reads the table it replaces, so it must not be dropped first."""
+
+    UPDATE = "UPDATE t SET amount = amount + 1 WHERE id = 1"
+    COLUMNS = {"t": {"id": "INT", "amount": "INT"}}
+
+    def rebuild(self, dialect, table="t"):
+        tree = parse_one(self.UPDATE.replace("UPDATE t ", f"UPDATE {table} "), read="duckdb")
+        columns = {table.split(".")[-1]: self.COLUMNS["t"]}
+        replaced = update_to_rebuild(tree, columns=columns)
+        return create_or_replace_table_to_drop_create(replaced, dialect=dialect).sql(dialect)
+
+    def test_the_table_is_read_before_anything_is_dropped(self):
+        for dialect in ("duckdb", "postgres", "redshift", "sqlite", "spark", "presto", "trino"):
+            with self.subTest(dialect):
+                create, drop, rename = self.rebuild(dialect).split("; ")
+                self.assertTrue(create.startswith("CREATE TABLE t__bb_rebuild AS SELECT "), create)
+                self.assertIn(" FROM t", create)
+                self.assertEqual(drop, "DROP TABLE IF EXISTS t")
+                self.assertEqual(rename, "ALTER TABLE t__bb_rebuild RENAME TO t")
+
+    def test_starrocks_swaps_and_doris_replaces(self):
+        create, swap, drop = self.rebuild("starrocks").split("; ")
+        self.assertTrue(create.startswith("CREATE TABLE t__bb_rebuild AS SELECT "), create)
+        self.assertEqual(swap, "ALTER TABLE t SWAP WITH t__bb_rebuild")
+        self.assertEqual(drop, "DROP TABLE t__bb_rebuild")
+        create, replace = self.rebuild("doris").split("; ")
+        self.assertTrue(create.startswith("CREATE TABLE t__bb_rebuild AS SELECT "), create)
+        self.assertEqual(
+            replace, "ALTER TABLE t REPLACE WITH TABLE t__bb_rebuild PROPERTIES ('swap' = 'false')"
+        )
+
+    def test_rename_keeps_the_qualifiers_the_engine_accepts(self):
+        for dialect, renamed in (
+            ("postgres", "t"),
+            ("presto", "s.t"),
+            ("spark", "s.t"),
+            ("databricks", "s.t"),
+        ):
+            with self.subTest(dialect):
+                _, drop, rename = self.rebuild(dialect, table="s.t").split("; ")
+                self.assertEqual(drop, "DROP TABLE IF EXISTS s.t")
+                self.assertEqual(rename, f"ALTER TABLE s.t__bb_rebuild RENAME TO {renamed}")
+
+    def test_a_query_of_another_table_is_still_dropped_first(self):
+        for sql in (
+            "CREATE OR REPLACE TABLE t AS SELECT * FROM u",
+            "CREATE OR REPLACE TABLE a.t AS SELECT * FROM b.t",
+        ):
+            with self.subTest(sql):
+                statements = duckdb_to("spark", create_or_replace_table_to_drop_create, sql)
+                self.assertTrue(statements.startswith("DROP TABLE IF EXISTS "), statements)
+                self.assertNotIn("__bb_rebuild", statements)
+
+    def test_a_read_in_a_subquery_or_cte_counts(self):
+        for sql in (
+            "CREATE OR REPLACE TABLE t AS SELECT * FROM u WHERE id IN (SELECT id FROM T)",
+            "CREATE OR REPLACE TABLE t AS WITH c AS (SELECT * FROM t) SELECT * FROM c",
+        ):
+            with self.subTest(sql):
+                tree = parse_one(sql, read="duckdb")
+                statements = create_or_replace_table_to_drop_create(tree, dialect="postgres")
+                self.assertTrue(
+                    statements.sql("postgres").startswith("CREATE TABLE t__bb_rebuild"),
+                    statements.sql("postgres"),
+                )
+
+    def test_a_dialect_without_a_safe_form_is_refused(self):
+        for dialect in ("mysql", "clickhouse", "datafusion", "bigquery"):
+            with self.subTest(dialect), self.assertRaises(ValueError):
+                self.rebuild(dialect)
+
+    def test_trino_keeps_create_or_replace(self):
+        tree = parse_one(self.UPDATE, read="duckdb")
+        self.assertEqual(
+            update_to_rebuild(tree, columns=self.COLUMNS).sql("trino"),
+            "CREATE OR REPLACE TABLE t AS SELECT t.id, "
+            "CAST(CASE WHEN t.id = 1 THEN t.amount + 1 ELSE t.amount END AS INTEGER) AS amount FROM t",
+        )
+
+    def check_on(self, engine, table, create):
+        with engines.connect(engine) as conn:
+            conn.execute(create)
+            try:
+                conn.execute(f"INSERT INTO {table} VALUES (1, 10), (2, 20)")
+                dialect = "spark" if engine == "pyspark" else engine
+                for statement in self.rebuild(dialect, table=table).split("; "):
+                    conn.execute(statement)
+                self.assertEqual(
+                    sorted(conn.execute(f"SELECT id, amount FROM {table}")), [(1, 11), (2, 20)]
+                )
+            finally:
+                conn.execute(f"DROP TABLE IF EXISTS {table}")
+
+    @engines.requires_engine("sqlite")
+    def test_rows_survive_on_sqlite(self):
+        self.check_on("sqlite", "t", "CREATE TABLE t (id INT, amount INT)")
+
+    @engines.requires_engine("duckdb")
+    def test_rows_survive_on_duckdb(self):
+        self.check_on("duckdb", "t", "CREATE TABLE t (id INT, amount INT)")
+
+    @engines.requires_engine("pyspark")
+    def test_rows_survive_on_spark(self):
+        table = f"rebuild_{uuid.uuid4().hex}"
+        self.check_on("pyspark", table, f"CREATE TABLE {table} (id INT, amount INT) USING parquet")
+
+    @engines.requires_engine("postgres")
+    def test_rows_survive_on_postgres(self):
+        table = f"rebuild_{uuid.uuid4().hex}"
+        self.check_on("postgres", table, f"CREATE TABLE {table} (id INT, amount INT)")
+
+    @engines.requires_engine("trino")
+    def test_rows_survive_the_rename_form_on_trino(self):
+        # Presto has no engine here; Trino runs the same DROP and RENAME statements.
+        table = f"rebuild_{uuid.uuid4().hex}"
+        self.check_on("trino", table, f"CREATE TABLE {table} (id INT, amount INT)")
+
+    @engines.requires_engine("starrocks")
+    def test_rows_survive_on_starrocks(self):
+        self.check_on_mysql_wire("starrocks")
+
+    @engines.requires_engine("doris")
+    def test_rows_survive_on_doris(self):
+        self.check_on_mysql_wire("doris")
+
+    def check_on_mysql_wire(self, engine):
+        database = f"rebuild_{uuid.uuid4().hex}"
+        with engines.connect(engine) as conn:
+            conn.execute(f"CREATE DATABASE {database}")
+        try:
+            table = f"{database}.t"
+            self.check_on(
+                engine,
+                table,
+                f"CREATE TABLE {table} (id INT, amount INT) DUPLICATE KEY (id) "
+                "DISTRIBUTED BY HASH (id) BUCKETS 1 PROPERTIES ('replication_num' = '1')",
+            )
+        finally:
+            with engines.connect(engine) as conn:
+                conn.execute(f"DROP DATABASE {database} FORCE")
 
 
 class TestSparkRewrites(unittest.TestCase):
