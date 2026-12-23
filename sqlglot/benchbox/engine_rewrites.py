@@ -1506,6 +1506,8 @@ def _pattern_checked_cast(operand: exp.Expr, target: exp.DataType) -> exp.Expr:
     )
     # One whole digit more than the target, for a value that rounds up out of it.
     wide = exp.DataType.build(f"DECIMAL({digits + scale + 2}, {scale + 1})")
+    # A DOUBLE keeps every decimal that fits, so that only the ROUND below rounds it.
+    unrounded = exp.DataType.build(f"DECIMAL(38, {37 - digits})")
     double = exp.cast(text.copy(), exp.DType.DOUBLE)
     in_range = exp.LT(
         this=exp.Abs(this=double.copy()), expression=exp.Literal.number(f"1e{digits}")
@@ -1518,7 +1520,9 @@ def _pattern_checked_cast(operand: exp.Expr, target: exp.DataType) -> exp.Expr:
             ),
             exp.If(
                 this=exp.RegexpLike(this=text, expression=exp.Literal.string(scientific)),
-                true=exp.Cast(this=exp.Case(ifs=[exp.If(this=in_range, true=double)]), to=wide),
+                true=exp.Cast(
+                    this=exp.Case(ifs=[exp.If(this=in_range, true=double)]), to=unrounded
+                ),
             ),
         ]
     )
@@ -1531,7 +1535,9 @@ def _pattern_checked_cast(operand: exp.Expr, target: exp.DataType) -> exp.Expr:
         )
     else:
         fits = exp.LT(this=exp.Abs(this=rounded), expression=exp.Literal.number("1" + "0" * digits))
-    return exp.Cast(this=exp.Case(ifs=[exp.If(this=fits, true=number)]), to=target.copy())
+    # The rounded value, so that the last cast has nothing to round: DuckDB 1.4 rejects a value
+    # that fits only after its cast rounds it.
+    return exp.Cast(this=exp.Case(ifs=[exp.If(this=fits, true=rounded.copy())]), to=target.copy())
 
 
 def create_or_replace_table_to_drop_create(
