@@ -365,17 +365,12 @@
       "title": "Pin omp 19.4.8 (pin-only change)"
     },
     "omp-stable-pin-20261220": {
-      "claim": {
-        "expires_at": "2026-12-24T20:27:41Z",
-        "generation": "542b8d889f884d5399b3690107fe19cd",
-        "renewals": 1,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3"
-      },
+      "claim": null,
       "needs": [
         "theseus-lock-0-3-10-20261222"
       ],
       "priority": "high",
-      "status": "active",
+      "status": "done",
       "title": "Pin omp 19.8.9 or later in benchbox-sqlglot"
     },
     "publish-patch-preimage-blobs-20261201": {
