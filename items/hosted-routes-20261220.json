@@ -17,6 +17,15 @@
       "session": "10981b2eaf0c4adba922166eb823aa64",
       "source": "Owner in session, 22 Dec 2026: \"Proceed, apply all\", then \"They also need to be applied to hosted reviews\".",
       "text": "Hosted 5.6 chains use Astra 6.3 as the first Codex fallback: review medium, plan xhigh, slow max, each followed by Sol 6.2 (high, max, max) for reviews above 144k tokens. This replaces the earlier hold on Astra 6.3 and ships in the same change as Claude 5.6."
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "id": 2,
+      "kind": "decision",
+      "recorded_at": "2026-12-23T20:25:12Z",
+      "session": "10981b2eaf0c4adba922166eb823aa64",
+      "source": "Owner choice in the fallback question on 23 December 2026",
+      "text": "Keep GPT-6.3 Astra medium before GPT-6.2 Sol high for hosted large reviews, knowing Astra missed one known defect in all three trial runs."
     }
   ],
   "description": "Merge #272, which copies the approved overlay. Approved chains: small gpt-6-luna:xhigh > sonnet-5-6:medium; medium sonnet-5-6:high > gpt-6.2-sol:medium; large opus-5-6:medium > gpt-6.3-astra:medium > gpt-6.2-sol:high; huge opus-5-6:xhigh > astra-6.3:xhigh > sol-6.2:max; max opus-5-6:max > astra-6.3:max > sol-6.2:max. No Google models.",
@@ -83,6 +92,14 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "7a8895cea14b447bab4c0b0e32fbab0e",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-23T20:25:12Z",
+      "client": "omp-coding-agent",
+      "op": "decide",
+      "op_id": "8ac92ddc4b784b3d8b20f125c8fb6ed2",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
