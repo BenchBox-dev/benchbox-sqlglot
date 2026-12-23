@@ -19,7 +19,7 @@ Environment:
 
 ``BENCHBOX_ENGINE_<NAME>``
     ``host:port`` of a running service for the service engines (``POSTGRES``,
-    ``TRINO``, ``STARROCKS``, ``DORIS``, ``QUESTDB``, ``SINGLESTORE``).
+    ``TRINO``, ``CEDARDB``, ``STARROCKS``, ``DORIS``, ``QUESTDB``, ``SINGLESTORE``).
     Unset means the service is not available. Locally, start a container and
     export the variable to run the matching tests.
 """
@@ -79,6 +79,17 @@ ENGINES: dict[str, Engine] = {
         Engine("trino", "trino", ("trino",), ("trino",), True, "test", "", "memory"),
         Engine("starrocks", "starrocks", ("pymysql",), ("pymysql",), True, "root", "", ""),
         Engine("doris", "doris", ("pymysql",), ("pymysql",), True, "root", "", ""),
+        # CedarDB speaks the Postgres wire protocol and SQL.
+        Engine(
+            "cedardb",
+            "postgres",
+            ("psycopg",),
+            ("psycopg[binary]",),
+            True,
+            "benchbox",
+            "Benchbox1!",
+            "benchbox_test",
+        ),
         # QuestDB speaks the Postgres wire protocol, so it connects like Postgres.
         Engine(
             "questdb", "questdb", ("psycopg",), ("psycopg[binary]",), True, "admin", "quest", "qdb"
@@ -331,6 +342,7 @@ _CONNECTORS: dict[str, t.Callable[[Engine], Connection]] = {
     "datafusion": _connect_datafusion,
     "chdb": _connect_chdb,
     "pyspark": _connect_pyspark,
+    "cedardb": _connect_postgres_wire,
     "postgres": _connect_postgres_wire,
     "questdb": _connect_postgres_wire,
     "trino": _connect_trino,

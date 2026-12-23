@@ -8,6 +8,7 @@ from sqlglot.benchbox.engine_rewrites import (
     create_or_replace_table_to_drop_create,
     drop_temporary_view,
     drop_window_nulls_ordering,
+    exact_decimal_quotients,
     ignore_nulls_to_running_group_max,
     insert_cte_inside_query,
     insert_select_cast_to_target,
@@ -20,6 +21,7 @@ from sqlglot.benchbox.engine_rewrites import (
     to_timestamp_text_to_cast,
     try_cast_empty_to_null,
     try_cast_to_cast,
+    try_cast_to_pattern_check,
     update_alias_removal,
 )
 from sqlglot.benchbox.rewrites import update_to_rebuild
@@ -916,6 +918,159 @@ class TestRebuildOfATableFromItself(unittest.TestCase):
         finally:
             with engines.connect(engine) as conn:
                 conn.execute(f"DROP DATABASE {database} FORCE")
+
+
+class TestRangeWindowRowIdsOnSpark(unittest.TestCase):
+    SQL = (
+        "SELECT d, MAX(x) OVER (PARTITION BY p ORDER BY d "
+        "RANGE BETWEEN INTERVAL '1 day' PRECEDING AND CURRENT ROW) AS high FROM {table}"
+    )
+    ROWS = (
+        "(1, DATE '2020-01-01', 5), (1, DATE '2020-01-02', 3), (1, DATE '2020-01-02', 3), "
+        "(1, DATE '2020-01-05', 1), (2, DATE '2020-01-02', 9)"
+    )
+
+    def rewritten(self, dialect, table="t"):
+        tree = parse_one(self.SQL.format(table=table), read="duckdb")
+        return range_windows_to_self_join(tree, dialect=dialect).sql(dialect)
+
+    def test_row_ids_are_ordered_for_spark_only(self):
+        for dialect in ("spark", "databricks"):
+            with self.subTest(dialect):
+                self.assertIn("ROW_NUMBER() OVER (ORDER BY NULL) AS __rid", self.rewritten(dialect))
+        for dialect in ("", "duckdb", "postgres", "clickhouse", "trino", "starrocks", "doris"):
+            with self.subTest(dialect):
+                self.assertIn("ROW_NUMBER() OVER () AS __rid", self.rewritten(dialect))
+
+    @engines.requires_engine("pyspark")
+    def test_duplicate_rows_survive_on_spark(self):
+        table = f"ids_{uuid.uuid4().hex}"
+        with engines.connect("pyspark") as conn:
+            conn.execute(f"CREATE TABLE {table} (p INT, d DATE, x INT) USING parquet")
+            try:
+                conn.execute(f"INSERT INTO {table} VALUES {self.ROWS}")
+                rows = conn.execute(self.rewritten("spark", table))
+                self.assertEqual(sorted(high for _, high in rows), [1, 5, 5, 5, 9])
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
+
+class TestTryCastPatternCheck(unittest.TestCase):
+    """CedarDB has no ``pg_input_is_valid``; the pattern check must agree with DuckDB's ``TRY_CAST``."""
+
+    TYPES = ("BIGINT", "DECIMAL(15, 5)", "DECIMAL(5, 5)")
+    VALUES = (
+        None, "", "  ", "abc", "12a", ".", "-", "+-1", "1..2", "1e", "e3",
+        "0", "00", "1", "-1", "+12", " 42 ", "007", "1.", "1.5", "-1.5", "2.5", ".5", "-.5", "+.5",
+        "00000000000000000000000012.5", "0.000005", "0.999999", "1.234565", "1.2345649999999",
+        "1e3", "-1E3", "1.5e2", "1e99", "1e999", "1.46e0", "-1.46e0", "1.2345649e0",
+        "9223372036854775807", "-9223372036854775808", "9223372036854775808",
+        "99999999999999999999", "9999999999", "10000000000", "9999999999.999994",
+        "9999999999.999999", "1" * 60,
+    )  # fmt: skip
+
+    def query(self, dialect, type_, table="t"):
+        tree = parse_one(f"SELECT TRY_CAST(v AS {type_}) FROM {table} ORDER BY id", read="duckdb")
+        return try_cast_to_pattern_check(tree).sql(dialect)
+
+    def test_no_try_cast_or_input_check_is_left(self):
+        for type_ in self.TYPES:
+            with self.subTest(type_):
+                sql = self.query("postgres", type_)
+                self.assertNotIn("TRY_CAST", sql)
+                self.assertNotIn("PG_INPUT_IS_VALID", sql.upper())
+
+    def test_other_targets_are_refused(self):
+        for type_ in ("DATE", "INT", "DOUBLE", "DECIMAL(38, 0)"):
+            with self.subTest(type_), self.assertRaises(ValueError):
+                self.query("postgres", type_)
+
+    def test_plain_casts_are_untouched(self):
+        sql = "SELECT CAST(v AS BIGINT) FROM t"
+        self.assertEqual(try_cast_to_pattern_check(parse_one(sql)).sql("postgres"), sql)
+
+    def check_on(self, engine):
+        import duckdb
+
+        table = f"checked_{uuid.uuid4().hex}"
+        dialect = "duckdb" if engine == "duckdb" else "postgres"
+        with duckdb.connect() as reference, engines.connect(engine) as conn:
+            conn.execute(f"CREATE TABLE {table} (id INT, v VARCHAR(100))")
+            try:
+                reference.execute(f"CREATE TABLE {table} (id INT, v VARCHAR(100))")
+                for i, value in enumerate(self.VALUES):
+                    literal = "NULL" if value is None else f"'{value}'"
+                    insert = f"INSERT INTO {table} VALUES ({i}, {literal})"
+                    reference.execute(insert)
+                    conn.execute(insert)
+                for type_ in self.TYPES:
+                    expected = reference.execute(
+                        f"SELECT TRY_CAST(v AS {type_}) FROM {table} ORDER BY id"
+                    ).fetchall()
+                    actual = conn.execute(self.query(dialect, type_, table))
+                    for value, (want,), (got,) in zip(self.VALUES, expected, actual):
+                        with self.subTest(type=type_, value=value):
+                            self.assertEqual(got, want)
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
+    @engines.requires_engine("duckdb")
+    def test_agrees_with_try_cast_on_duckdb(self):
+        self.check_on("duckdb")
+
+    @engines.requires_engine("duckdb")
+    @engines.requires_engine("postgres")
+    def test_agrees_with_duckdb_on_postgres(self):
+        self.check_on("postgres")
+
+    @engines.requires_engine("duckdb")
+    @engines.requires_engine("cedardb")
+    def test_agrees_with_duckdb_on_cedardb(self):
+        self.check_on("cedardb")
+
+
+class TestExactQuotientsWithin38Digits(unittest.TestCase):
+    # The dividend is already DOUBLE by the time the quotient rewrite runs.
+    SQL = (
+        "SELECT CAST(CAST({x} AS DOUBLE) / NULLIF(CAST({y} AS DECIMAL(10, 2)), 0) "
+        "AS DECIMAL(10, 2))"
+    )
+    CASES = (
+        ("62.73", "3.60", "17.43"),
+        ("1.71", "6.00", "0.29"),
+        ("-62.73", "3.60", "-17.43"),
+        ("1.00", "0.00", None),
+    )
+
+    def rewritten(self, dialect, x="62.73", y="3.60", **kwargs):
+        tree = parse_one(self.SQL.format(x=x, y=y), read="duckdb")
+        return exact_decimal_quotients(
+            tree, decimal_scaled_integers=True, dialect=dialect, **kwargs
+        ).sql(dialect or "duckdb")
+
+    def test_precision_stays_within_38_for_trino_and_presto(self):
+        for dialect in ("trino", "presto", "athena"):
+            with self.subTest(dialect):
+                sql = self.rewritten(dialect)
+                self.assertNotIn("76", sql)
+                self.assertIn("DECIMAL(38, 0)", sql)
+
+    def test_other_dialects_keep_the_wider_quotient(self):
+        for dialect in ("", "clickhouse", "datafusion"):
+            with self.subTest(dialect):
+                self.assertIn("76", self.rewritten(dialect))
+
+    def test_scales_that_leave_no_quotient_digit_are_refused(self):
+        with self.assertRaises(ValueError):
+            self.rewritten("trino", operand_scale=36)
+
+    @engines.requires_engine("trino")
+    def test_quotients_are_exact_on_trino(self):
+        with engines.connect("trino") as conn:
+            for x, y, expected in self.CASES:
+                with self.subTest(x=x, y=y):
+                    ((value,),) = conn.execute(self.rewritten("trino", x, y))
+                    self.assertEqual(None if value is None else str(value), expected)
 
 
 class TestSparkRewrites(unittest.TestCase):

@@ -641,6 +641,7 @@ def exact_decimal_quotients(
     copy: bool = True,
     *,
     decimal_scaled_integers: bool = False,
+    dialect: str = "",
 ) -> E:
     """Make ``CAST(x / y AS DECIMAL(p, s))`` exact on engines that divide decimals in ``DOUBLE``.
 
@@ -665,16 +666,28 @@ def exact_decimal_quotients(
     so the guard gives every engine NULL. Operands are exact to ``operand_scale`` decimals and,
     scaled, must fit ``HUGEINT``.
 
+    ``decimal_scaled_integers`` holds the scaled operands in ``DECIMAL(38, 0)`` for engines without
+    ``HUGEINT`` and divides an exact multiple of the divisor, cast to ``DECIMAL(76, 0)``. Trino and
+    Presto stop at 38 digits, where that quotient of two ``DECIMAL(38, 0)`` values is already exact,
+    so ``dialect`` ``trino``, ``presto`` or ``athena`` keeps 38: intermediate values that need more
+    digits make the engine raise an overflow rather than round.
+
     Args:
         expression: the expression to rewrite.
         operand_scale: decimals of each operand that take part in the division.
         copy: rewrite a copy instead of mutating ``expression``.
+        decimal_scaled_integers: use ``DECIMAL`` integers instead of ``HUGEINT``.
+        dialect: the write dialect, which limits the ``DECIMAL`` precision.
 
     Returns:
         The rewritten expression.
+
+    Raises:
+        ValueError: when the two scales leave a 38-digit dialect no digit for the quotient.
     """
     if copy:
         expression = expression.copy()
+    narrow = decimal_scaled_integers and _targets(dialect, ("athena", "presto", "trino"))
     integer_type = exp.DataType.build("DECIMAL(38, 0)" if decimal_scaled_integers else "INT128")
     casts = [
         node
@@ -684,6 +697,11 @@ def exact_decimal_quotients(
     # Children first, so a division inside an operand is rewritten before its parent copies it.
     for node in reversed(casts):
         scale = t.cast(int, _decimal_scale(node.to))
+        if narrow and operand_scale + scale >= 38:
+            raise ValueError(
+                f"An exact quotient at scale {scale} with operand_scale {operand_scale} needs more "
+                f"than the 38 decimal digits {dialect} has"
+            )
         quotient = node.this.unnest()
         dividend = _scaled_integer(quotient.this, operand_scale, integer_type)
         divisor = _scaled_integer(quotient.expression, operand_scale, integer_type)
@@ -719,7 +737,7 @@ def exact_decimal_quotients(
         if decimal_scaled_integers:
             remainder = exp.Mod(this=exp.paren(numerator.copy()), expression=denominator.copy())
             multiple = exp.Sub(this=exp.paren(numerator), expression=exp.paren(remainder))
-            wide_integer = exp.DataType.build("DECIMAL(76, 0)")
+            wide_integer = exp.DataType.build(f"DECIMAL({38 if narrow else 76}, 0)")
             rounded = exp.Div(
                 this=exp.Cast(this=multiple, to=wide_integer.copy()),
                 expression=exp.Cast(this=denominator, to=wide_integer),
@@ -948,7 +966,7 @@ def _frame_start(offset: exp.Expr, key: exp.Expr) -> exp.Expr | None:
 
 
 def range_windows_to_self_join(
-    expression: E, copy: bool = True, partition_null_safe: bool = True
+    expression: E, copy: bool = True, partition_null_safe: bool = True, dialect: str = ""
 ) -> E:
     """Rewrite ``RANGE BETWEEN <offset> PRECEDING AND CURRENT ROW`` windows as a self-join with ``GROUP BY``.
 
@@ -985,21 +1003,25 @@ def range_windows_to_self_join(
         partition_null_safe: match the ``PARTITION BY`` columns with ``IS NOT DISTINCT FROM``. ``False``
             writes ``=``, which engines such as PostgreSQL can hash or merge join; the result is the same
             when the partition columns are never ``NULL``. The ``ORDER BY`` key is not affected.
+        dialect: the write dialect. Spark and Databricks reject ``ROW_NUMBER() OVER ()``, so for
+            them the row ids are numbered ``OVER (ORDER BY NULL)``. Only ``cur.__rid`` is read,
+            to tell rows apart, so the order they are numbered in does not matter.
 
     Returns:
         The rewritten expression.
     """
     if copy:
         expression = expression.copy()
+    ordered_ids = _targets(dialect, ("databricks", "spark"))
     counter = 0
     for select in list(expression.find_all(exp.Select)):
-        if _rewrite_range_select(select, f"__w{counter}", partition_null_safe):
+        if _rewrite_range_select(select, f"__w{counter}", partition_null_safe, ordered_ids):
             counter += 1
     return expression
 
 
 def _rewrite_range_select(
-    select: exp.Select, cte_name: str, partition_null_safe: bool = True
+    select: exp.Select, cte_name: str, partition_null_safe: bool, ordered_ids: bool
 ) -> bool:
     from_ = select.args.get("from_")
     if (
@@ -1121,7 +1143,10 @@ def _rewrite_range_select(
             items.append(exp.alias_(plain, name) if name else plain)
 
     base = exp.select("*").from_(from_.this.copy())
-    base.select(exp.alias_(exp.Window(this=exp.RowNumber()), "__rid"), copy=False)
+    row_id = exp.Window(this=exp.RowNumber())
+    if ordered_ids:
+        row_id.set("order", exp.Order(expressions=[exp.Ordered(this=exp.null(), nulls_first=True)]))
+    base.select(exp.alias_(row_id, "__rid"), copy=False)
     if select.args.get("where"):
         base.set("where", select.args["where"].copy())
     rewritten_select = exp.select(*items).from_(
@@ -1424,6 +1449,95 @@ def _replace_table_from_itself(create: exp.Create, target: exp.Table, dialect: s
         statements.append(f"ALTER TABLE {target.sql(dialect)} RENAME TO {renamed.sql(dialect)}")
 
     return statements
+
+
+def try_cast_to_pattern_check(expression: E, copy: bool = True) -> E:
+    """Rewrite ``TRY_CAST(text AS BIGINT | DECIMAL(p, s))`` for PostgreSQL-family engines with patterns.
+
+    For CedarDB, which has no ``pg_input_is_valid`` (``try_cast_to_input_check`` uses it). Text is
+    accepted when it is, between optional whitespace, a signed plain number (``12``, ``-12.5``,
+    ``.5``) or one with an exponent of at most two digits (``1e3``). A fraction rounds half away
+    from zero at the target scale, as in DuckDB. Every other text, and a value that does not fit the
+    target, gives NULL: each ``CAST`` sees only text or numbers already checked, so none can raise.
+    Exponent forms are read through ``DOUBLE PRECISION`` and are exact only to its precision.
+    DuckDB's other spellings (``1_000``, ``0x1F``, ``inf``) give NULL.
+
+    Only ``TRY_CAST`` is rewritten, and ``x`` is read as text.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+
+    Raises:
+        ValueError: for a ``TRY_CAST`` to another type, or a ``DECIMAL`` without precision or above
+            36 digits, rather than leave a ``TRY_CAST`` that these dialects write as ``CAST``.
+    """
+    if copy:
+        expression = expression.copy()
+    for cast in reversed(list(expression.find_all(exp.TryCast))):
+        cast.replace(_pattern_checked_cast(cast.this, cast.args["to"]))
+    return expression
+
+
+def _pattern_checked_cast(operand: exp.Expr, target: exp.DataType) -> exp.Expr:
+    params = [int(param.name) for param in target.expressions]
+    if target.this == exp.DType.BIGINT:
+        digits, scale = 19, 0
+    elif target.this == exp.DType.DECIMAL and params and params[0] <= 36:
+        scale = params[1] if len(params) > 1 else 0
+        digits = params[0] - scale
+    else:
+        raise ValueError(f"TRY_CAST to {target.sql('postgres')} has no pattern check")
+
+    text = exp.cast(operand.copy(), exp.DType.TEXT)
+    whole = rf"(0+|0*[0-9]{{1,{digits}}})" if digits else "0+"
+    plain = rf"^\s*[+-]?({whole}(\.[0-9]*)?|\.[0-9]+)\s*$"
+    scientific = r"^\s*[+-]?([0-9]{1,38}(\.[0-9]{0,38})?|\.[0-9]{1,38})[eE][+-]?[0-9]{1,2}\s*$"
+    # Drops whitespace, a plus sign and the digits past the one that decides the rounding.
+    trimmed = exp.RegexpReplace(
+        this=text.copy(),
+        expression=exp.Literal.string(
+            rf"^\s*\+?(-?[0-9]*(\.[0-9]{{1,{scale + 1}}})?)\.?[0-9]*\s*$"
+        ),
+        replacement=exp.Literal.string(r"\1"),
+    )
+    # One whole digit more than the target, for a value that rounds up out of it.
+    wide = exp.DataType.build(f"DECIMAL({digits + scale + 2}, {scale + 1})")
+    # A DOUBLE keeps every decimal that fits, so that only the ROUND below rounds it.
+    unrounded = exp.DataType.build(f"DECIMAL(38, {37 - digits})")
+    double = exp.cast(text.copy(), exp.DType.DOUBLE)
+    in_range = exp.LT(
+        this=exp.Abs(this=double.copy()), expression=exp.Literal.number(f"1e{digits}")
+    )
+    number = exp.Case(
+        ifs=[
+            exp.If(
+                this=exp.RegexpLike(this=text.copy(), expression=exp.Literal.string(plain)),
+                true=exp.Cast(this=trimmed, to=wide.copy()),
+            ),
+            exp.If(
+                this=exp.RegexpLike(this=text, expression=exp.Literal.string(scientific)),
+                true=exp.Cast(
+                    this=exp.Case(ifs=[exp.If(this=in_range, true=double)]), to=unrounded
+                ),
+            ),
+        ]
+    )
+    rounded = exp.Round(this=number.copy(), decimals=exp.Literal.number(scale))
+    if target.this == exp.DType.BIGINT:
+        fits: exp.Expr = exp.Between(
+            this=rounded,
+            low=exp.Literal.number("-9223372036854775808"),
+            high=exp.Literal.number("9223372036854775807"),
+        )
+    else:
+        fits = exp.LT(this=exp.Abs(this=rounded), expression=exp.Literal.number("1" + "0" * digits))
+    # The rounded value, so that the last cast has nothing to round: DuckDB 1.4 rejects a value
+    # that fits only after its cast rounds it.
+    return exp.Cast(this=exp.Case(ifs=[exp.If(this=fits, true=rounded.copy())]), to=target.copy())
 
 
 def create_or_replace_table_to_drop_create(

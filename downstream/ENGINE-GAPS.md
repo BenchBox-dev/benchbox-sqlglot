@@ -22,13 +22,14 @@ so a missing package or an unreachable container fails the job.
 | PostgreSQL | `postgres` | service container `postgres:16` | `postgres` |
 | Trino | `trino` | service container `trinodb/trino:484`, memory catalog | `trino` |
 | QuestDB | `questdb` | service container `questdb/questdb:10.0.1`, PG wire port | `questdb` |
+| CedarDB | `postgres` | `cedardb/cedardb` image pinned by digest, started with `docker run`; runs `try_cast_to_pattern_check` only | `cedardb` |
 | StarRocks | `starrocks` | `starrocks/allin1-ubuntu:4.0.16` started with `docker run` | `starrocks` |
 | Doris | `doris` | `apache/doris:all-in-one-4.1.3` started with `docker run` | `doris` |
 
 Every service container and `docker run` image is pinned by digest as well as tag
 (`name:tag@sha256:...`), so a moved tag cannot change what the jobs test; a tag bump updates
 its digest in the same change. The QuestDB image's default `admin` / `quest` credentials in
-`tests/engines.py` belong to an ephemeral container bound to the runner's loopback port; the
+`tests/engines.py`, and the CedarDB job's `benchbox` password, belong to an ephemeral container bound to the runner's loopback port; the
 workflow holds no secret and no credential reaches an external service.
 
 `tests/test_platform_dialects_engines.py` runs in the `in-process` and `postgres` jobs
@@ -320,7 +321,7 @@ weaker than execution and must be named as such in the pull request.
 
 These can be added by following the pattern in the workflow when a moved piece needs
 them: ClickHouse server (chdb covers the engine, not server-only DDL), Databend,
-Citus, TimescaleDB, ParadeDB, CedarDB, Presto, DuckLake, Lakesail, Velox and InfluxDB.
+Citus, TimescaleDB, ParadeDB, Presto, DuckLake, Lakesail, Velox and InfluxDB.
 Until added, treat them as gaps with the substitute of their closest executed engine.
 
 ### Platform dialects without their own engine
