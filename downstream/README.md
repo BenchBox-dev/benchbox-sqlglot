@@ -227,7 +227,10 @@ takes an expression and options (every name or number it matches is an argument)
   are NULL for `BIGINT` (DuckDB: 1000 and 13) and `'20200131'` is a `DATE` (DuckDB: NULL). Verified on PostgreSQL 16 for
   `BIGINT`, `DATE` and `DECIMAL(15, 5)` text inputs (`tests/test_benchbox_tpcdi_postgres_engines.py`); other types are not.
 - `create_or_replace_table_to_drop_create(expression, dialect="postgres")` returns `DROP TABLE IF EXISTS t; CREATE TABLE t AS ...`
-  as one `Command` (apply it last; run the pair in one transaction when readers must not see the table missing).
+  as one `Command` (apply it last; stop at the first failing statement; use one transaction when readers must not see the
+  table missing). A query that reads `t` itself is built as `t__bb_rebuild` first and then takes the name: `REPLACE WITH
+  TABLE` (Doris), `SWAP WITH` and a drop (StarRocks), or `DROP` and `RENAME TO` (DuckDB, PostgreSQL, Redshift, SQLite,
+  Spark, Databricks, Presto, Trino). Other dialects raise `ValueError` for such a query.
 - `arg_extremes_to_array_agg(expression)` writes aggregate `ARG_MAX(v, k)`/`ARG_MIN` for PostgreSQL as
   `(ARRAY_AGG(v ORDER BY k DESC) FILTER (WHERE v IS NOT NULL AND k IS NOT NULL))[1]` (DuckDB's rule: rows with a NULL key or value
   are ignored); window forms are `range_windows_to_self_join`'s job.

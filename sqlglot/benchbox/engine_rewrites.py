@@ -1352,23 +1352,105 @@ def try_cast_to_input_check(expression: E, copy: bool = True) -> E:
     return expression
 
 
+# Write dialects where a new table takes an old one's name with ``ALTER TABLE new RENAME TO name``.
+# The value is how many leading qualifiers ``name`` may carry: none, the schema, or schema and catalog.
+_RENAME_TO_QUALIFIERS: dict[str, tuple[str, ...]] = {
+    "duckdb": (),
+    "postgres": (),
+    "redshift": (),
+    "sqlite": (),
+    "databricks": ("db", "catalog"),
+    "spark": ("db",),
+    "presto": ("db", "catalog"),
+    "trino": ("db", "catalog"),
+}
+
+
+def _reads_table(statement: exp.Create, target: exp.Table) -> bool:
+    """Whether ``statement`` names ``target`` anywhere besides as the table it creates.
+
+    An omitted schema or catalog matches any, so a doubtful name counts as a read.
+    """
+    name = target.name.lower()
+    return any(
+        table is not target
+        and table.name.lower() == name
+        and all(
+            not table.text(key)
+            or not target.text(key)
+            or table.text(key).lower() == target.text(key).lower()
+            for key in ("db", "catalog")
+        )
+        for table in statement.find_all(exp.Table)
+    )
+
+
+def _replace_table_from_itself(create: exp.Create, target: exp.Table, dialect: str) -> list[str]:
+    """Statements that build the result of ``create`` beside ``target``, then give it that name."""
+    name = dialect.lower()
+    if name not in _RENAME_TO_QUALIFIERS and name not in ("doris", "starrocks"):
+        raise ValueError(
+            f"CREATE OR REPLACE TABLE {target.name} reads the table it replaces and no safe "
+            f"rewrite is known for dialect {dialect!r}"
+        )
+
+    old = target.copy()
+    identifier = exp.to_identifier(
+        f"{target.name}__bb_rebuild", quoted=target.this.args.get("quoted")
+    )
+    target.set("this", identifier)
+    statements = [create.sql(dialect)]
+    bare = exp.Table(this=identifier.copy()).sql(dialect)
+
+    if name == "doris":
+        # One atomic statement: the new table takes the name and the old one is dropped.
+        statements.append(
+            f"ALTER TABLE {old.sql(dialect)} REPLACE WITH TABLE {bare} PROPERTIES ('swap' = 'false')"
+        )
+    elif name == "starrocks":
+        # The swap is atomic and leaves the old rows under the new name.
+        statements.append(f"ALTER TABLE {old.sql(dialect)} SWAP WITH {bare}")
+        statements.append(exp.Drop(tables=[target.copy()], kind="TABLE").sql(dialect))
+    else:
+        renamed = exp.Table(this=old.this.copy())
+        for key in _RENAME_TO_QUALIFIERS[name]:
+            if old.args.get(key):
+                renamed.set(key, old.args[key].copy())
+        statements.append(exp.Drop(tables=[old], kind="TABLE", exists=True).sql(dialect))
+        statements.append(f"ALTER TABLE {target.sql(dialect)} RENAME TO {renamed.sql(dialect)}")
+
+    return statements
+
+
 def create_or_replace_table_to_drop_create(
     expression: E, dialect: str = "postgres", copy: bool = True
 ) -> exp.Expr:
-    """Rewrite ``CREATE OR REPLACE TABLE t AS q`` as ``DROP TABLE IF EXISTS t`` and ``CREATE TABLE t AS q``.
+    """Rewrite ``CREATE OR REPLACE TABLE t AS q`` for engines where it cannot be used.
 
-    PostgreSQL has no ``CREATE OR REPLACE TABLE``. The two statements are returned as one
-    ``Command`` holding both, separated by ``;``, written in ``dialect``, so apply this rewrite last and
-    run the pair in one transaction when readers must not see the table missing. Other statements, and a
-    ``CREATE TABLE`` without ``OR REPLACE`` or without a query, are returned unchanged.
+    When ``q`` does not read ``t`` the result is ``DROP TABLE IF EXISTS t`` and
+    ``CREATE TABLE t AS q``. When it does, dropping first would destroy the rows ``q`` reads, so
+    the result is built as ``t__bb_rebuild`` and takes the name afterwards: ``REPLACE WITH TABLE``
+    on Doris; ``SWAP WITH`` then a drop of the old rows on StarRocks; ``DROP TABLE`` then
+    ``RENAME TO`` on DuckDB, PostgreSQL, Redshift, SQLite, Spark, Databricks, Presto and Trino.
+    No statement drops anything before ``q`` has been read, and ``t__bb_rebuild`` is never dropped
+    before it is created: if a run stops part way, that table may hold the only copy of the rows,
+    and the next ``CREATE TABLE`` fails on it until someone has looked.
+
+    The statements are returned as one ``Command``, separated by ``;``, written in ``dialect``, so
+    apply this rewrite last, stop at the first statement that fails, and run them in one transaction
+    where readers must not see the table missing. Other statements, and a ``CREATE TABLE`` without
+    ``OR REPLACE`` or without a query, are returned unchanged.
 
     Args:
         expression: the expression to rewrite.
-        dialect: the dialect the two statements are written in.
+        dialect: the dialect the statements are written in.
         copy: rewrite a copy instead of mutating ``expression``.
 
     Returns:
-        The two statements as one expression, or ``expression``.
+        The statements as one expression, or ``expression``.
+
+    Raises:
+        ValueError: when ``q`` reads ``t`` and no safe form is known for ``dialect``.
     """
     if copy:
         expression = expression.copy()
@@ -1379,9 +1461,15 @@ def create_or_replace_table_to_drop_create(
         or expression.args.get("expression") is None
     ):
         return expression
-    drop = exp.Drop(tables=[expression.this.copy()], kind="TABLE", exists=True)
+    target = expression.this
+    if isinstance(target, exp.Schema):
+        target = target.this
     expression.set("replace", None)
-    statements = f"{drop.sql(dialect)}; {expression.sql(dialect)}"
+    if isinstance(target, exp.Table) and _reads_table(expression, target):
+        statements = "; ".join(_replace_table_from_itself(expression, target, dialect))
+    else:
+        drop = exp.Drop(tables=[expression.this.copy()], kind="TABLE", exists=True)
+        statements = f"{drop.sql(dialect)}; {expression.sql(dialect)}"
     return exp.Command(
         this=statements.split(" ", 1)[0], expression=" " + statements.split(" ", 1)[1]
     )
