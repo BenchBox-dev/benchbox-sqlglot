@@ -1,12 +1,13 @@
 {
   "acceptance": [
-    ".github/review-omp-config.yml is byte-identical to the approved overlay: review opus-5-6:medium then astra-6.3:medium then sol-6.2:high; plan opus-5-6:xhigh then astra-6.3:xhigh then sol-6.2:max; slow opus-5-6:max then astra-6.3:max then sol-6.2:max; default sonnet-5-6:high then sol-6.2:medium; smol gpt-6-luna:xhigh then sonnet-5-6:medium; no Google.",
-    "The pinned omp lists every model and effort, and an unchanged-policy load succeeds.",
-    "Merged with a SHIP. The first review afterwards names a 5.6 answering model, returns valid JSON and has full read coverage.",
-    "The held Astra draft #263 is closed with a note."
+    "Decision gate: BenchBox hosted-routes-20261220 has recorded refreshed grants and one correct answer from each of Opus 5.6, Sonnet 5.6 and GPT-6.3 Astra. Do not merge before that.",
+    "Verify: #272 merged with a SHIP on its exact head and green required checks.",
+    "Verify: every role and chain in the merged .github/review-omp-config.yml equals the approved chains.",
+    "Verify: the next ordinary medium or larger review is answered by a Claude 5.6 model with a valid verdict; record PR, run and model.",
+    "Guardrail: do not trigger extra reviews or force a fallback to obtain that evidence."
   ],
-  "blocked_reason": "Wait for the BenchBox hosted-routes-20261220 pilot to pass.",
-  "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.\n\n20 Dec baseline: isolated gateway-only omp 19.4.8 with current shared overlay and review-sqlglot scoped credential; exclude Anthropic for resolver, @review at 200k selected gpt-6.2-sol:high. Exact nonce 4210de34291b returned by openai-codex/gpt-6.2-sol, exit 0, stop. Additional review-ci @default gpt-6.2-sol:medium control 18637c945ad1 passed. Client receipts, not independent gateway logs or midrun failover. No route winner; no new grants. Qualification failed through 19.8.6; re-prove after pin changes.\n\n22 Dec 2026: retargeted from the Astra 6.3 evaluation, which stays held, to the approved Claude 5.6 chains. Guardrails: merge only with a hosted SHIP on the exact head and green required checks, using --match-head-commit (BenchBox: make pr-arm). Never bypass a gate, edit a ruleset, admin-merge or post an owner ruling. Contest a finding once with evidence; if it is maintained, make the smallest real fix and ask the owner only if there is none. Commit as Joe Harris with no agent trailers. No secrets, raw logs or host configuration in the tracker or PRs.",
+  "blocked_reason": "Merge waits for BenchBox hosted-routes-20261220 to refresh the gateway grants and prove the three new models.",
+  "context": "Owner choices, 20 Dec 2026: full A–D; latest stable compatible omp, never 19.4.9. Normal independent review, exact-head checks, no bypass or owner impersonation. Record checks and revision; stop on missing authority or evidence. No secrets or raw logs.\n\n20 Dec baseline: isolated gateway-only omp 19.4.8 with current shared overlay and review-sqlglot scoped credential; exclude Anthropic for resolver, @review at 200k selected gpt-6.2-sol:high. Exact nonce 4210de34291b returned by openai-codex/gpt-6.2-sol, exit 0, stop. Additional review-ci @default gpt-6.2-sol:medium control 18637c945ad1 passed. Client receipts, not independent gateway logs or midrun failover. No route winner; no new grants. Qualification failed through 19.8.6; re-prove after pin changes.\n\n22 Dec 2026: retargeted from the Astra 6.3 evaluation, which stays held, to the approved Claude 5.6 chains. Guardrails: merge only with a hosted SHIP on the exact head and green required checks, using --match-head-commit (BenchBox: make pr-arm). Never bypass a gate, edit a ruleset, admin-merge or post an owner ruling. Contest a finding once with evidence; if it is maintained, make the smallest real fix and ask the owner only if there is none. Commit as Joe Harris with no agent trailers. No secrets, raw logs or host configuration in the tracker or PRs.\n\n23 Dec 2026: the BenchBox pilot condition is replaced by the decision gate in the acceptance list. Guardrails: merge only with a hosted SHIP on the exact head and green required checks (Theseus, datagen, sqlglot: --match-head-commit; BenchBox: make pr-arm). Never bypass a gate, admin-merge, edit a ruleset or weaken a check. Post an owner ruling only where a finding disputes a choice the owner already made and brings no new evidence; fix or dispute everything else. On an empty model list, an unexpected answering model or an invalid verdict, stop and ask the owner; do not roll back without an answer. Commit as Joe Harris with no agent trailers. No credentials, account names or raw logs in trackers or PRs.",
   "decisions": [
     {
       "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
@@ -18,7 +19,7 @@
       "text": "Hosted 5.6 chains use Astra 6.3 as the first Codex fallback: review medium, plan xhigh, slow max, each followed by Sol 6.2 (high, max, max) for reviews above 144k tokens. This replaces the earlier hold on Astra 6.3 and ships in the same change as Claude 5.6."
     }
   ],
-  "description": "Copy the approved overlay. External gate: the BenchBox hosted-routes-20261220 pilot passed. Stop on invalid review JSON, missed required reads or an unexpected answering model. Rollback: restore the 5.5 overlay and keep the pin; 19.8.9 serves both.",
+  "description": "Merge #272, which copies the approved overlay. Approved chains: small gpt-6-luna:xhigh > sonnet-5-6:medium; medium sonnet-5-6:high > gpt-6.2-sol:medium; large opus-5-6:medium > gpt-6.3-astra:medium > gpt-6.2-sol:high; huge opus-5-6:xhigh > astra-6.3:xhigh > sol-6.2:max; max opus-5-6:max > astra-6.3:max > sol-6.2:max. No Google models.",
   "sessions": [
     {
       "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:70f385febff401d09f48911f",
@@ -74,6 +75,14 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "6c50ab87d93e49b49f0b807a9d04457f",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-23T20:25:09Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "7a8895cea14b447bab4c0b0e32fbab0e",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
