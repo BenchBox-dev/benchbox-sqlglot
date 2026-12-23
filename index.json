@@ -354,7 +354,7 @@
         "theseus-lock-0-3-10-20261222"
       ],
       "priority": "high",
-      "status": "blocked",
+      "status": "open",
       "title": "Pin omp 19.8.9 or later in benchbox-sqlglot"
     },
     "publish-patch-preimage-blobs-20261201": {
