@@ -641,6 +641,7 @@ def exact_decimal_quotients(
     copy: bool = True,
     *,
     decimal_scaled_integers: bool = False,
+    dialect: str = "",
 ) -> E:
     """Make ``CAST(x / y AS DECIMAL(p, s))`` exact on engines that divide decimals in ``DOUBLE``.
 
@@ -665,16 +666,28 @@ def exact_decimal_quotients(
     so the guard gives every engine NULL. Operands are exact to ``operand_scale`` decimals and,
     scaled, must fit ``HUGEINT``.
 
+    ``decimal_scaled_integers`` holds the scaled operands in ``DECIMAL(38, 0)`` for engines without
+    ``HUGEINT`` and divides an exact multiple of the divisor, cast to ``DECIMAL(76, 0)``. Trino and
+    Presto stop at 38 digits, where that quotient of two ``DECIMAL(38, 0)`` values is already exact,
+    so ``dialect`` ``trino``, ``presto`` or ``athena`` keeps 38: intermediate values that need more
+    digits make the engine raise an overflow rather than round.
+
     Args:
         expression: the expression to rewrite.
         operand_scale: decimals of each operand that take part in the division.
         copy: rewrite a copy instead of mutating ``expression``.
+        decimal_scaled_integers: use ``DECIMAL`` integers instead of ``HUGEINT``.
+        dialect: the write dialect, which limits the ``DECIMAL`` precision.
 
     Returns:
         The rewritten expression.
+
+    Raises:
+        ValueError: when the two scales leave a 38-digit dialect no digit for the quotient.
     """
     if copy:
         expression = expression.copy()
+    narrow = decimal_scaled_integers and _targets(dialect, ("athena", "presto", "trino"))
     integer_type = exp.DataType.build("DECIMAL(38, 0)" if decimal_scaled_integers else "INT128")
     casts = [
         node
@@ -684,6 +697,11 @@ def exact_decimal_quotients(
     # Children first, so a division inside an operand is rewritten before its parent copies it.
     for node in reversed(casts):
         scale = t.cast(int, _decimal_scale(node.to))
+        if narrow and operand_scale + scale >= 38:
+            raise ValueError(
+                f"An exact quotient at scale {scale} with operand_scale {operand_scale} needs more "
+                f"than the 38 decimal digits {dialect} has"
+            )
         quotient = node.this.unnest()
         dividend = _scaled_integer(quotient.this, operand_scale, integer_type)
         divisor = _scaled_integer(quotient.expression, operand_scale, integer_type)
@@ -719,7 +737,7 @@ def exact_decimal_quotients(
         if decimal_scaled_integers:
             remainder = exp.Mod(this=exp.paren(numerator.copy()), expression=denominator.copy())
             multiple = exp.Sub(this=exp.paren(numerator), expression=exp.paren(remainder))
-            wide_integer = exp.DataType.build("DECIMAL(76, 0)")
+            wide_integer = exp.DataType.build(f"DECIMAL({38 if narrow else 76}, 0)")
             rounded = exp.Div(
                 this=exp.Cast(this=multiple, to=wide_integer.copy()),
                 expression=exp.Cast(this=denominator, to=wide_integer),
@@ -948,7 +966,7 @@ def _frame_start(offset: exp.Expr, key: exp.Expr) -> exp.Expr | None:
 
 
 def range_windows_to_self_join(
-    expression: E, copy: bool = True, partition_null_safe: bool = True
+    expression: E, copy: bool = True, partition_null_safe: bool = True, dialect: str = ""
 ) -> E:
     """Rewrite ``RANGE BETWEEN <offset> PRECEDING AND CURRENT ROW`` windows as a self-join with ``GROUP BY``.
 
@@ -985,21 +1003,25 @@ def range_windows_to_self_join(
         partition_null_safe: match the ``PARTITION BY`` columns with ``IS NOT DISTINCT FROM``. ``False``
             writes ``=``, which engines such as PostgreSQL can hash or merge join; the result is the same
             when the partition columns are never ``NULL``. The ``ORDER BY`` key is not affected.
+        dialect: the write dialect. Spark and Databricks reject ``ROW_NUMBER() OVER ()``, so for
+            them the row ids are numbered ``OVER (ORDER BY NULL)``. Only ``cur.__rid`` is read,
+            to tell rows apart, so the order they are numbered in does not matter.
 
     Returns:
         The rewritten expression.
     """
     if copy:
         expression = expression.copy()
+    ordered_ids = _targets(dialect, ("databricks", "spark"))
     counter = 0
     for select in list(expression.find_all(exp.Select)):
-        if _rewrite_range_select(select, f"__w{counter}", partition_null_safe):
+        if _rewrite_range_select(select, f"__w{counter}", partition_null_safe, ordered_ids):
             counter += 1
     return expression
 
 
 def _rewrite_range_select(
-    select: exp.Select, cte_name: str, partition_null_safe: bool = True
+    select: exp.Select, cte_name: str, partition_null_safe: bool, ordered_ids: bool
 ) -> bool:
     from_ = select.args.get("from_")
     if (
