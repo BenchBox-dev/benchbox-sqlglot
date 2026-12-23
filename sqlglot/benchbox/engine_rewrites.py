@@ -1143,7 +1143,10 @@ def _rewrite_range_select(
             items.append(exp.alias_(plain, name) if name else plain)
 
     base = exp.select("*").from_(from_.this.copy())
-    base.select(exp.alias_(exp.Window(this=exp.RowNumber()), "__rid"), copy=False)
+    row_id = exp.Window(this=exp.RowNumber())
+    if ordered_ids:
+        row_id.set("order", exp.Order(expressions=[exp.Ordered(this=exp.null(), nulls_first=True)]))
+    base.select(exp.alias_(row_id, "__rid"), copy=False)
     if select.args.get("where"):
         base.set("where", select.args["where"].copy())
     rewritten_select = exp.select(*items).from_(
@@ -1442,6 +1445,89 @@ def _replace_table_from_itself(create: exp.Create, target: exp.Table, dialect: s
         statements.append(f"ALTER TABLE {target.sql(dialect)} RENAME TO {renamed.sql(dialect)}")
 
     return statements
+
+
+def try_cast_to_pattern_check(expression: E, copy: bool = True) -> E:
+    """Rewrite ``TRY_CAST(text AS BIGINT | DECIMAL(p, s))`` for PostgreSQL-family engines with patterns.
+
+    For CedarDB, which has no ``pg_input_is_valid`` (``try_cast_to_input_check`` uses it). Text is
+    accepted when it is, between optional whitespace, a signed plain number (``12``, ``-12.5``,
+    ``.5``) or one with an exponent of at most two digits (``1e3``). A fraction rounds half away
+    from zero at the target scale, as in DuckDB. Every other text, and a value that does not fit the
+    target, gives NULL: each ``CAST`` sees only text or numbers already checked, so none can raise.
+    Exponent forms are read through ``DOUBLE PRECISION`` and are exact only to its precision.
+    DuckDB's other spellings (``1_000``, ``0x1F``, ``inf``) give NULL.
+
+    Only ``TRY_CAST`` is rewritten, and ``x`` is read as text.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+
+    Raises:
+        ValueError: for a ``TRY_CAST`` to another type, or a ``DECIMAL`` without precision or above
+            36 digits, rather than leave a ``TRY_CAST`` that these dialects write as ``CAST``.
+    """
+    if copy:
+        expression = expression.copy()
+    for cast in reversed(list(expression.find_all(exp.TryCast))):
+        cast.replace(_pattern_checked_cast(cast.this, cast.args["to"]))
+    return expression
+
+
+def _pattern_checked_cast(operand: exp.Expr, target: exp.DataType) -> exp.Expr:
+    params = [int(param.name) for param in target.expressions]
+    if target.this == exp.DType.BIGINT:
+        digits, scale = 19, 0
+    elif target.this == exp.DType.DECIMAL and params and params[0] <= 36:
+        scale = params[1] if len(params) > 1 else 0
+        digits = params[0] - scale
+    else:
+        raise ValueError(f"TRY_CAST to {target.sql('postgres')} has no pattern check")
+
+    text = exp.cast(operand.copy(), exp.DType.TEXT)
+    whole = rf"(0+|0*[0-9]{{1,{digits}}})" if digits else "0+"
+    plain = rf"^\s*[+-]?({whole}(\.[0-9]*)?|\.[0-9]+)\s*$"
+    scientific = r"^\s*[+-]?([0-9]{1,38}(\.[0-9]{0,38})?|\.[0-9]{1,38})[eE][+-]?[0-9]{1,2}\s*$"
+    # Drops whitespace, a plus sign and the digits past the one that decides the rounding.
+    trimmed = exp.RegexpReplace(
+        this=text.copy(),
+        expression=exp.Literal.string(
+            rf"^\s*\+?(-?[0-9]*(\.[0-9]{{1,{scale + 1}}})?)\.?[0-9]*\s*$"
+        ),
+        replacement=exp.Literal.string(r"\1"),
+    )
+    # One whole digit more than the target, for a value that rounds up out of it.
+    wide = exp.DataType.build(f"DECIMAL({digits + scale + 2}, {scale + 1})")
+    double = exp.cast(text.copy(), exp.DType.DOUBLE)
+    in_range = exp.LT(
+        this=exp.Abs(this=double.copy()), expression=exp.Literal.number(f"1e{digits}")
+    )
+    number = exp.Case(
+        ifs=[
+            exp.If(
+                this=exp.RegexpLike(this=text.copy(), expression=exp.Literal.string(plain)),
+                true=exp.Cast(this=trimmed, to=wide.copy()),
+            ),
+            exp.If(
+                this=exp.RegexpLike(this=text, expression=exp.Literal.string(scientific)),
+                true=exp.Cast(this=exp.Case(ifs=[exp.If(this=in_range, true=double)]), to=wide),
+            ),
+        ]
+    )
+    rounded = exp.Round(this=number.copy(), decimals=exp.Literal.number(scale))
+    if target.this == exp.DType.BIGINT:
+        fits: exp.Expr = exp.Between(
+            this=rounded,
+            low=exp.Literal.number("-9223372036854775808"),
+            high=exp.Literal.number("9223372036854775807"),
+        )
+    else:
+        fits = exp.LT(this=exp.Abs(this=rounded), expression=exp.Literal.number("1" + "0" * digits))
+    return exp.Cast(this=exp.Case(ifs=[exp.If(this=fits, true=number)]), to=target.copy())
 
 
 def create_or_replace_table_to_drop_create(
