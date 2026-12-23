@@ -1,6 +1,6 @@
 {
   "acceptance": [
-    ".github/review-omp-config.yml is byte-identical to the approved overlay: review opus-5-6:medium, plan opus-5-6:xhigh, slow opus-5-6:max, default sonnet-5-6:high, smol gpt-6-luna:xhigh, with GPT-6.2 fallbacks and no Google.",
+    ".github/review-omp-config.yml is byte-identical to the approved overlay: review opus-5-6:medium then astra-6.3:medium then sol-6.2:high; plan opus-5-6:xhigh then astra-6.3:xhigh then sol-6.2:max; slow opus-5-6:max then astra-6.3:max then sol-6.2:max; default sonnet-5-6:high then sol-6.2:medium; smol gpt-6-luna:xhigh then sonnet-5-6:medium; no Google.",
     "The pinned omp lists every model and effort, and an unchanged-policy load succeeds.",
     "Merged with a SHIP. The first review afterwards names a 5.6 answering model, returns valid JSON and has full read coverage.",
     "The held Astra draft #263 is closed with a note."
@@ -66,6 +66,14 @@
       "client": "omp-coding-agent",
       "op": "decide",
       "op_id": "6e388f9b97d044ef811fc7549e0e9edd",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-23T00:33:42Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "6c50ab87d93e49b49f0b807a9d04457f",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
