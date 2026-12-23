@@ -2,8 +2,10 @@ import unittest
 import uuid
 
 from sqlglot import exp, parse_one
-from sqlglot.benchbox.compat import inline_select_aliases
+from sqlglot.benchbox.compat import filtered_aggregates_to_conditional, inline_select_aliases
 from sqlglot.benchbox.engine_rewrites import (
+    cast_concat_operands_to_text,
+    cast_time_to_text,
     cast_compared_dates,
     create_or_replace_table_to_drop_create,
     drop_temporary_view,

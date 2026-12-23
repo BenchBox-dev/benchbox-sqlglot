@@ -264,6 +264,14 @@ def _filtered_aggregate(node: exp.Filter, dialect: DialectType) -> exp.Expr:
         )
     else:
         aggregate.set("this", exp.If(this=condition, true=value.copy(), false=exp.Null()))
+        key = aggregate.args.get("expression")
+        if isinstance(aggregate, (exp.ArgMax, exp.ArgMin)) and key is not None:
+            # The key too, or an excluded row with the largest key still wins. DuckDB also skips a
+            # row whose value is NULL, so such a row gets no key either.
+            usable = exp.and_(
+                condition.copy(), exp.Not(this=exp.Is(this=value.copy(), expression=exp.Null()))
+            )
+            aggregate.set("expression", exp.If(this=usable, true=key.copy(), false=exp.Null()))
     return aggregate
 
 
@@ -283,7 +291,8 @@ def filtered_aggregates_to_conditional(
       and ``maxOrNullIf``, which keep the NULL of an empty input. Any other aggregate raises
       ``NotImplementedError``.
     * every other dialect: ``agg(IF(cond, x, NULL))``, and ``COUNT(*)`` becomes
-      ``COUNT(IF(cond, 1, NULL))``.
+      ``COUNT(IF(cond, 1, NULL))``. ``MAX_BY(x, key)`` and ``MIN_BY(x, key)`` also become
+      ``IF(cond AND x IS NOT NULL, key, NULL)`` in their ordering key, so an excluded row cannot win.
 
     Args:
         expression: the expression to rewrite.
