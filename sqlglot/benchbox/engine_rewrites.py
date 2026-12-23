@@ -1384,6 +1384,10 @@ _RENAME_TO_QUALIFIERS: dict[str, tuple[str, ...]] = {
     "postgres": (),
     "redshift": (),
     "sqlite": (),
+    # An unqualified name means the current schema, so both qualifiers are kept; a catalog is allowed:
+    # https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-alter-table
+    # ("For Unity Catalog tables, the to_table_name must be within the same catalog as table_name.
+    # For other tables, the to_table_name must be within the same schema as table_name.")
     "databricks": ("db", "catalog"),
     "spark": ("db",),
     "presto": ("db", "catalog"),
