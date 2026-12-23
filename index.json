@@ -222,6 +222,13 @@
       "status": "blocked",
       "title": "Switch benchbox-sqlglot hosted reviews to Claude 5.6"
     },
+    "join-subquery-hoist-disposition-20261223": {
+      "claim": null,
+      "needs": [],
+      "priority": "low",
+      "status": "open",
+      "title": "Decide what to do with the unmerged rewrite that hoists correlated subqueries out of join conditions"
+    },
     "local-mypy-parity-with-ci-python39-20261203": {
       "claim": null,
       "needs": [],

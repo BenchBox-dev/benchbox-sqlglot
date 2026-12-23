@@ -1,0 +1,21 @@
+{
+  "acceptance": [
+    "The search for a failing query is recorded with the commands, engine version and result.",
+    "Either the rewrite is merged with a test that fails without it on a real engine and is adopted by BenchBox, or the owner's approval to discard it is recorded and the branch and worktree are gone.",
+    "If released, a rendered-SQL comparison shows no change for engines that do not opt in."
+  ],
+  "description": "## Problem\nLocal branch feat/hoist-join-correlated-subqueries (4ba561912, about 13 days old on 2026-12-23) adds hoist_join_correlated_subqueries: 187 added lines in 5 files, with unit and engine tests. DataFusion rejects a correlated scalar subquery in JOIN ... ON, and this moves it to WHERE for inner joins. It has no pull request, is not on the remote, and is not in fork main at 30.41.0.5. It exists only on one machine, in worktree sqlglot.wt-join-subquery-hoist.\n\n## Expected outcome\nThe rewrite is either released because a real query needs it, or deliberately discarded.\n\n## Change\n1. Find a BenchBox query that still fails on a supported engine for this reason on 30.41.0.5 or newer. Check the DataFusion TPC-DI SQL first, since that is what the branch's engine tests cover.\n2. If one exists: rebase, extend the tests to that query, and take it through the normal fork PR and release.\n3. If none exists: ask the owner to approve deleting the branch and worktree.\n\n## Decision gates\n- No failing real query means no release; speculative rewrites are not carried.\n- Deleting the branch or worktree needs the owner's approval, because no other copy exists.\n- If fork main already handles the query another way, treat the branch as superseded and name what replaced it.\n\n## Guardrails\n- Work in a linked worktree. Commit as Joe Harris <joeharris76@gmail.com>, stage paths explicitly, end subjects with the model suffix.\n- Keep the branch's limits: outer, NATURAL and RIGHT or FULL-followed joins stay untouched.\n- Merge only on the hosted review-gate and green CI. Never post Stand-in review, Review adjudication or Review backoff reset.\n- Existing dialect output must not change; prove it with the rendered-SQL comparison used for recent releases.",
+  "links": [
+    "sqlglot/benchbox/subqueries.py"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:350637c2ef317a2e8d9c0f4d",
+      "at": "2026-12-23T13:54:47Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "e89c2621ecb74e4fa44746905ac41975",
+      "session_id": "8697e09fda6c4f1bbed541fdca69e4b0"
+    }
+  ]
+}
