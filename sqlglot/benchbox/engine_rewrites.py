@@ -1540,6 +1540,57 @@ def _pattern_checked_cast(operand: exp.Expr, target: exp.DataType) -> exp.Expr:
     return exp.Cast(this=exp.Case(ifs=[exp.If(this=fits, true=rounded.copy())]), to=target.copy())
 
 
+def cast_time_to_text(expression: E, copy: bool = True) -> E:
+    """Rewrite ``CAST(x AS TIME)`` as the text ``HH:MM:SS`` of ``x``, for engines that store times as text.
+
+    Where a table holds its ``TIME`` column as a string (StarRocks, Doris, Spark), comparing it with
+    ``CAST(x AS TIME)`` fails or silently matches nothing: Spark has no ``TIME`` and casts to a
+    timestamp. ``x`` must be a date-time value. Fractions of a second are dropped.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for cast in reversed(list(expression.find_all(exp.Cast))):
+        if cast.args["to"].this == exp.DType.TIME and not cast.this.is_string:
+            replacement = exp.TimeToStr(this=cast.this, format=exp.Literal.string("%H:%M:%S"))
+            if cast is expression:
+                return replacement  # type: ignore[return-value]
+            cast.replace(replacement)
+    return expression
+
+
+def cast_concat_operands_to_text(expression: E, copy: bool = True) -> E:
+    """Cast every operand of ``CONCAT`` that is not a string literal to text.
+
+    DuckDB's ``CONCAT`` takes any type and skips NULLs, which other dialects write as
+    ``COALESCE(x, '')``. Spark's ANSI mode then casts ``''`` to the type of ``x`` and fails for a
+    number or a date. Casting ``x`` first leaves a string unchanged.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    # Innermost first, so that copying an outer operand carries the casts already made inside it.
+    for concat in reversed(list(expression.find_all(exp.Concat))):
+        for operand in list(concat.expressions):
+            if not operand.is_string and not (
+                isinstance(operand, exp.Cast) and operand.args["to"].this in exp.DataType.TEXT_TYPES
+            ):
+                operand.replace(exp.cast(operand.copy(), exp.DType.TEXT, copy=False))
+    return expression
+
+
 def create_or_replace_table_to_drop_create(
     expression: E, dialect: str = "postgres", copy: bool = True
 ) -> exp.Expr:

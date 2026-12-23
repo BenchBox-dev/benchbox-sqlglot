@@ -117,7 +117,11 @@ The adapter rewrites in the same module are:
   each table to its columns in order. Each target row must match at most one source row (as an `UPDATE ... FROM`
   requires), `FROM`-source columns must be qualified by their alias, and the rebuilt table carries no constraints
   or defaults; `RETURNING`, `ORDER BY`, `LIMIT`, tuple assignments, a correlated `IN` subquery or one that tests
-  source columns raise `ValueError`. Other statements are returned unchanged.
+  source columns raise `ValueError`. Other statements are returned unchanged. `dialect="doris"` names the column of an
+  `IN` subquery inside it, because Doris rejects `AS __s(__k)`.
+- `cast_time_to_text(expression)` (in `engine_rewrites`) writes `CAST(x AS TIME)` as the `HH:MM:SS` text of a date-time
+  `x`, for engines whose `TIME` columns are strings. `cast_concat_operands_to_text(expression)` casts every `CONCAT`
+  operand that is not a string literal to text, which Spark's ANSI mode needs.
 - `nullif_zero_divisors(expression, columns)` turns `a / CAST(pmc AS DECIMAL(15, 4))` into
   `a / NULLIF(CAST(pmc AS DECIMAL(15, 4)), 0)` for every division whose divisor is, once parentheses and casts are
   removed, a column named in `columns` (TPC-DS Q90 passes `["pmc"]`). PostgreSQL, ClickHouse and SQL Server fail on a
@@ -303,7 +307,8 @@ every gate (which columns, which alias, which keys) to the caller and returns a 
 - `filtered_aggregates_to_conditional(expression, dialect, windows_only=False)` removes `FILTER
   (WHERE ...)`: `COUNTIF` and `agg(IF(cond, x, NULL))` for `bigquery`, `countIf`, `uniqExactIf` and
   the `...OrNullIf` combinators for `clickhouse` (other aggregates raise `NotImplementedError`),
-  `agg(IF(cond, x, NULL))` for everything else; `windows_only=True` leaves ordinary aggregates alone. The
+  `agg(IF(cond, x, NULL))` for everything else (the ordering key of `MAX_BY`/`MIN_BY` is made conditional
+  too, so an excluded row cannot win); `windows_only=True` leaves ordinary aggregates alone. The
   BigQuery generator already writes this form without a rewrite.
 - `drop_literal_row_source(expression, alias)` removes the one-row `(SELECT 1) AS alias` source from a
   `SELECT` that never reads it, leaving a `FROM`-less `SELECT 0 AS r WHERE FALSE`. The inner `SELECT`

@@ -881,6 +881,7 @@ def update_to_rebuild(
     expression: E,
     columns: t.Mapping[str, t.Mapping[str, str | None] | t.Sequence[str]],
     copy: bool = True,
+    dialect: str = "",
 ) -> E:
     """Rewrite an ``UPDATE`` into ``CREATE OR REPLACE TABLE ... AS SELECT`` of the whole table.
 
@@ -912,6 +913,8 @@ def update_to_rebuild(
         expression: the expression to rewrite.
         columns: table name (case-insensitive) to its columns, in table order.
         copy: rewrite a copy instead of mutating ``expression``.
+        dialect: the write dialect. Doris rejects a column list on a derived table's alias
+            (``AS __s(__k)``), so for ``doris`` the subquery names its own column instead.
 
     Returns:
         The ``CREATE OR REPLACE TABLE`` statement, or ``expression`` for any other statement.
@@ -1001,15 +1004,21 @@ def update_to_rebuild(
             if column.table and column.table.lower() == target_alias.lower():
                 raise ValueError("IN subquery must not be correlated with the target")
         alias = f"__in{len(in_joins)}"
+        source = inner.copy()
+        source_columns = [exp.to_identifier("__k")]
+        if dialect.lower() == "doris":
+            if source.is_star:
+                raise ValueError("IN subquery must name its column, not select *")
+            projection = source.expressions[0]
+            projection.replace(exp.alias_(projection.unalias().copy(), "__k"))
+            source_columns = []
         values = (
             exp.select(exp.alias_(exp.true(), "__m"), "__k")
             .distinct()
             .from_(
                 exp.Subquery(
-                    this=inner.copy(),
-                    alias=exp.TableAlias(
-                        this=exp.to_identifier("__s"), columns=[exp.to_identifier("__k")]
-                    ),
+                    this=source,
+                    alias=exp.TableAlias(this=exp.to_identifier("__s"), columns=source_columns),
                 )
             )
             .where(exp.column("__k").is_(exp.null()).not_())
