@@ -1,6 +1,15 @@
 {
   "batches": {},
   "items": {
+    "adopt-shared-review-config-20261223": {
+      "claim": null,
+      "needs": [
+        "hosted-routes-20261220"
+      ],
+      "priority": "high",
+      "status": "open",
+      "title": "Move benchbox-sqlglot to the new Theseus release and the shared review setting"
+    },
     "annotated-translation-patch-inventory-20261128": {
       "claim": null,
       "needs": [],

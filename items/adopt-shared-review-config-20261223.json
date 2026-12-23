@@ -1,0 +1,21 @@
+{
+  "acceptance": [
+    "Decision gate: Theseus release-review-fixes-20261223 and BenchBox adopt-shared-review-config-20261223 are done.",
+    "Verify: before merging, the resolved models, chains, omp version and digests equal BenchBox develop.",
+    "Verify: no local overlay or omp pin remains, and nothing still refers to the deleted file.",
+    "Verify: after merging, one gate and one review sweep pass, and one ordinary review records the BenchBox commit it used and a valid verdict.",
+    "Guardrail: adopt one repository first (Theseus) and confirm its review before merging the next. On failure stop and ask the owner."
+  ],
+  "context": "Guardrails: merge only with a hosted SHIP on the exact head and green required checks (Theseus, datagen, sqlglot: --match-head-commit; BenchBox: make pr-arm). Never bypass a gate, admin-merge, edit a ruleset or weaken a check. Post an owner ruling only where a finding disputes a choice the owner already made and brings no new evidence; fix or dispute everything else. On an empty model list, an unexpected answering model or an invalid verdict, stop and ask the owner; do not roll back without an answer. Commit as Joe Harris with no agent trailers. No credentials, account names or raw logs in trackers or PRs.",
+  "description": "In one PR, or two if the gate requires the lock first, update the Theseus lock, name BenchBox develop as the shared source, and delete the local overlay and omp section.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-23T20:25:52Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "39110949f234489d9cf29907a87386d6",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    }
+  ]
+}
