@@ -1075,6 +1075,250 @@ class TestExactQuotientsWithin38Digits(unittest.TestCase):
                     self.assertEqual(None if value is None else str(value), expected)
 
 
+class EngineTables:
+    """Run statements in a database of their own on a MySQL-wire engine."""
+
+    def database(self, engine):
+        name = f"gaps_{uuid.uuid4().hex}"
+        with engines.connect(engine) as conn:
+            conn.execute(f"CREATE DATABASE {name}")
+        self.addCleanup(self.drop_database, engine, name)
+        return name
+
+    def drop_database(self, engine, name):
+        with engines.connect(engine) as conn:
+            conn.execute(f"DROP DATABASE {name} FORCE")
+
+    def create(self, conn, table, columns, values):
+        key = columns.split()[0]
+        conn.execute(
+            f"CREATE TABLE {table} ({columns}) DUPLICATE KEY ({key}) "
+            f"DISTRIBUTED BY HASH ({key}) BUCKETS 1 PROPERTIES ('replication_num' = '1')"
+        )
+        conn.execute(f"INSERT INTO {table} VALUES {values}")
+
+
+class TestFilteredMaxByOrderingKey(EngineTables, unittest.TestCase):
+    """An excluded row must not win because it holds the largest key."""
+
+    SQL = (
+        "SELECT t_id, "
+        "arg_max(t_dts, cdc_dsn) FILTER (WHERE t_st_id IN ('CMPT', 'CNCL')) AS close_ts, "
+        "arg_min(t_dts, cdc_dsn) FILTER (WHERE t_st_id IN ('CMPT', 'CNCL')) AS first_ts "
+        "FROM {table} GROUP BY t_id"
+    )
+    COLUMNS = "t_id INT, t_dts VARCHAR(20), cdc_dsn INT, t_st_id VARCHAR(4)"
+    # 1: the excluded rows hold the largest and smallest keys. 2: a NULL key. 3: a NULL value
+    # holds the extreme keys. 4: no row passes the filter.
+    ROWS = (
+        "(1, 'low-excluded', 1, 'SBMT'), (1, 'kept-a', 2, 'CMPT'), (1, 'kept-b', 3, 'CNCL'), "
+        "(1, 'high-excluded', 4, 'SBMT'), "
+        "(2, 'null-key', NULL, 'CMPT'), (2, 'keyed', 5, 'CMPT'), "
+        "(3, NULL, 1, 'CMPT'), (3, 'middle', 2, 'CMPT'), (3, NULL, 3, 'CMPT'), "
+        "(4, 'pending', 1, 'SBMT')"
+    )
+    EXPECTED = [
+        (1, "kept-b", "kept-a"),
+        (2, "keyed", "keyed"),
+        (3, "middle", "middle"),
+        (4, None, None),
+    ]
+
+    def rewritten(self, dialect, table):
+        tree = parse_one(self.SQL.format(table=table), read="duckdb")
+        return filtered_aggregates_to_conditional(tree, dialect=dialect).sql(dialect)
+
+    def test_the_key_of_an_excluded_row_is_null(self):
+        for dialect in ("starrocks", "doris"):
+            with self.subTest(dialect):
+                self.assertIn(
+                    "MAX_BY(IF(t_st_id IN ('CMPT', 'CNCL'), t_dts, NULL), "
+                    "IF(t_st_id IN ('CMPT', 'CNCL') AND NOT t_dts IS NULL, cdc_dsn, NULL))",
+                    self.rewritten(dialect, "t"),
+                )
+
+    @engines.requires_engine("duckdb")
+    def test_matches_duckdb_filter(self):
+        with engines.connect("duckdb") as conn:
+            conn.execute(f"CREATE TABLE t ({self.COLUMNS})")
+            conn.execute(f"INSERT INTO t VALUES {self.ROWS}")
+            for sql in (self.SQL.format(table="t"), self.rewritten("duckdb", "t")):
+                self.assertEqual(sorted(conn.execute(sql)), self.EXPECTED)
+
+    def check_on(self, engine):
+        table = f"{self.database(engine)}.TradeRaw"
+        with engines.connect(engine) as conn:
+            self.create(conn, table, self.COLUMNS, self.ROWS)
+            self.assertEqual(sorted(conn.execute(self.rewritten(engine, table))), self.EXPECTED)
+
+    @engines.requires_engine("starrocks")
+    def test_on_starrocks(self):
+        self.check_on("starrocks")
+
+    @engines.requires_engine("doris")
+    def test_on_doris(self):
+        self.check_on("doris")
+
+
+class TestTimeAsText(EngineTables, unittest.TestCase):
+    """``DimTime.TimeValue`` is a string where the engine has no storable ``TIME``."""
+
+    SQL = (
+        "SELECT t.t_id, ct.SK_TimeID FROM {trades} AS t "
+        "JOIN {times} AS ct ON ct.TimeValue = CAST(t.create_ts AS TIME)"
+    )
+    TIMES = "(0, '00:00:00'), (3723, '01:02:03'), (86399, '23:59:59')"
+    TRADES = "(1, '2020-01-02 01:02:03'), (2, '2020-01-02 23:59:59'), (3, '2020-01-02 00:00:00')"
+    EXPECTED = [(1, 3723), (2, 86399), (3, 0)]
+
+    def rewritten(self, dialect, trades="trades", times="times"):
+        tree = parse_one(self.SQL.format(trades=trades, times=times), read="duckdb")
+        return cast_time_to_text(tree).sql(dialect)
+
+    def test_no_cast_to_time_or_timestamp_is_left(self):
+        for dialect in ("spark", "starrocks", "doris"):
+            with self.subTest(dialect):
+                sql = self.rewritten(dialect)
+                self.assertIn("DATE_FORMAT(t.create_ts, ", sql)
+                self.assertNotIn("CAST(", sql)
+
+    def test_other_casts_and_time_literals_are_untouched(self):
+        sql = "SELECT CAST('10:00:00' AS TIME), CAST(a AS TIMESTAMP), CAST(a AS DATE) FROM t"
+        self.assertEqual(
+            cast_time_to_text(parse_one(sql, read="duckdb")).sql("duckdb"),
+            parse_one(sql, read="duckdb").sql("duckdb"),
+        )
+
+    def check_on(self, engine):
+        database = self.database(engine)
+        trades, times = f"{database}.trades", f"{database}.DimTime"
+        with engines.connect(engine) as conn:
+            self.create(conn, times, "SK_TimeID INT, TimeValue VARCHAR(16)", self.TIMES)
+            self.create(conn, trades, "t_id INT, create_ts DATETIME", self.TRADES)
+            self.assertEqual(
+                sorted(conn.execute(self.rewritten(engine, trades, times))), self.EXPECTED
+            )
+
+    @engines.requires_engine("starrocks")
+    def test_on_starrocks(self):
+        self.check_on("starrocks")
+
+    @engines.requires_engine("doris")
+    def test_on_doris(self):
+        self.check_on("doris")
+
+    @engines.requires_engine("pyspark")
+    def test_on_spark(self):
+        suffix = uuid.uuid4().hex
+        trades, times = f"trades_{suffix}", f"dimtime_{suffix}"
+        with engines.connect("pyspark") as conn:
+            conn.execute(f"CREATE TABLE {times} (SK_TimeID INT, TimeValue STRING) USING parquet")
+            conn.execute(f"CREATE TABLE {trades} (t_id INT, create_ts TIMESTAMP) USING parquet")
+            try:
+                conn.execute(f"INSERT INTO {times} VALUES {self.TIMES}")
+                typed = self.TRADES.replace("'2020", "TIMESTAMP '2020")
+                conn.execute(f"INSERT INTO {trades} VALUES {typed}")
+                rows = conn.execute(self.rewritten("spark", trades, times))
+                self.assertEqual(sorted(rows), self.EXPECTED)
+            finally:
+                conn.execute(f"DROP TABLE {times}")
+                conn.execute(f"DROP TABLE {trades}")
+
+
+class TestConcatOfNonTextOnSpark(unittest.TestCase):
+    SQL = (
+        "SELECT concat('C_ID = ', customerid, ', C_TIER = ', tier, ', C_DOB = ', dob) FROM {table}"
+    )
+
+    def rewritten(self, table="c"):
+        tree = parse_one(self.SQL.format(table=table), read="duckdb")
+        return cast_concat_operands_to_text(tree).sql("spark")
+
+    def test_operands_are_cast_once_and_literals_are_left(self):
+        sql = self.rewritten()
+        self.assertIn("COALESCE(CAST(tier AS STRING), '')", sql)
+        self.assertNotIn("CAST('C_ID", sql)
+        once = cast_concat_operands_to_text(parse_one(self.SQL.format(table="c"), read="duckdb"))
+        self.assertEqual(cast_concat_operands_to_text(once).sql("spark"), sql)
+
+    @engines.requires_engine("pyspark")
+    def test_under_ansi_mode(self):
+        table = f"customers_{uuid.uuid4().hex}"
+        with engines.connect("pyspark") as conn:
+            ((previous,),) = [(row[1],) for row in conn.execute("SET spark.sql.ansi.enabled")]
+            conn.execute("SET spark.sql.ansi.enabled=true")
+            conn.execute(
+                f"CREATE TABLE {table} (customerid BIGINT, tier INT, dob DATE) USING parquet"
+            )
+            try:
+                conn.execute(f"INSERT INTO {table} VALUES (7, NULL, DATE '1900-01-02')")
+                self.assertEqual(
+                    conn.execute(self.rewritten(table)),
+                    [("C_ID = 7, C_TIER = , C_DOB = 1900-01-02",)],
+                )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+                conn.execute(f"SET spark.sql.ansi.enabled={previous}")
+
+
+class TestRebuildWithInSubquery(EngineTables, unittest.TestCase):
+    """The incremental ``DimCustomer`` expiry, whose ``IN`` subquery Doris rejected."""
+
+    UPDATE = (
+        "UPDATE {customers} SET IsCurrent = false, "
+        "EndDate = (SELECT batchdate FROM {batches} WHERE batchid = 2) "
+        "WHERE IsCurrent AND CustomerID IN (SELECT customerid FROM {changes})"
+    )
+    COLUMNS = {"DimCustomer": {"CustomerID": "INT", "IsCurrent": "BOOLEAN", "EndDate": "DATE"}}
+
+    def statements(self, dialect, customers="DimCustomer", batches="BatchDate", changes="changes"):
+        sql = self.UPDATE.format(customers=customers, batches=batches, changes=changes)
+        rebuilt = update_to_rebuild(
+            parse_one(sql, read="duckdb"), columns=self.COLUMNS, dialect=dialect
+        )
+        return create_or_replace_table_to_drop_create(rebuilt, dialect=dialect).sql(dialect)
+
+    def test_doris_names_the_column_inside_the_subquery(self):
+        self.assertNotIn("__s(__k)", self.statements("doris"))
+        self.assertIn("SELECT customerid AS __k FROM changes", self.statements("doris"))
+        self.assertIn("AS __s(__k)", self.statements("starrocks"))
+
+    def check_on(self, engine):
+        database = self.database(engine)
+        names = {
+            "customers": f"{database}.DimCustomer",
+            "batches": f"{database}.BatchDate",
+            "changes": f"{database}.changes",
+        }
+        with engines.connect(engine) as conn:
+            self.create(
+                conn,
+                names["customers"],
+                "CustomerID INT, IsCurrent BOOLEAN, EndDate DATE",
+                "(1, true, '9999-12-31'), (2, true, '9999-12-31'), (3, false, '2001-01-01')",
+            )
+            self.create(conn, names["batches"], "batchid INT, batchdate DATE", "(2, '2020-05-05')")
+            self.create(conn, names["changes"], "customerid INT", "(1), (1), (3), (NULL)")
+            for statement in self.statements(engine, **names).split("; "):
+                conn.execute(statement)
+            rows = conn.execute(
+                f"SELECT CustomerID, IsCurrent, CAST(EndDate AS VARCHAR) "
+                f"FROM {names['customers']} ORDER BY CustomerID"
+            )
+        self.assertEqual(
+            [(key, bool(current), end) for key, current, end in rows],
+            [(1, False, "2020-05-05"), (2, True, "9999-12-31"), (3, False, "2001-01-01")],
+        )
+
+    @engines.requires_engine("starrocks")
+    def test_on_starrocks(self):
+        self.check_on("starrocks")
+
+    @engines.requires_engine("doris")
+    def test_on_doris(self):
+        self.check_on("doris")
+
+
 class TestSparkRewrites(unittest.TestCase):
     INSERT_SQL = "INSERT INTO d (a, b) WITH c AS (SELECT 1 AS a, 2 AS b) SELECT a, b FROM c"
     EXPECTED = "INSERT INTO d (a, b) WITH c AS (SELECT 1 AS a, 2 AS b) SELECT a, b FROM c"
