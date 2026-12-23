@@ -808,7 +808,12 @@ class TestRebuildOfATableFromItself(unittest.TestCase):
         )
 
     def test_rename_keeps_the_qualifiers_the_engine_accepts(self):
-        for dialect, renamed in (("postgres", "t"), ("presto", "s.t"), ("spark", "s.t")):
+        for dialect, renamed in (
+            ("postgres", "t"),
+            ("presto", "s.t"),
+            ("spark", "s.t"),
+            ("databricks", "s.t"),
+        ):
             with self.subTest(dialect):
                 _, drop, rename = self.rebuild(dialect, table="s.t").split("; ")
                 self.assertEqual(drop, "DROP TABLE IF EXISTS s.t")
@@ -863,6 +868,10 @@ class TestRebuildOfATableFromItself(unittest.TestCase):
                 )
             finally:
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
+
+    @engines.requires_engine("sqlite")
+    def test_rows_survive_on_sqlite(self):
+        self.check_on("sqlite", "t", "CREATE TABLE t (id INT, amount INT)")
 
     @engines.requires_engine("duckdb")
     def test_rows_survive_on_duckdb(self):
