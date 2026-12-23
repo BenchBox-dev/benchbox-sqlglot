@@ -1581,7 +1581,8 @@ def cast_concat_operands_to_text(expression: E, copy: bool = True) -> E:
     """
     if copy:
         expression = expression.copy()
-    for concat in list(expression.find_all(exp.Concat)):
+    # Innermost first, so that copying an outer operand carries the casts already made inside it.
+    for concat in reversed(list(expression.find_all(exp.Concat))):
         for operand in list(concat.expressions):
             if not operand.is_string and not (
                 isinstance(operand, exp.Cast) and operand.args["to"].this in exp.DataType.TEXT_TYPES

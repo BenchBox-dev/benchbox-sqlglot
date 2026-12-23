@@ -1241,15 +1241,21 @@ class TestConcatOfNonTextOnSpark(unittest.TestCase):
         once = cast_concat_operands_to_text(parse_one(self.SQL.format(table="c"), read="duckdb"))
         self.assertEqual(cast_concat_operands_to_text(once).sql("spark"), sql)
 
+    def test_operands_of_a_nested_concat_are_cast(self):
+        tree = parse_one("SELECT concat('a', upper(concat(n, 'b'))) FROM t", read="duckdb")
+        self.assertIn(
+            "COALESCE(CAST(n AS STRING), '')", cast_concat_operands_to_text(tree).sql("spark")
+        )
+
     @engines.requires_engine("pyspark")
     def test_under_ansi_mode(self):
         table = f"customers_{uuid.uuid4().hex}"
         with engines.connect("pyspark") as conn:
             ((previous,),) = [(row[1],) for row in conn.execute("SET spark.sql.ansi.enabled")]
-            conn.execute("SET spark.sql.ansi.enabled=true")
             conn.execute(
                 f"CREATE TABLE {table} (customerid BIGINT, tier INT, dob DATE) USING parquet"
             )
+            conn.execute("SET spark.sql.ansi.enabled=true")
             try:
                 conn.execute(f"INSERT INTO {table} VALUES (7, NULL, DATE '1900-01-02')")
                 self.assertEqual(
