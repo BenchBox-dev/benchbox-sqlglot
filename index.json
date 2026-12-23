@@ -366,9 +366,9 @@
     },
     "omp-stable-pin-20261220": {
       "claim": {
-        "expires_at": "2026-12-24T07:07:24Z",
-        "generation": "1d3af773b2944e37bc5dcd90f4e46b1c",
-        "renewals": 0,
+        "expires_at": "2026-12-24T20:27:41Z",
+        "generation": "542b8d889f884d5399b3690107fe19cd",
+        "renewals": 1,
         "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3"
       },
       "needs": [
