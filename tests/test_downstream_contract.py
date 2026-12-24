@@ -12,7 +12,7 @@ REVIEW_CALLERS = {"review-verdict.yml": "review.yml", "review-gate.yml": "gate.y
 REVIEW_CALLER_JOBS = {("review-verdict.yml", "verdict"), ("review-gate.yml", "gate")}
 REVIEW_SECRETS = {
     "review-verdict.yml": {
-        "REVIEW_APP_ID",
+        "REVIEW_CLIENT_ID",
         "REVIEW_APP_PRIVATE_KEY",
         "REVIEW_GATEWAY_TOKEN",
         "REVIEW_GATEWAY_URL",
@@ -21,7 +21,7 @@ REVIEW_SECRETS = {
         "TYPESAFE_API_KEY",
         "OPENAI_API_KEY",
     },
-    "review-gate.yml": {"REVIEW_APP_ID", "REVIEW_APP_PRIVATE_KEY"},
+    "review-gate.yml": {"REVIEW_CLIENT_ID", "REVIEW_APP_PRIVATE_KEY"},
 }
 
 

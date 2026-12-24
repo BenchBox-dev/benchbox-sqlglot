@@ -48,7 +48,7 @@ jobs:
       gated_base: main
       policy_path: .github/review.yml
     secrets:
-      REVIEW_APP_ID: ${{ secrets.REVIEW_APP_ID }}
+      REVIEW_CLIENT_ID: ${{ secrets.REVIEW_CLIENT_ID }}
       REVIEW_APP_PRIVATE_KEY: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
 
   posting-check:
