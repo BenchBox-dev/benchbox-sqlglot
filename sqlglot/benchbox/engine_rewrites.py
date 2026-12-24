@@ -994,6 +994,82 @@ def interval_range_frames_to_day_offsets(expression: E, copy: bool = True) -> E:
     """
     if copy:
         expression = expression.copy()
+    for spec, order, months, days in _calendar_preceding_frames(expression):
+        if months <= 0 or not days or -days > 28 * months:
+            continue
+        key = order.this
+        start = _frame_start(spec.args["start"], key)
+        if start is None:
+            continue
+        span = exp.DateDiff(this=key.copy(), expression=start, unit=exp.var("DAY"))
+        spec.set(
+            "start",
+            exp.Mul(
+                this=exp.Coalesce(this=span, expressions=[exp.Literal.number(0)]),
+                expression=exp.Interval(this=exp.Literal.string("1"), unit=exp.var("DAY")),
+            ),
+        )
+    return expression
+
+
+def year_range_frames_to_numeric_key(expression: E, copy: bool = True) -> E:
+    """Write an "N years minus one day" ``RANGE`` frame over a numeric key with a constant offset.
+
+    CedarDB refuses a ``RANGE`` frame with a date key and such an interval, and rewriting it as a
+    self-join (``range_windows_to_self_join``) makes a very large intermediate result. The number of
+    days in the frame depends on the row, but not in a key that gives every month 31 days and every
+    year 12 months, so ``ORDER BY d RANGE BETWEEN INTERVAL '1 year -1 day' PRECEDING AND CURRENT
+    ROW`` becomes::
+
+        ORDER BY CAST(EXTRACT(YEAR FROM d) * 372 + EXTRACT(MONTH FROM d) * 31 + EXTRACT(DAY FROM d)
+            AS BIGINT) RANGE BETWEEN 371 PRECEDING AND CURRENT ROW
+
+    The frame holds the dates after the same month and day N years earlier, which is what DuckDB
+    selects, 29 February included. The key orders dates as ``d`` does, so ties and ``NULL`` peers
+    are unchanged.
+
+    Only a frame ``<interval> PRECEDING AND CURRENT ROW`` over one ascending ``ORDER BY`` key is
+    rewritten, and only for an interval of a whole number of years and minus one day; every other
+    interval is left alone. The key must be a ``DATE``: the numeric key drops a time of day, so a
+    ``TIMESTAMP`` key would change which rows are peers.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for spec, order, months, days in _calendar_preceding_frames(expression):
+        if months <= 0 or months % 12 or days != -1:
+            continue
+        key = order.this
+        year, month, day = (
+            exp.Extract(this=exp.var(part), expression=key.copy())
+            for part in ("YEAR", "MONTH", "DAY")
+        )
+        number = exp.Add(
+            this=exp.Add(
+                this=exp.Mul(this=year, expression=exp.Literal.number(372)),
+                expression=exp.Mul(this=month, expression=exp.Literal.number(31)),
+            ),
+            expression=day,
+        )
+        order.set("this", exp.cast(number, "BIGINT", copy=False))
+        spec.set("start", exp.Literal.number(months // 12 * 372 - 1))
+    return expression
+
+
+def _calendar_preceding_frames(
+    expression: exp.Expr,
+) -> t.Iterator[tuple[exp.Expr, exp.Expr, int, int]]:
+    """Frames ``<calendar interval> PRECEDING AND CURRENT ROW`` over one ascending key.
+
+    Yields the frame, the ``ORDER BY`` term and the interval's months and days; a named window's
+    definition is a window too. Intervals with a sub-day part are skipped.
+    """
     for window in list(expression.find_all(exp.Window)):
         spec = window.args.get("spec")
         order = window.args.get("order")
@@ -1015,24 +1091,8 @@ def interval_range_frames_to_day_offsets(expression: E, copy: bool = True) -> E:
         parts = _interval_parts(
             f"{offset.this.name} {unit.name}" if unit is not None else offset.this.name
         )
-        if parts is None:
-            continue
-        months, days = parts
-        if months <= 0 or not days or -days > 28 * months:
-            continue
-        key = order.expressions[0].this
-        start = _frame_start(offset, key)
-        if start is None:
-            continue
-        span = exp.DateDiff(this=key.copy(), expression=start, unit=exp.var("DAY"))
-        spec.set(
-            "start",
-            exp.Mul(
-                this=exp.Coalesce(this=span, expressions=[exp.Literal.number(0)]),
-                expression=exp.Interval(this=exp.Literal.string("1"), unit=exp.var("DAY")),
-            ),
-        )
-    return expression
+        if parts is not None:
+            yield (spec, order.expressions[0], *parts)
 
 
 def range_windows_to_self_join(

@@ -1,3 +1,4 @@
+import datetime
 import unittest
 import uuid
 
@@ -27,6 +28,7 @@ from sqlglot.benchbox.engine_rewrites import (
     try_cast_to_pattern_check,
     unfold_scaled_integer_casts,
     update_alias_removal,
+    year_range_frames_to_numeric_key,
 )
 from sqlglot.benchbox.rewrites import update_to_rebuild
 from tests import engines
@@ -988,6 +990,106 @@ class TestRebuildOfATableFromItself(unittest.TestCase):
         finally:
             with engines.connect(engine) as conn:
                 conn.execute(f"DROP DATABASE {database} FORCE")
+
+
+class TestYearRangeFramesToNumericKey(unittest.TestCase):
+    QUERY = (
+        "SELECT id, MAX(p) OVER w AS high, MIN(p) OVER w AS low, COUNT(*) OVER w AS size, "
+        "MIN(d) OVER w AS first{extra} FROM {table} WINDOW w AS (PARTITION BY s ORDER BY d "
+        "RANGE BETWEEN INTERVAL '{interval}' PRECEDING AND CURRENT ROW) ORDER BY id"
+    )
+    ARG_EXTREMES = (
+        ", ARG_MAX(d, p * 100000 - (d - DATE '1800-01-01')) OVER w AS high_day"
+        ", ARG_MIN(d, p * 100000 + (d - DATE '1800-01-01')) OVER w AS low_day"
+    )
+
+    @staticmethod
+    def rows():
+        rows = []
+        for year in (1899, 1900, 1901, 1999, 2000, 2001, 2003, 2004, 2005):
+            for month, day in ((1, 1), (2, 27), (2, 28), (2, 29), (3, 1), (3, 2), (12, 31)):
+                try:
+                    date = datetime.date(year, month, day)
+                except ValueError:
+                    continue
+                for symbol in (1, 2):
+                    price = None if (day + symbol) % 7 == 0 else (year * month + day * symbol) % 11
+                    rows.append((symbol, date, price))
+                    if day == 28:  # a tie on the key
+                        rows.append((symbol, date, (year + symbol) % 11))
+        rows += [(3, None, 5), (3, None, 7)]
+        return [(s, d, p, i) for i, (s, d, p) in enumerate(rows)]
+
+    def rewritten(self, sql):
+        return year_range_frames_to_numeric_key(parse_one(sql, read="duckdb")).sql("postgres")
+
+    def test_frame_becomes_a_constant_offset_over_a_numeric_key(self):
+        for interval, offset in (("1 year -1 day", 371), ("2 year -1 day", 743)):
+            sql = self.rewritten(self.QUERY.format(table="t", interval=interval, extra=""))
+            self.assertIn(
+                "ORDER BY CAST(EXTRACT(YEAR FROM d) * 372 + EXTRACT(MONTH FROM d) * 31 "
+                f"+ EXTRACT(DAY FROM d) AS BIGINT) RANGE BETWEEN {offset} PRECEDING",
+                sql,
+            )
+            self.assertNotIn("INTERVAL", sql)
+
+    def test_other_frames_are_kept(self):
+        over = "SELECT MAX(x) OVER (ORDER BY {order} RANGE BETWEEN {frame}) FROM t"
+        year = "INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW"
+        for order, frame in (
+            ("d DESC", year),
+            ("d, x", year),
+            ("d", "INTERVAL '1 year' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '1 year -2 day' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '1 year 1 day' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '6 month -1 day' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '30 day' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '1 year -1 day' PRECEDING AND INTERVAL '1 day' FOLLOWING"),
+        ):
+            with self.subTest(order=order, frame=frame):
+                tree = parse_one(over.format(order=order, frame=frame), read="duckdb")
+                self.assertEqual(year_range_frames_to_numeric_key(tree), tree)
+
+    def check_on(self, engine, extra):
+        import duckdb
+
+        table = f"years_{uuid.uuid4().hex}"
+        create = f"CREATE TABLE {table} (s INT, d DATE, p INT, id INT)"
+        values = ", ".join(
+            f"({s}, {'NULL' if d is None else f'DATE {str(d)!r}'}, {'NULL' if p is None else p}, {i})"
+            for s, d, p, i in self.rows()
+        )
+        dialect = "duckdb" if engine == "duckdb" else "postgres"
+        with duckdb.connect() as reference, engines.connect(engine) as conn:
+            conn.execute(create)
+            try:
+                reference.execute(create)
+                for connection in (reference, conn):
+                    connection.execute(f"INSERT INTO {table} VALUES {values}")
+                for interval in ("1 year -1 day", "2 year -1 day"):
+                    with self.subTest(interval):
+                        sql = self.QUERY.format(table=table, interval=interval, extra=extra)
+                        tree = year_range_frames_to_numeric_key(parse_one(sql, read="duckdb"))
+                        expected = reference.execute(sql).fetchall()
+                        actual = conn.execute(tree.sql(dialect))
+                        self.assertEqual(
+                            [tuple(str(v) for v in row) for row in actual],
+                            [tuple(str(v) for v in row) for row in expected],
+                        )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
+    @engines.requires_engine("duckdb")
+    def test_matches_the_interval_frame_on_duckdb(self):
+        self.check_on("duckdb", self.ARG_EXTREMES)
+
+    @engines.requires_engine("cedardb")
+    def test_matches_duckdb_on_cedardb(self):
+        self.check_on("cedardb", self.ARG_EXTREMES)
+
+    @engines.requires_engine("postgres")
+    def test_matches_duckdb_on_postgres(self):
+        self.check_on("postgres", "")
 
 
 class TestRangeWindowRowIdsOnSpark(unittest.TestCase):

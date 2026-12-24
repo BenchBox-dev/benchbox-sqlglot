@@ -236,6 +236,9 @@ takes an expression and options (every name or number it matches is an argument)
 - `try_cast_to_pattern_check(expression)` writes `TRY_CAST` of text to `BIGINT` or `DECIMAL(p, s)` (`p` at most 36) for
   CedarDB, which has no `pg_input_is_valid`: patterns admit plain and exponent numbers, a fraction rounds half away from
   zero, and anything else or out of range is NULL. Other target types raise `ValueError`.
+- `year_range_frames_to_numeric_key(expression)` is for CedarDB: an "N years minus one day" `RANGE` frame over a `DATE`
+  key becomes a constant offset over `year*372 + month*31 + day`. Use it instead of `range_windows_to_self_join`, not
+  after it. Other intervals are left alone.
 - `interval_range_frames_to_day_offsets(expression)` is for Trino, which rejects a `RANGE` offset that mixes months and
   days: `RANGE BETWEEN INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW` over one ascending `DATE` (or zoneless
   `TIMESTAMP`) key becomes a per-row `DATE_DIFF('DAY', ...) * INTERVAL '1' DAY` offset. Other frames are left alone.
