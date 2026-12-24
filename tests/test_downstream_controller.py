@@ -1310,6 +1310,7 @@ class TestEventDrivenMerge(unittest.TestCase):
 
 
 APP_ID = "1234"
+APP_CLIENT_ID = "Iv23liExample"
 APP_SLUG_NAME = "benchbox-sqlglot-upstream"
 GRANTED = {
     "metadata": "read",
@@ -1502,7 +1503,7 @@ class TestReviewGate(unittest.TestCase):
 class FakeAppApi:
     def __init__(self, **changes):
         self.calls = []
-        self.app = {"id": 1234, "slug": APP_SLUG_NAME}
+        self.app = {"id": 1234, "client_id": APP_CLIENT_ID, "slug": APP_SLUG_NAME}
         self.installation = {
             "id": 77,
             "app_id": 1234,
@@ -1552,11 +1553,12 @@ def fake_sign(key, message):
     return b"signature"
 
 
-def probe(api, app_id=APP_ID, key="KEY", slug=APP_SLUG_NAME, masked=None):
+def probe(api, app_id=APP_ID, client_id=APP_CLIENT_ID, key="KEY", slug=APP_SLUG_NAME, masked=None):
     return readiness(
         api,
         REPOSITORY,
         app_id,
+        client_id,
         key,
         slug,
         fake_sign,
@@ -1589,6 +1591,7 @@ class TestAppReadiness(unittest.TestCase):
     def test_missing_configuration_is_named_and_makes_no_call(self):
         for kwargs, named in (
             ({"app_id": ""}, "APP_ID"),
+            ({"client_id": ""}, "CLIENT_ID"),
             ({"key": ""}, "APP_PRIVATE_KEY"),
             ({"slug": ""}, "APP_SLUG"),
         ):
@@ -1610,6 +1613,7 @@ class TestAppReadiness(unittest.TestCase):
 
     def test_the_wrong_app_identity_is_not_ready(self):
         self.assertIn("app identity", failing(probe(FakeAppApi(), app_id="999")))
+        self.assertIn("app identity", failing(probe(FakeAppApi(), client_id="Iv23liOther")))
         self.assertIn("app identity", failing(probe(FakeAppApi(), slug="someone-else")))
 
     def test_an_app_not_installed_on_the_repository_fails(self):
@@ -1690,6 +1694,7 @@ class TestAppReadiness(unittest.TestCase):
         output = directory / "output"
         base = {
             "APP_ID": APP_ID,
+            "APP_CLIENT_ID": APP_CLIENT_ID,
             "APP_PRIVATE_KEY": "KEY",
             "BENCHBOX_UPSTREAM_APP_SLUG": APP_SLUG_NAME,
             "ENABLED": "true",
