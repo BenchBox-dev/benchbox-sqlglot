@@ -3374,7 +3374,7 @@ def _arg_extreme_calls(expression: E, maximum: str, minimum: str) -> E:
             return node
         value = extreme.this
         operand = value.copy()
-        if not isinstance(operand, (exp.Column, exp.Literal, exp.Func, exp.Paren)):
+        if not isinstance(operand, (exp.Column, exp.Literal, exp.Paren)):  # and/or are funcs too
             operand = exp.Paren(this=operand)  # ``NOT a OR b IS NULL`` would read otherwise
         counted: exp.Expr = exp.Not(this=exp.Is(this=operand, expression=exp.Null()))
         if condition is not None:
