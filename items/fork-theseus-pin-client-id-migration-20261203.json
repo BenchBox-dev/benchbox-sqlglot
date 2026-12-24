@@ -72,6 +72,15 @@
       "op": "update",
       "op_id": "c0aab4829d2540738ba5583f071103cd",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "omp-app-client-id-migration",
+      "at": "2026-12-24T19:50:46Z",
+      "client": "omp-coding-agent",
+      "generation": "cf272469862641e083ebd61c690c234b",
+      "op": "take",
+      "op_id": "6f9f96cf745ebad4c43cb9b35324789a",
+      "session_id": "ab6d76a50eca4f60ae1aca74fcc64ebe"
     }
   ]
 }
