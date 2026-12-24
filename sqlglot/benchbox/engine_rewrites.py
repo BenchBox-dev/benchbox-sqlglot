@@ -3237,6 +3237,10 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
     empty string; ``TRY_CAST`` is native, though ``postgres`` refuses to write it; and ``arg_max`` and
     ``arg_min`` are ``MAX_BY`` and ``MIN_BY``. Run it last: it leaves calls other rules cannot read.
 
+    ``TRY_CAST`` keeps Firebolt's own reading of text, which agrees with DuckDB on numbers within
+    the type's scale and on names. It differs on others: more decimal places than the type holds
+    are NULL where DuckDB rounds, and ``.`` or ``-`` cast to ``DECIMAL`` is 0.
+
     Args:
         expression: the expression to rewrite.
         copy: rewrite a copy instead of mutating ``expression``.
@@ -3281,7 +3285,8 @@ def databend_functions(expression: E, copy: bool = True) -> E:
     ``CHARINDEX``, and a ``REGEXP_EXTRACT(value, pattern, group)``, returning an empty string as
     DuckDB does, but no ``REGEXP_SUBSTR`` with a group. ``TRY_CAST`` is native, though ``snowflake``
     writes ``CAST`` for an operand it cannot tell is text. Run it last: it leaves calls other rules
-    cannot read.
+    cannot read. Its reading of text differs from DuckDB's on the edges: ``1e`` is 1, and a value
+    that rounds past the precision is returned instead of NULL.
 
     Args:
         expression: the expression to rewrite.

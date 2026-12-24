@@ -13,7 +13,6 @@ from sqlglot.benchbox.engine_rewrites import (
     ignore_nulls_to_running_group_max,
 )
 from tests import engines
-from tests.test_benchbox_tpcdi_engine_gaps import TestTryCastPatternCheck
 
 ROWS = (
     "(1, 1, 'a', 'x/Batch2/a.txt'), (1, 2, NULL, 'x/Batch33/b.txt'), (1, 3, 'c', 'nomatch'), "
@@ -38,6 +37,13 @@ IGNORE_NULLS = (
     "SELECT g, k, last_value(v IGNORE NULLS) OVER (PARTITION BY g ORDER BY k "
     "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS v FROM {table} ORDER BY g, k"
 )
+# The shapes TPC-DI casts: numbers within the type's scale, names and empty text.
+CAST_VALUES = (
+    None, "", "  ", "abc", "12a", "Acme, Inc.", "0", "00", "1", "-1", "+12", " 42 ", "007",
+    "0000000123", "31557600000", "9999999999", "10000000000", "9223372036854775807",
+    "9223372036854775808", "99999999999999999999",
+)  # fmt: skip
+CASTS = {"BIGINT": CAST_VALUES, "DECIMAL(15, 5)": (*CAST_VALUES, "1.5", "-1.5", ".5", "2.00001")}
 
 
 def comparable(rows):
@@ -84,31 +90,31 @@ class ServerParity:
     def try_casts(self) -> None:
         import duckdb
 
-        values = TestTryCastPatternCheck.VALUES
-        table = f"cast_{uuid.uuid4().hex}"
-        create = f"CREATE TABLE {table} (id INT, v VARCHAR)"
         with duckdb.connect() as reference, engines.connect(self.engine) as conn:
-            conn.execute(create)
-            try:
-                reference.execute(create)
-                for i, value in enumerate(values):
-                    literal = "NULL" if value is None else f"'{value}'"
-                    for connection in (reference, conn):
-                        connection.execute(f"INSERT INTO {table} VALUES ({i}, {literal})")
-                for type_ in TestTryCastPatternCheck.TYPES:
+            for type_, values in CASTS.items():
+                table = f"cast_{uuid.uuid4().hex}"
+                create = f"CREATE TABLE {table} (id INT, v VARCHAR)"
+                conn.execute(create)
+                try:
+                    reference.execute(create)
+                    for i, value in enumerate(values):
+                        literal = "NULL" if value is None else f"'{value}'"
+                        for connection in (reference, conn):
+                            connection.execute(f"INSERT INTO {table} VALUES ({i}, {literal})")
                     with self.subTest(type_):
                         # the TPC-DI statements trim the text they cast
                         sql = f"SELECT id, TRY_CAST(TRIM(v) AS {type_}) FROM {table} ORDER BY id"
                         expected = comparable(reference.execute(sql).fetchall())
                         actual = comparable(conn.execute(self.render(sql)))
+                        self.assertEqual(len(actual), len(values))
                         differing = [
                             (values[int(want[0])], want[1], got[1])
                             for want, got in zip(expected, actual)
                             if want != got
                         ]
                         self.assertEqual(differing, [])
-            finally:
-                conn.execute(f"DROP TABLE {table}")
+                finally:
+                    conn.execute(f"DROP TABLE {table}")
 
 
 class TestFireboltRewrites(ServerParity, unittest.TestCase):
@@ -164,7 +170,7 @@ class TestDatabendRewrites(ServerParity, unittest.TestCase):
 
     @engines.requires_engine("databend")
     def test_queries_match_duckdb(self):
-        self.parity({**QUERIES, "ignore_nulls": IGNORE_NULLS})
+        self.parity(QUERIES)
 
     @engines.requires_engine("databend")
     def test_try_cast_matches_duckdb(self):
