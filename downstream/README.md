@@ -119,6 +119,9 @@ The adapter rewrites in the same module are:
   or defaults; `RETURNING`, `ORDER BY`, `LIMIT`, tuple assignments, a correlated `IN` subquery or one that tests
   source columns raise `ValueError`. Other statements are returned unchanged. `dialect="doris"` names the column of an
   `IN` subquery inside it, because Doris rejects `AS __s(__k)`.
+- `unfold_scaled_integer_casts(expression, columns)` writes `CAST(x * a AS BIGINT) * b` as
+  `CAST(x * (a * b) AS BIGINT)` for Doris, which otherwise casts `x` first and drops its fraction; only where
+  `columns` shows that `x * a` is a whole number.
 - `cast_time_to_text(expression)` (in `engine_rewrites`) writes `CAST(x AS TIME)` as the `HH:MM:SS` text of a date-time
   `x`, for engines whose `TIME` columns are strings. `cast_concat_operands_to_text(expression)` casts every `CONCAT`
   operand that is not a string literal to text, which Spark's ANSI mode needs.
@@ -269,7 +272,7 @@ takes an expression and options (every name or number it matches is an argument)
   `timestamp with time zone`. `cast_compared_dates(expression, columns, dialect="trino")` casts an ISO date literal compared with a
   named date column to `DATE`, as Trino has no `date = varchar` comparison. Both change audit SQL text; a caller adopts them only
   with the benchmark owner's approval.
-- `try_cast_to_cast(expression, dialect="starrocks")` writes `TRY_CAST` as `CAST`, which already returns NULL on a bad value there
+- `try_cast_to_cast(expression, dialect="starrocks")` writes `TRY_CAST` as `CAST`, which already returns NULL on a bad value there; a `DECIMAL(p, s)` target is also NULL unless below `10^(p - s)`, because StarRocks returns an oversized value instead
   (Doris keeps `TRY_CAST`). `drop_window_nulls_ordering(expression, dialect="starrocks")` sets each window `ORDER BY` key to
   StarRocks's own NULL ordering so no `NULLS LAST` or `CASE` is written; use it only where the ordering columns are never NULL.
 - `update_alias_removal(expression, dialect="starrocks")` drops the alias of `UPDATE t AS a` (StarRocks and Doris reject it) and

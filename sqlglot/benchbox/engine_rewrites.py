@@ -2581,6 +2581,10 @@ def insert_select_cast_to_target(
 def try_cast_to_cast(expression: E, dialect: str = "starrocks", copy: bool = True) -> E:
     """Rewrite ``TRY_CAST(x AS T)`` as ``CAST(x AS T)`` for StarRocks.
 
+    A ``DECIMAL(p, s)`` target is also guarded: StarRocks's ``CAST`` returns a value with more
+    than ``p - s`` whole digits instead of NULL, and a strict insert then rejects the row, so the
+    result is NULL unless it is below ``10^(p - s)`` in magnitude.
+
     StarRocks has no ``TRY_CAST`` and its ``CAST`` already returns NULL for a value that does not
     convert, which is what ``TRY_CAST`` means, so the call changes name only. The generator writes
     the same ``CAST`` but reports ``TRY_CAST is unsupported``, which fails a strict render. Doris
@@ -2599,9 +2603,179 @@ def try_cast_to_cast(expression: E, dialect: str = "starrocks", copy: bool = Tru
         expression = expression.copy()
     if not _targets(dialect, ("starrocks",)):
         return expression
-    for node in list(expression.find_all(exp.TryCast)):
-        node.replace(exp.Cast(this=node.this, to=node.args["to"]))
+    for node in reversed(list(expression.find_all(exp.TryCast))):
+        replacement = _starrocks_try_cast(node.this, node.args["to"])
+        if node is expression:
+            return replacement  # type: ignore[return-value]
+        node.replace(replacement)
     return expression
+
+
+def _starrocks_try_cast(operand: exp.Expr, target: exp.DataType) -> exp.Expr:
+    cast = exp.Cast(this=operand, to=target)
+    if target.this != exp.DType.DECIMAL or not target.expressions:
+        return cast
+    precision, scale = [int(param.name) for param in target.expressions] + [0] * (
+        2 - len(target.expressions)
+    )
+    fits = exp.LT(
+        this=exp.Abs(this=cast.copy()),
+        expression=exp.Literal.number("1" + "0" * (precision - scale)),
+    )
+    return exp.Case(ifs=[exp.If(this=fits, true=cast)])
+
+
+_INTEGER_TARGETS = (
+    exp.DType.TINYINT,
+    exp.DType.SMALLINT,
+    exp.DType.INT,
+    exp.DType.BIGINT,
+    exp.DType.INT128,
+)
+
+
+def unfold_scaled_integer_casts(
+    expression: E,
+    columns: t.Mapping[str, t.Mapping[str, str]],
+    dialect: str = "doris",
+    copy: bool = True,
+) -> E:
+    """Rewrite ``CAST(x * a AS BIGINT) * b`` as ``CAST(x * (a * b) AS BIGINT)`` for Doris.
+
+    Doris plans the first form as ``CAST(x AS BIGINT) * (a * b)``, which drops the fraction of
+    ``x`` before scaling it. The second form is planned as written. It is equal to the first only
+    when ``x * a`` is a whole number, so it is applied only where ``x`` is a column whose type
+    ``columns`` gives as ``DECIMAL(p, s)`` and ``a`` is a multiple of ``10^s``, both ``a`` and ``b``
+    being positive integer literals. A column whose table or type is unknown is left alone. A
+    narrower integer target becomes ``BIGINT``, so that the product has room.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: table name (case-insensitive) to its column types.
+        dialect: the write dialect; only ``doris`` is rewritten.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("doris",)):
+        return expression
+    types = {
+        table.lower(): {name.lower(): value for name, value in spec.items()}
+        for table, spec in columns.items()
+    }
+    for product in reversed(list(expression.find_all(exp.Mul))):
+        for cast, factor in (
+            (product.this, product.expression),
+            (product.expression, product.this),
+        ):
+            outer = _positive_integer(factor)
+            if (
+                outer is None
+                or not isinstance(cast, exp.Cast)
+                or cast.args["to"].this not in _INTEGER_TARGETS
+                or not isinstance(cast.this, exp.Mul)
+            ):
+                continue
+            column, inner = cast.this.this, _positive_integer(cast.this.expression)
+            if inner is None:
+                column, inner = cast.this.expression, _positive_integer(cast.this.this)
+            if inner is None or not isinstance(column, exp.Column):
+                continue
+            scale = _declared_scale(column, types)
+            if scale is None or inner % 10**scale:
+                continue
+            target = cast.args["to"].this
+            replacement = exp.Cast(
+                this=exp.Mul(this=column.copy(), expression=exp.Literal.number(inner * outer)),
+                to=exp.DataType(
+                    this=exp.DType.INT128 if target == exp.DType.INT128 else exp.DType.BIGINT
+                ),
+            )
+            if product is expression:
+                return replacement  # type: ignore[return-value]
+            product.replace(replacement)
+            break
+    return expression
+
+
+def _positive_integer(node: exp.Expr) -> int | None:
+    if isinstance(node, exp.Literal) and not node.is_string and node.name.isdigit():
+        return int(node.name) or None
+    return None
+
+
+def _declared_scale(column: exp.Column, types: dict[str, dict[str, str]]) -> int | None:
+    select = column.find_ancestor(exp.Select)
+    if select is None:
+        return None
+    declared = _source_type(select, column.table.lower(), column.name.lower(), types, ())
+    if declared is None:
+        return None
+    data_type = exp.DataType.build(declared)
+    if data_type.this != exp.DType.DECIMAL or not data_type.expressions:
+        return None
+    return int(data_type.expressions[1].name) if len(data_type.expressions) > 1 else 0
+
+
+def _source_type(
+    select: exp.Select,
+    qualifier: str,
+    name: str,
+    types: dict[str, dict[str, str]],
+    seen: tuple[int, ...],
+) -> str | None:
+    """The declared type of column ``name`` as ``select`` reads it, or ``None`` when in doubt.
+
+    Follows a CTE or derived table only where it passes the column through unchanged.
+    """
+    if id(select) in seen:
+        return None
+    seen = (*seen, id(select))
+    ctes: dict[str, exp.Expr] = {}
+    scope: exp.Expr | None = select
+    while scope is not None:
+        with_ = scope.args.get("with_")
+        for cte in with_.expressions if with_ is not None else []:
+            ctes.setdefault(cte.alias.lower(), cte.this)
+        scope = scope.parent
+    from_ = select.args.get("from_")
+    if from_ is None:
+        return None
+    sources = [from_.this, *(join.this for join in select.args.get("joins") or [])]
+    if qualifier:
+        sources = [source for source in sources if source.alias_or_name.lower() == qualifier]
+    found: list[str] = []
+    for source in sources:
+        if isinstance(source, exp.Table) and not source.db and source.name.lower() in ctes:
+            query = ctes[source.name.lower()]
+        elif isinstance(source, exp.Subquery):
+            query = source.this
+        elif isinstance(source, exp.Table) and source.name.lower() in types:
+            declared = types[source.name.lower()].get(name)
+            if declared is not None:
+                found.append(declared)
+            continue
+        else:
+            return None
+        if not isinstance(query, exp.Select):
+            return None
+        for projection in query.expressions:
+            if isinstance(projection, exp.Star):
+                declared = _source_type(query, "", name, types, seen)
+            elif projection.alias_or_name.lower() == name:
+                value = projection.unalias()
+                if not isinstance(value, exp.Column):
+                    return None
+                declared = _source_type(query, value.table.lower(), value.name.lower(), types, seen)
+            else:
+                continue
+            if declared is not None:
+                found.append(declared)
+            break
+    return found[0] if len(found) == 1 else None
 
 
 def drop_window_nulls_ordering(expression: E, dialect: str = "starrocks", copy: bool = True) -> E:
