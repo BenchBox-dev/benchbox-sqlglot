@@ -141,6 +141,14 @@ class TestNestedAndSkippedCalls(unittest.TestCase):
                 extremes = "SELECT arg_max(arg_min(a, b), c) FROM t"
                 self.assertNotIn("_BY(a, b)", self.rendered(rewrite, dialect, extremes))
 
+    def test_compound_values_are_tested_for_null_as_a_whole(self):
+        for value, guarded in (("a OR b", "(a OR b)"), ("NOT a", "(NOT a)"), ("a = b", "(a = b)")):
+            with self.subTest(value):
+                sql = f"SELECT arg_max({value}, k) FROM t"
+                self.assertIn(
+                    f"NOT {guarded} IS NULL", self.rendered(firebolt_functions, "postgres", sql)
+                )
+
     def test_arg_max_null_is_left_alone(self):
         tree = parse_one("SELECT arg_max_null(a, b), arg_min_null(a, b) FROM t", read="duckdb")
         self.assertEqual(firebolt_functions(tree), tree)
