@@ -217,6 +217,13 @@ class TestNestedAndSkippedCalls(unittest.TestCase):
         untyped = parse_one("SELECT x > y * z FROM t", read="duckdb")
         self.assertEqual(firebolt_functions(untyped, columns=columns), untyped)
 
+    def test_decimals_too_wide_to_align_are_left_alone(self):
+        columns = {"t": {"a": "DECIMAL(38, 0)", "b": "DECIMAL(38, 20)", "c": "DECIMAL(30, 0)"}}
+        for sql in ("SELECT a > b FROM t", "SELECT a * b FROM t", "SELECT c * c * c FROM t"):
+            with self.subTest(sql):
+                tree = parse_one(sql, read="duckdb")
+                self.assertEqual(firebolt_functions(tree, columns=columns), tree)
+
     def test_arg_max_null_is_left_alone(self):
         tree = parse_one("SELECT arg_max_null(a, b), arg_min_null(a, b) FROM t", read="duckdb")
         self.assertEqual(firebolt_functions(tree), tree)

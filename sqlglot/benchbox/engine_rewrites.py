@@ -3334,6 +3334,7 @@ def firebolt_functions(
     Firebolt also refuses arithmetic and comparisons between decimals of different precision or
     scale. With ``columns``, a ``*`` or comparison whose operands are all known decimals casts them
     to ``DECIMAL(38, s)``, and a ``/`` casts them to ``DOUBLE PRECISION``, which DuckDB divides in.
+    A ``*`` or comparison whose values need more than 38 digits that way is left alone.
 
     Run it after the other rules, but before ``create_or_replace_table_to_drop_create``, whose
     result no rule can read.
@@ -3443,12 +3444,17 @@ def _align_decimals(expression: exp.Expr, columns: t.Mapping[str, t.Mapping[str,
         if left is None or right is None:
             continue
         scale = max(left[1], right[1])
+        whole = (left[0] - left[1], right[0] - right[1])
         target = f"DECIMAL(38, {scale})"
         if isinstance(node, exp.Div):
             target = "DOUBLE"
         elif isinstance(node, exp.Mul):
-            products[id(node)] = (38, 2 * scale)
-        elif left == right:
+            # a product too wide for 38 digits is left for the engine to refuse
+            precision = sum(whole) + 2 * scale
+            if precision > 38:
+                continue
+            products[id(node)] = (precision, 2 * scale)
+        elif left == right or max(whole) + scale > 38:
             continue
         for key in ("this", "expression"):
             node.set(key, exp.cast(node.args[key], target, copy=False))
