@@ -14,6 +14,7 @@ from sqlglot.benchbox.engine_rewrites import (
     ignore_nulls_to_running_group_max,
     insert_cte_inside_query,
     insert_select_cast_to_target,
+    interval_range_frames_to_day_offsets,
     range_windows_to_self_join,
     statement_timestamp_naive,
     strftime_to_date_parts,
@@ -224,6 +225,71 @@ class TestCedarDbRewrites(unittest.TestCase):
 
 
 class TestTrinoAndPrestoRewrites(unittest.TestCase):
+    RANGE_QUERY = (
+        "SELECT p, d, x, MAX(x) OVER w AS high, SUM(x) OVER w AS total, COUNT(*) OVER w AS size "
+        "FROM {table} WINDOW w AS (PARTITION BY p ORDER BY d "
+        "RANGE BETWEEN INTERVAL '{interval}' PRECEDING AND CURRENT ROW)"
+    )
+
+    def range_sql(self, table="t", interval="1 year -1 day"):
+        tree = parse_one(self.RANGE_QUERY.format(table=table, interval=interval), read="duckdb")
+        return interval_range_frames_to_day_offsets(tree).sql("trino")
+
+    def test_mixed_interval_frame_becomes_a_day_offset(self):
+        sql = self.range_sql()
+        self.assertIn("COALESCE(DATE_DIFF('DAY', ", sql)
+        self.assertIn("* INTERVAL '1' DAY PRECEDING", sql)
+        self.assertNotIn("YEAR -1", sql.upper())
+        once = interval_range_frames_to_day_offsets(parse_one(sql, read="trino")).sql("trino")
+        self.assertEqual(once, sql)
+
+    def test_frames_without_an_exact_day_offset_are_kept(self):
+        over = "SELECT MAX(x) OVER (ORDER BY {order} RANGE BETWEEN {frame}) FROM t"
+        year = "INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW"
+        for order, frame in (
+            ("d DESC", year),
+            ("d, x", year),
+            ("d", "INTERVAL '1 year' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '30 day' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '1 month -40 day' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '1 month 1 hour' PRECEDING AND CURRENT ROW"),
+            ("d", "INTERVAL '1 year -1 day' PRECEDING AND INTERVAL '1 day' FOLLOWING"),
+        ):
+            with self.subTest(order=order, frame=frame):
+                tree = parse_one(over.format(order=order, frame=frame), read="duckdb")
+                self.assertEqual(interval_range_frames_to_day_offsets(tree), tree)
+
+    @engines.requires_engine("trino")
+    def test_day_offset_frames_match_duckdb_on_trino(self):
+        import duckdb
+
+        dates = (
+            "2023-01-01", "2023-02-28", "2023-03-01", "2023-03-01", "2024-02-28", "2024-02-29",
+            "2024-03-01", "2025-02-28", "2025-03-01", "2028-02-29", None,
+        )  # fmt: skip
+        values = ", ".join(
+            f"({p}, {'CAST(NULL AS DATE)' if d is None else f'DATE {d!r}'}, {i})"
+            for p in (1, 2)
+            for i, d in enumerate(dates[p - 1 :])
+        )
+        table = f"memory.default.ranges_{uuid.uuid4().hex}"
+        local = "ranges"
+        with duckdb.connect() as reference, engines.connect("trino") as conn:
+            reference.execute(f"CREATE TABLE {local} AS SELECT * FROM (VALUES {values}) t(p, d, x)")
+            conn.execute(f"CREATE TABLE {table} AS SELECT * FROM (VALUES {values}) t(p, d, x)")
+            try:
+                for interval in ("1 year -1 day", "1 month 1 day"):
+                    with self.subTest(interval):
+                        query = self.RANGE_QUERY.format(table=local, interval=interval)
+                        expected = reference.execute(query).fetchall()
+                        actual = conn.execute(self.range_sql(table, interval))
+                        self.assertEqual(
+                            sorted((tuple(row) for row in actual), key=repr),
+                            sorted(expected, key=repr),
+                        )
+            finally:
+                conn.execute(f"DROP TABLE {table}")
+
     def test_temporary_table_becomes_a_table(self):
         for dialect in ("trino", "presto"):
             with self.subTest(dialect):
