@@ -51,7 +51,11 @@ CAST_VALUES = (
     "0000000123", "31557600000", "9999999999", "10000000000", "9223372036854775807",
     "9223372036854775808", "99999999999999999999",
 )  # fmt: skip
+# values at and just outside each narrow type's bounds
+NARROW = ("-32769", "-32768", "-129", "-128", "127", "128", "32767", "32768", "40000", "abc", None)
 CASTS = {
+    "SMALLINT": NARROW,
+    "TINYINT": NARROW,
     "BIGINT": CAST_VALUES,
     "INT": ("1", "2147483647", "2147483648", "abc"),
     "DECIMAL(15, 5)": (*CAST_VALUES, "1.5", "-1.5", ".5", "2.00001"),
@@ -167,6 +171,16 @@ class TestNestedAndSkippedCalls(unittest.TestCase):
             self.rendered(databend_functions, "snowflake", "SELECT CAST(a AS TIMESTAMP) FROM t"),
             "SELECT CAST(a AS TIMESTAMP) FROM t",
         )
+
+    def test_narrow_try_cast_keeps_its_range_on_firebolt(self):
+        for type_, bounds in (("SMALLINT", "-32768 AND 32767"), ("TINYINT", "-128 AND 127")):
+            with self.subTest(type_):
+                sql = f"SELECT TRY_CAST(v AS {type_}) FROM t"
+                self.assertEqual(
+                    self.rendered(firebolt_functions, "postgres", sql),
+                    f"SELECT CASE WHEN TRY_CAST(v AS INT) BETWEEN {bounds} "
+                    "THEN TRY_CAST(v AS INT) END FROM t",
+                )
 
     def test_arg_max_null_is_left_alone(self):
         tree = parse_one("SELECT arg_max_null(a, b), arg_min_null(a, b) FROM t", read="duckdb")
