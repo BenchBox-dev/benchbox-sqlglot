@@ -7,6 +7,17 @@
     "Guardrail: adopt one repository first (Theseus) and confirm its review before merging the next. On failure stop and ask the owner."
   ],
   "context": "Guardrails: merge only with a hosted SHIP on the exact head and green required checks (Theseus, datagen, sqlglot: --match-head-commit; BenchBox: make pr-arm). Never bypass a gate, admin-merge, edit a ruleset or weaken a check. Post an owner ruling only where a finding disputes a choice the owner already made and brings no new evidence; fix or dispute everything else. On an empty model list, an unexpected answering model or an invalid verdict, stop and ask the owner; do not roll back without an answer. Commit as Joe Harris with no agent trailers. No credentials, account names or raw logs in trackers or PRs.\n\n24 Dec 2026: this repository's Claude 5.6 review evidence may come from the lock or adoption PR, so this item no longer waits for hosted-routes-20261220 to close. \n\n24 Dec 2026: adopt Theseus 0.3.13, not 0.3.12. Independent reviews of 0.3.12 found four defects, fixed by theseus #202 (tracker item release-0-3-13-20261224). Every lock or review-policy pull request in the Theseus repository also needs a recorded independent review of its exact final head before it merges.",
+  "decisions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "id": 1,
+      "kind": "decision",
+      "recorded_at": "2026-12-24T16:10:14Z",
+      "session": "10981b2eaf0c4adba922166eb823aa64",
+      "source": "Owner decision form, answered 24 December 2026",
+      "text": "If PR 278 gets the finding raised as D1 on datagen PR 118 (settings read from BenchBox without a pinned commit), post the same ruling to withdraw it."
+    }
+  ],
   "description": "In one PR, or two if the gate requires the lock first, update the Theseus lock, name BenchBox develop as the shared source, and delete the local overlay and omp section.",
   "sessions": [
     {
@@ -31,6 +42,14 @@
       "client": "omp-coding-agent",
       "op": "update",
       "op_id": "df6b0fa3190b4d7488906c0d2971f7cc",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-24T16:10:14Z",
+      "client": "omp-coding-agent",
+      "op": "decide",
+      "op_id": "08feb316efe54394a90c1098d5d16f27",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
