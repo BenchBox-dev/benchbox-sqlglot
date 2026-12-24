@@ -6,7 +6,7 @@
     "Verify: a review-verdict sweep and a PR review on the fork succeed after the move, with no app-id deprecation warning in their logs.",
     "Guardrail: change only the secret names in the two callers and their tests or documents. Finish before Theseus removes the fallback."
   ],
-  "context": "Blocked on BenchBox item github-app-token-client-id-migration-20261120 (cross-tracker).\n\nBlocked 2026-12-03: waiting for a Theseus release that replaces app-id with client-id (BenchBox item github-app-token-client-id-migration-20261120).\n\n2026-12-15: Latest Theseus release v0.3.7 still uses app-id in both .github/workflows/review.yml and gate.yml; current pin upgrade cannot satisfy this item.\n\n2026-12-23: the pin named in the description is out of date. The fork now locks Theseus 0.3.10 (9f4bfb3f2807, fork #267). Its gate.yml and review.yml still pass app-id to create-github-app-token, so this item stays blocked. The fork's own .github/workflows/benchbox-upstream.yml line 165 also passes app-id; no Theseus release is needed for that one, but the App client ID must be stored first.\n\n24 Dec 2026: unblocked. The fork now locks Theseus 0.3.13, whose workflows use client-id and accept REVIEW_APP_ID as a fallback; the last review run checked shows no app-id deprecation warning. Remaining: pass REVIEW_CLIENT_ID from both callers and prove it with infra status, a second setup, a sweep and a review. This must finish before Theseus removes the fallback.",
+  "context": "Blocked on BenchBox item github-app-token-client-id-migration-20261120 (cross-tracker).\n\nBlocked 2026-12-03: waiting for a Theseus release that replaces app-id with client-id (BenchBox item github-app-token-client-id-migration-20261120).\n\n2026-12-15: Latest Theseus release v0.3.7 still uses app-id in both .github/workflows/review.yml and gate.yml; current pin upgrade cannot satisfy this item.\n\n2026-12-23: the pin named in the description is out of date. The fork now locks Theseus 0.3.10 (9f4bfb3f2807, fork #267). Its gate.yml and review.yml still pass app-id to create-github-app-token, so this item stays blocked. The fork's own .github/workflows/benchbox-upstream.yml line 165 also passes app-id; no Theseus release is needed for that one, but the App client ID must be stored first.\n\n24 Dec 2026: unblocked. The fork now locks Theseus 0.3.13, whose workflows use client-id and accept REVIEW_APP_ID as a fallback; the last review run checked shows no app-id deprecation warning. Remaining: pass REVIEW_CLIENT_ID from both callers and prove it with infra status, a second setup, a sweep and a review. This must finish before Theseus removes the fallback.\n\n2026-12-24: REVIEW_CLIENT_ID stored in the review environment; infra status exits 0 and a second setup of that secret plans nothing. Callers: PR 283. The upstream controller's own token step (benchbox-upstream.yml) moves separately in PR 282.",
   "decisions": [
     {
       "actor": "omp-app-client-id-migration",
@@ -99,6 +99,14 @@
       "client": "omp-coding-agent",
       "op": "decide",
       "op_id": "c59137548669891cb82ff52ec0cc8503",
+      "session_id": "ab6d76a50eca4f60ae1aca74fcc64ebe"
+    },
+    {
+      "actor": "omp-app-client-id-migration",
+      "at": "2026-12-24T21:13:54Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "9dc6d53fa9c377ef60ef34b0994ce2ea",
       "session_id": "ab6d76a50eca4f60ae1aca74fcc64ebe"
     }
   ]
