@@ -2729,7 +2729,8 @@ def _source_type(
 ) -> str | None:
     """The declared type of column ``name`` as ``select`` reads it, or ``None`` when in doubt.
 
-    Follows a CTE or derived table only where it passes the column through unchanged.
+    Follows a CTE or derived table only where it passes the column through unchanged, and a
+    ``UNION`` only where every branch does; its type is the branch type with the most decimals.
     """
     if id(select) in seen:
         return None
@@ -2760,22 +2761,77 @@ def _source_type(
             continue
         else:
             return None
+        if isinstance(query, exp.SetOperation):
+            declared = _union_type(query, name, types, seen)
+            if declared is None:
+                return None
+            found.append(declared)
+            continue
         if not isinstance(query, exp.Select):
             return None
         for projection in query.expressions:
             if isinstance(projection, exp.Star):
                 declared = _source_type(query, "", name, types, seen)
             elif projection.alias_or_name.lower() == name:
-                value = projection.unalias()
-                if not isinstance(value, exp.Column):
+                declared = _projected_type(query, projection, types, seen)
+                if declared is None:
                     return None
-                declared = _source_type(query, value.table.lower(), value.name.lower(), types, seen)
             else:
                 continue
             if declared is not None:
                 found.append(declared)
             break
     return found[0] if len(found) == 1 else None
+
+
+def _projected_type(
+    select: exp.Select,
+    projection: exp.Expr,
+    types: dict[str, dict[str, str]],
+    seen: tuple[int, ...],
+) -> str | None:
+    value = projection.unalias()
+    if not isinstance(value, exp.Column):
+        return None
+    return _source_type(select, value.table.lower(), value.name.lower(), types, seen)
+
+
+def _union_type(
+    query: exp.SetOperation,
+    name: str,
+    types: dict[str, dict[str, str]],
+    seen: tuple[int, ...],
+) -> str | None:
+    branches: list[exp.Expr] = [query]
+    while any(isinstance(branch, exp.SetOperation) for branch in branches):
+        if any(branch.args.get("by_name") for branch in branches):
+            return None
+        branches = [
+            side
+            for branch in branches
+            for side in (
+                (branch.this, branch.expression)
+                if isinstance(branch, exp.SetOperation)
+                else (branch,)
+            )
+        ]
+    if not all(isinstance(branch, exp.Select) and not branch.is_star for branch in branches):
+        return None
+    names = [projection.alias_or_name.lower() for projection in branches[0].expressions]
+    if names.count(name) != 1:
+        return None
+    position = names.index(name)
+    widest: tuple[int, str] | None = None
+    for branch in t.cast("list[exp.Select]", branches):
+        if position >= len(branch.expressions):
+            return None
+        declared = _projected_type(branch, branch.expressions[position], types, seen)
+        scale = None if declared is None else _decimal_scale(exp.DataType.build(declared))
+        if declared is None or scale is None:
+            return None
+        if widest is None or scale > widest[0]:
+            widest = (scale, declared)
+    return None if widest is None else widest[1]
 
 
 def drop_window_nulls_ordering(expression: E, dialect: str = "starrocks", copy: bool = True) -> E:

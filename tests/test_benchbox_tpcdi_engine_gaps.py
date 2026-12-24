@@ -1419,6 +1419,21 @@ class TestScaledCastsOnDoris(EngineTables, unittest.TestCase):
         "('B', '2020-01-03', -7.28, -7.51), ('B', '2020-01-06', -7.28, -7.51)"
     )
 
+    # The incremental load reads the new rows beside the history of the fact table.
+    COMBINED = (
+        "WITH batch AS (SELECT s, d, high, low FROM {table} WHERE d > '2020-01-02'), "
+        "history AS (SELECT f.s AS s, f.d AS d, f.high AS high, f.low AS low FROM {table} AS f "
+        "WHERE f.d <= '2020-01-02'), "
+        "combined AS (SELECT s, d, high, low FROM batch UNION ALL "
+        "SELECT s, d, high, low FROM history) "
+        f"SELECT s, arg_max(d, {HIGH}), arg_min(d, {LOW}) FROM combined GROUP BY s"
+    )
+
+    def test_a_union_is_typed_only_when_every_branch_is(self):
+        self.assertIn("* 10000000000 AS BIGINT)", self.rewritten(self.COMBINED, "m"))
+        sql = self.COMBINED.replace("f.high AS high", "f.high + 0.001 AS high")
+        self.assertNotIn("high * 10000000000", self.rewritten(sql, "m"))
+
     def rewritten(self, sql, table, types=None):
         tree = parse_one(sql.format(table=table), read="duckdb")
         tree = range_windows_to_self_join(tree)
@@ -1453,6 +1468,11 @@ class TestScaledCastsOnDoris(EngineTables, unittest.TestCase):
             rows = conn.execute(self.rewritten(self.SQL, table))
             self.assertEqual(
                 sorted((s, str(high), str(low)) for s, high, low in rows),
+                [("A", "2020-01-03", "2020-01-03"), ("B", "2020-01-03", "2020-01-03")],
+            )
+            combined = conn.execute(self.rewritten(self.COMBINED, table))
+            self.assertEqual(
+                sorted((s, str(high), str(low)) for s, high, low in combined),
                 [("A", "2020-01-03", "2020-01-03"), ("B", "2020-01-03", "2020-01-03")],
             )
             windowed = conn.execute(self.rewritten(self.WINDOWED, table))
