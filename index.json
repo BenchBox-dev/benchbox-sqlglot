@@ -5,7 +5,7 @@
       "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "blocked",
       "title": "Move benchbox-sqlglot to the new Theseus release and the shared review setting"
     },
     "adopt-theseus-0-3-14-20261224": {
