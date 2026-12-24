@@ -25,6 +25,7 @@ from sqlglot.benchbox.engine_rewrites import (
     try_cast_empty_to_null,
     try_cast_to_cast,
     try_cast_to_pattern_check,
+    unfold_scaled_integer_casts,
     update_alias_removal,
 )
 from sqlglot.benchbox.rewrites import update_to_rebuild
@@ -782,7 +783,8 @@ class TestStarRocksAndDorisRewrites(unittest.TestCase):
         sql = "SELECT TRY_CAST(nullif(v, '') AS DECIMAL(15, 5)), CAST(a AS INT)"
         self.assertEqual(
             duckdb_to("starrocks", try_cast_to_cast, sql),
-            "SELECT CAST(NULLIF(v, '') AS DECIMAL(15, 5)), CAST(a AS INT)",
+            "SELECT CASE WHEN ABS(CAST(NULLIF(v, '') AS DECIMAL(15, 5))) < 10000000000 "
+            "THEN CAST(NULLIF(v, '') AS DECIMAL(15, 5)) END, CAST(a AS INT)",
         )
         untouched(self, ("duckdb", "doris", "trino", "spark", "postgres"), try_cast_to_cast, sql)
         idempotent(self, "starrocks", try_cast_to_cast, sql)
@@ -1389,6 +1391,174 @@ class TestRebuildWithInSubquery(EngineTables, unittest.TestCase):
     @engines.requires_engine("doris")
     def test_on_doris(self):
         self.check_on("doris")
+
+
+class TestTryCastOfOutOfRangeDecimalOnStarRocks(EngineTables, unittest.TestCase):
+    """The audit load casts text that does not fit; a strict insert must receive NULL."""
+
+    SQL = "SELECT id, TRY_CAST(NULLIF(TRIM(v), '') AS DECIMAL(15, 5)) FROM {table}"
+    CASES = (
+        (None, None),
+        ("", None),
+        ("abc", None),
+        (" 12 ", "12.00000"),
+        ("12.345678", "12.34568"),
+        ("9999999999.999994", "9999999999.99999"),
+        ("9999999999.999995", None),
+        ("10000000000", None),
+        ("31557600000", None),
+        ("-9999999999.999994", "-9999999999.99999"),
+        ("-9999999999.999995", None),
+        ("-10000000000", None),
+        ("-31557600000", None),
+        ("99999999999999999999999999999999999999999", None),
+    )
+    EXPECTED = [(i, expected) for i, (_, expected) in enumerate(CASES)]
+
+    def values(self):
+        return ", ".join(
+            f"({i}, {'NULL' if value is None else repr(value)})"
+            for i, (value, _) in enumerate(self.CASES)
+        )
+
+    def rows(self, result):
+        return sorted((i, None if value is None else str(value)) for i, value in result)
+
+    def rewritten(self, dialect, table):
+        tree = parse_one(self.SQL.format(table=table), read="duckdb")
+        return try_cast_to_cast(tree, dialect=dialect).sql(dialect)
+
+    def test_only_decimal_targets_are_guarded(self):
+        tree = parse_one(
+            "SELECT TRY_CAST(a AS DECIMAL(15, 5)), TRY_CAST(b AS BIGINT), TRY_CAST(c AS DATE)",
+            read="duckdb",
+        )
+        self.assertEqual(
+            try_cast_to_cast(tree).sql("starrocks"),
+            "SELECT CASE WHEN ABS(CAST(a AS DECIMAL(15, 5))) < 10000000000 "
+            "THEN CAST(a AS DECIMAL(15, 5)) END, CAST(b AS BIGINT), CAST(c AS DATE)",
+        )
+
+    @engines.requires_engine("duckdb")
+    def test_expected_values_are_duckdbs(self):
+        with engines.connect("duckdb") as conn:
+            conn.execute("CREATE TABLE src (id INT, v VARCHAR)")
+            conn.execute(f"INSERT INTO src VALUES {self.values()}")
+            self.assertEqual(self.rows(conn.execute(self.SQL.format(table="src"))), self.EXPECTED)
+
+    @engines.requires_engine("starrocks")
+    def test_strict_insert_on_starrocks(self):
+        database = self.database("starrocks")
+        with engines.connect("starrocks") as conn:
+            self.create(conn, f"{database}.src", "id INT, v VARCHAR(100)", self.values())
+            conn.execute(
+                f"CREATE TABLE {database}.audit (id INT, x DECIMAL(15, 5)) DUPLICATE KEY (id) "
+                "DISTRIBUTED BY HASH (id) BUCKETS 1 PROPERTIES ('replication_num' = '1')"
+            )
+            conn.execute(
+                f"INSERT INTO {database}.audit {self.rewritten('starrocks', f'{database}.src')}"
+            )
+            self.assertEqual(
+                self.rows(conn.execute(f"SELECT id, x FROM {database}.audit")), self.EXPECTED
+            )
+
+
+class TestScaledCastsOnDoris(EngineTables, unittest.TestCase):
+    """Doris moves ``CAST`` inside ``CAST(x * 100 AS BIGINT) * 100000000`` and drops the fraction."""
+
+    KEY = "date_diff('day', DATE '1800-01-01', d)"
+    HIGH = f"CAST(high * 100 AS BIGINT) * 100000000 - {KEY}"
+    LOW = f"CAST(low * 100 AS BIGINT) * 100000000 + {KEY}"
+    SQL = f"SELECT s, arg_max(d, {HIGH}), arg_min(d, {LOW}) FROM {{table}} GROUP BY s"
+    WINDOWED = (
+        f"SELECT s, d, arg_max(d, {HIGH}) OVER w AS high_date, arg_min(d, {LOW}) OVER w AS low_date "
+        "FROM {table} WINDOW w AS (PARTITION BY s ORDER BY d "
+        "RANGE BETWEEN INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW)"
+    )
+    COLUMNS = "s VARCHAR(5), d DATE, high DECIMAL(8, 2), low DECIMAL(8, 2)"
+    TYPES = {"m": {"s": "VARCHAR(5)", "d": "DATE", "high": "DECIMAL(8, 2)", "low": "DECIMAL(8, 2)"}}
+    # The extreme price is on the second day and again on the third; dropping the fraction
+    # makes every price of a symbol equal and picks the first day.
+    ROWS = (
+        "('A', '2020-01-02', 7.28, 7.51), ('A', '2020-01-03', 7.51, 7.28), "
+        "('A', '2020-01-06', 7.51, 7.28), ('B', '2020-01-02', -7.51, -7.28), "
+        "('B', '2020-01-03', -7.28, -7.51), ('B', '2020-01-06', -7.28, -7.51)"
+    )
+
+    # The incremental load reads the new rows beside the history of the fact table.
+    COMBINED = (
+        "WITH batch AS (SELECT s, d, high, low FROM {table} WHERE d > '2020-01-02'), "
+        "history AS (SELECT f.s AS s, f.d AS d, f.high AS high, f.low AS low FROM {table} AS f "
+        "WHERE f.d <= '2020-01-02'), "
+        "combined AS (SELECT s, d, high, low FROM batch UNION ALL "
+        "SELECT s, d, high, low FROM history) "
+        f"SELECT s, arg_max(d, {HIGH}), arg_min(d, {LOW}) FROM combined GROUP BY s"
+    )
+
+    def test_a_union_is_typed_only_when_every_branch_is(self):
+        self.assertIn("* 10000000000 AS BIGINT)", self.rewritten(self.COMBINED, "m"))
+        sql = self.COMBINED.replace("f.high AS high", "f.high + 0.001 AS high")
+        self.assertNotIn("high * 10000000000", self.rewritten(sql, "m"))
+
+    def test_an_output_alias_that_shadows_a_column_is_not_typed(self):
+        sql = (
+            "SELECT s, AVG(high) AS high FROM {table} GROUP BY s "
+            "ORDER BY CAST(high * 100 AS BIGINT) * 100000000"
+        )
+        self.assertNotIn("10000000000", self.rewritten(sql, "m"))
+        passed_through = "SELECT high FROM {table} ORDER BY CAST(high * 100 AS BIGINT) * 100000000"
+        self.assertIn("10000000000", self.rewritten(passed_through, "m"))
+
+    def rewritten(self, sql, table, types=None):
+        tree = parse_one(sql.format(table=table), read="duckdb")
+        tree = range_windows_to_self_join(tree)
+        return unfold_scaled_integer_casts(tree, columns=types or self.TYPES).sql("doris")
+
+    def test_the_multiplier_moves_inside_only_when_the_cast_is_exact(self):
+        sql = self.rewritten(self.SQL, "m")
+        self.assertIn("CAST(high * 10000000000 AS BIGINT)", sql)
+        self.assertIn("CAST(low * 10000000000 AS BIGINT)", sql)
+        self.assertIn("CAST(prev.high * 10000000000 AS BIGINT)", self.rewritten(self.WINDOWED, "m"))
+        for types in (
+            {"m": {"high": "DECIMAL(8, 3)", "low": "DOUBLE"}},
+            {"other": {"high": "DECIMAL(8, 2)", "low": "DECIMAL(8, 2)"}},
+        ):
+            with self.subTest(types):
+                self.assertNotIn("10000000000", self.rewritten(self.SQL, "m", types))
+        tree = parse_one(self.SQL.format(table="m"), read="duckdb")
+        self.assertEqual(
+            unfold_scaled_integer_casts(tree, columns=self.TYPES, dialect="starrocks"), tree
+        )
+
+    @engines.requires_engine("doris")
+    def test_extremes_on_doris(self):
+        database = self.database("doris")
+        table = f"{database}.m"
+        with engines.connect("doris") as conn:
+            conn.execute(
+                f"CREATE TABLE {table} ({self.COLUMNS}) DUPLICATE KEY (s) "
+                "DISTRIBUTED BY HASH (s) BUCKETS 1 PROPERTIES ('replication_num' = '1')"
+            )
+            conn.execute(f"INSERT INTO {table} VALUES {self.ROWS}")
+            rows = conn.execute(self.rewritten(self.SQL, table))
+            self.assertEqual(
+                sorted((s, str(high), str(low)) for s, high, low in rows),
+                [("A", "2020-01-03", "2020-01-03"), ("B", "2020-01-03", "2020-01-03")],
+            )
+            combined = conn.execute(self.rewritten(self.COMBINED, table))
+            self.assertEqual(
+                sorted((s, str(high), str(low)) for s, high, low in combined),
+                [("A", "2020-01-03", "2020-01-03"), ("B", "2020-01-03", "2020-01-03")],
+            )
+            windowed = conn.execute(self.rewritten(self.WINDOWED, table))
+            self.assertEqual(
+                sorted(
+                    (s, str(high), str(low))
+                    for s, d, high, low in windowed
+                    if str(d) == "2020-01-06"
+                ),
+                [("A", "2020-01-03", "2020-01-03"), ("B", "2020-01-03", "2020-01-03")],
+            )
 
 
 class TestSparkRewrites(unittest.TestCase):
