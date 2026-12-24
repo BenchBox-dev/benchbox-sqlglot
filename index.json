@@ -228,7 +228,7 @@
         "omp-stable-pin-20261220"
       ],
       "priority": "high",
-      "status": "blocked",
+      "status": "open",
       "title": "Switch benchbox-sqlglot hosted reviews to Claude 5.6"
     },
     "join-subquery-hoist-disposition-20261223": {
