@@ -27,11 +27,15 @@ Environment:
 from __future__ import annotations
 
 import functools
+import base64
 import importlib.util
+import json
 import os
 import socket
 import time
 import typing as t
+import urllib.error
+import urllib.request
 import unittest
 from dataclasses import dataclass
 
@@ -95,6 +99,9 @@ ENGINES: dict[str, Engine] = {
             "questdb", "questdb", ("psycopg",), ("psycopg[binary]",), True, "admin", "quest", "qdb"
         ),
         Engine("singlestore", "singlestore", ("pymysql",), ("pymysql",), True, "root", "", ""),
+        # Neither has a SQLGlot dialect; both are reached over HTTP with the standard library.
+        Engine("firebolt", "postgres", (), (), True, "", "", "firebolt"),
+        Engine("databend", "snowflake", (), (), True, "benchbox", "benchbox", "default"),
     )
 }
 
@@ -315,6 +322,53 @@ def _connect_trino(engine: Engine) -> Connection:
     return Connection(execute, conn.close)
 
 
+def _http_json(url: str, body: bytes, headers: dict[str, str]) -> dict[str, t.Any]:
+    request = urllib.request.Request(url, data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            text = response.read().decode()
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(error.read().decode()) from error
+    return json.loads(text) if text.strip() else {}
+
+
+def _connect_firebolt(engine: Engine) -> Connection:
+    host, port = t.cast(tuple[str, int], service_address(engine.name))
+    url = f"http://{host}:{port}/?database={engine.database}&output_format=JSON_Compact"
+
+    def execute(sql: str) -> Rows:
+        result = _http_json(url, sql.encode(), {})
+        if result.get("errors"):
+            raise RuntimeError(result["errors"][0]["description"])
+        return [tuple(row) for row in result.get("data") or []]
+
+    return Connection(execute, lambda: None)
+
+
+def _connect_databend(engine: Engine) -> Connection:
+    host, port = t.cast(tuple[str, int], service_address(engine.name))
+    token = base64.b64encode(f"{engine.user}:{engine.password}".encode()).decode()
+    headers = {"Content-Type": "application/json", "Authorization": f"Basic {token}"}
+
+    def execute(sql: str) -> Rows:
+        url = f"http://{host}:{port}/v1/query"
+        result = _http_json(url, json.dumps({"sql": sql}).encode(), headers)
+        rows = result.get("data") or []
+        # A long result arrives in pages.
+        while not result.get("error") and result.get("next_uri"):
+            page = urllib.request.Request(
+                f"http://{host}:{port}{result['next_uri']}", None, headers
+            )
+            with urllib.request.urlopen(page, timeout=120) as response:
+                result = json.loads(response.read())
+            rows += result.get("data") or []
+        if result.get("error"):
+            raise RuntimeError(result["error"]["message"])
+        return [tuple(row) for row in rows]
+
+    return Connection(execute, lambda: None)
+
+
 def _connect_mysql_wire(engine: Engine) -> Connection:
     import pymysql
 
@@ -349,6 +403,8 @@ _CONNECTORS: dict[str, t.Callable[[Engine], Connection]] = {
     "starrocks": _connect_mysql_wire,
     "doris": _connect_mysql_wire,
     "singlestore": _connect_mysql_wire,
+    "firebolt": _connect_firebolt,
+    "databend": _connect_databend,
 }
 
 
