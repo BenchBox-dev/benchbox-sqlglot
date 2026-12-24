@@ -3288,3 +3288,196 @@ def cast_compared_dates(
                 if bound is not None and is_iso_date(bound):
                     to_date(bound)
     return expression
+
+
+def firebolt_functions(expression: E, copy: bool = True) -> E:
+    """Write the calls the ``postgres`` dialect gets wrong for Firebolt, which has no dialect.
+
+    ``REGEXP_EXTRACT`` takes the flags before the group and returns NULL where DuckDB returns an
+    empty string; ``TRY_CAST`` is native, though ``postgres`` refuses to write it; and ``arg_max`` and
+    ``arg_min`` are ``MAX_BY`` and ``MIN_BY``. It also parenthesises a negated predicate, which
+    Firebolt otherwise reads as ``(NOT x) IN ...``, and casts to ``INT`` where ``SMALLINT`` or
+    ``TINYINT`` was asked, types it does not have; a ``TRY_CAST`` to either stays NULL outside its
+    range, while a ``CAST`` no longer errors there. Run it last: it leaves calls other rules cannot read.
+
+    ``TRY_CAST`` keeps Firebolt's own reading of text, which agrees with DuckDB on numbers within
+    the type's scale and on names. It differs on others: more decimal places than the type holds
+    are NULL where DuckDB rounds, and ``.`` or ``-`` cast to ``DECIMAL`` is 0.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+
+    def regexp_extract(node: exp.Expr) -> exp.Expr:
+        if not isinstance(node, exp.RegexpExtract) or not _plain_regexp_extract(node):
+            return node
+        subject = node.this
+        call = exp.Anonymous(
+            this="REGEXP_EXTRACT",
+            expressions=[
+                subject,
+                node.expression,
+                exp.Literal.string(""),
+                node.args.get("group") or exp.Literal.number(0),
+            ],
+        )
+        return exp.Case(
+            ifs=[
+                exp.If(
+                    this=exp.Not(this=exp.Is(this=subject.copy(), expression=exp.Null())),
+                    true=exp.Coalesce(this=call, expressions=[exp.Literal.string("")]),
+                )
+            ]
+        )
+
+    narrow = {exp.DType.SMALLINT: (-32768, 32767), exp.DType.TINYINT: (-128, 127)}
+
+    def firebolt_grammar(node: exp.Expr) -> exp.Expr:
+        # Firebolt binds NOT tighter than IN, LIKE, BETWEEN and comparisons, though not than IS.
+        if isinstance(node, exp.Not) and not isinstance(
+            node.this, (exp.Column, exp.Literal, exp.Paren, exp.Is)
+        ):
+            node.set("this", exp.Paren(this=node.this))
+        elif isinstance(node, exp.TryCast) and node.to.this in narrow:
+            # NULL out of the asked type's range, as the narrow TRY_CAST would be
+            low, high = narrow[node.to.this]
+            widened = exp.TryCast(this=node.this, to=exp.DataType.build("INT"))
+            within = exp.Between(
+                this=widened.copy(),
+                low=exp.Literal.number(low),
+                high=exp.Literal.number(high),
+            )
+            return exp.Case(ifs=[exp.If(this=within, true=widened)])
+        elif (
+            isinstance(node, exp.DataType)
+            and node.this in narrow
+            and not isinstance(node.parent, exp.TryCast)
+        ):
+            return exp.DataType.build("INT")
+        return node
+
+    if copy:
+        expression = expression.copy()
+    expression = _replace_inner_first(expression, firebolt_grammar)
+    expression = _arg_extreme_calls(expression, "MAX_BY", "MIN_BY")
+    expression = _replace_inner_first(expression, regexp_extract)
+    return _replace_inner_first(expression, lambda node: _verbatim_try_cast(node, "postgres"))
+
+
+def databend_functions(expression: E, copy: bool = True) -> E:
+    """Write the calls the ``snowflake`` dialect gets wrong for Databend, which has no dialect.
+
+    Databend has ``ARG_MAX`` and ``ARG_MIN`` but not ``MAX_BY`` and ``MIN_BY``, ``LOCATE`` but not
+    ``CHARINDEX``, and a ``REGEXP_EXTRACT(value, pattern, group)``, returning an empty string as
+    DuckDB does, but no ``REGEXP_SUBSTR`` with a group. Its timestamp type is ``TIMESTAMP``, not
+    ``TIMESTAMPNTZ``. ``TRY_CAST`` is native, though ``snowflake``
+    writes ``CAST`` for an operand it cannot tell is text. Run it last: it leaves calls other rules
+    cannot read. Its reading of text differs from DuckDB's on the edges: ``1e`` is 1, and a value
+    that rounds past the precision is returned instead of NULL.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+
+    def calls(node: exp.Expr) -> exp.Expr:
+        if isinstance(node, exp.StrPosition) and not node.args.get("occurrence"):
+            arguments = [node.args["substr"], node.this]
+            if node.args.get("position"):
+                arguments.append(node.args["position"])
+            return exp.Anonymous(this="LOCATE", expressions=arguments)
+        if isinstance(node, exp.DataType) and node.this in (
+            exp.DType.TIMESTAMP,
+            exp.DType.TIMESTAMPNTZ,
+        ):
+            # ``snowflake`` writes TIMESTAMPNTZ, which Databend does not have.
+            return exp.DataType(this=exp.DType.USERDEFINED, kind="TIMESTAMP")
+        if isinstance(node, exp.RegexpExtract) and _plain_regexp_extract(node):
+            group = node.args.get("group") or exp.Literal.number(0)
+            return exp.Anonymous(
+                this="REGEXP_EXTRACT", expressions=[node.this, node.expression, group]
+            )
+        return node
+
+    if copy:
+        expression = expression.copy()
+    expression = _arg_extreme_calls(expression, "ARG_MAX", "ARG_MIN")
+    expression = _replace_inner_first(expression, calls)
+    # the base type names, which keep ranges ``snowflake`` would widen or narrow
+    return _replace_inner_first(expression, lambda node: _verbatim_try_cast(node, ""))
+
+
+def _replace_inner_first(expression: E, rewrite: t.Callable[[exp.Expr], exp.Expr]) -> E:
+    """Apply ``rewrite`` to every node, a call's arguments before the call.
+
+    ``transform`` does not look inside a node it has replaced, so a nested call would be missed.
+    """
+    for node in reversed(list(expression.walk())):
+        replacement = rewrite(node)
+        if replacement is node:
+            continue
+        if node is expression:
+            expression = t.cast(E, replacement)
+        else:
+            node.replace(replacement)
+    return expression
+
+
+def _verbatim_try_cast(node: exp.Expr, type_dialect: str) -> exp.Expr:
+    """``TRY_CAST(x AS type)`` as written, for an engine reached through another one's dialect."""
+    if not isinstance(node, exp.TryCast) or node.args.get("format"):
+        return node
+    # An alias is the one node the generator writes as ``x AS <text>``.
+    typed = exp.Alias(this=node.this, alias=exp.Var(this=node.to.sql(type_dialect)))
+    return exp.Anonymous(this="TRY_CAST", expressions=[typed])
+
+
+def _plain_regexp_extract(node: exp.RegexpExtract) -> bool:
+    """Whether the call has only a value, a pattern and a group."""
+    return not node.args.get("parameters") and all(
+        node.args.get(key) is None or node.args[key].sql() == "1"
+        for key in ("position", "occurrence")
+    )
+
+
+def _arg_extreme_calls(expression: E, maximum: str, minimum: str) -> E:
+    """Name ``arg_max``/``arg_min`` as ``maximum``/``minimum``, skipping rows as DuckDB does.
+
+    DuckDB ignores a row whose value is NULL, so the ordering key is NULL there too. A ``FILTER``
+    condition moves into the key the same way.
+    """
+
+    def call(node: exp.Expr) -> exp.Expr:
+        condition = None
+        extreme = node
+        if isinstance(node, exp.Filter):
+            extreme = node.this
+            condition = node.expression.this
+        elif isinstance(node.parent, exp.Filter) and node.arg_key == "this":
+            return node  # rewritten with its condition, at the FILTER
+        if (
+            not isinstance(extreme, (exp.ArgMax, exp.ArgMin))
+            or extreme.args.get("count")
+            # ``arg_max_null`` keeps NULL values, which this form would skip
+            or extreme.args.get("include_nulls")
+        ):
+            return node
+        value = extreme.this
+        operand = value.copy()
+        if not isinstance(operand, (exp.Column, exp.Literal, exp.Paren)):  # and/or are funcs too
+            operand = exp.Paren(this=operand)  # ``NOT a OR b IS NULL`` would read otherwise
+        counted: exp.Expr = exp.Not(this=exp.Is(this=operand, expression=exp.Null()))
+        if condition is not None:
+            counted = exp.and_(counted, condition, copy=False)
+        key = exp.Case(ifs=[exp.If(this=counted, true=extreme.expression)])
+        name = maximum if isinstance(extreme, exp.ArgMax) else minimum
+        return exp.Anonymous(this=name, expressions=[value, key])
+
+    return _replace_inner_first(expression, call)

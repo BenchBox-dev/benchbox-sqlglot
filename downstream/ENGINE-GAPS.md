@@ -22,7 +22,9 @@ so a missing package or an unreachable container fails the job.
 | PostgreSQL | `postgres` | service container `postgres:16` | `postgres` |
 | Trino | `trino` | service container `trinodb/trino:484`, memory catalog | `trino` |
 | QuestDB | `questdb` | service container `questdb/questdb:10.0.1`, PG wire port | `questdb` |
-| CedarDB | `postgres` | `cedardb/cedardb` image pinned by digest, started with `docker run`; runs `try_cast_to_pattern_check` only | `cedardb` |
+| CedarDB | `postgres` | `cedardb/cedardb` image pinned by digest, started with `docker run`; runs `try_cast_to_pattern_check` and `year_range_frames_to_numeric_key` | `cedardb` |
+| Firebolt Core | `postgres` | `ghcr.io/firebolt-db/firebolt-core` preview started with `docker run`; runs `firebolt_functions` | `firebolt` |
+| Databend | `snowflake` | `datafuselabs/databend:v1.2.881` started with `docker run`; runs `databend_functions` | `databend` |
 | StarRocks | `starrocks` | `starrocks/allin1-ubuntu:4.0.16` started with `docker run` | `starrocks` |
 | Doris | `doris` | `apache/doris:all-in-one-4.1.3` started with `docker run` | `doris` |
 
@@ -320,7 +322,7 @@ weaker than execution and must be named as such in the pull request.
 ### Obtainable engine, not yet added to CI
 
 These can be added by following the pattern in the workflow when a moved piece needs
-them: ClickHouse server (chdb covers the engine, not server-only DDL), Databend,
+them: ClickHouse server (chdb covers the engine, not server-only DDL),
 Citus, TimescaleDB, ParadeDB, Presto, DuckLake, Lakesail, Velox and InfluxDB.
 Until added, treat them as gaps with the substitute of their closest executed engine.
 

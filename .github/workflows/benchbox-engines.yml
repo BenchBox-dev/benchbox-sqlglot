@@ -104,6 +104,54 @@ jobs:
       - run: .venv/bin/python -m unittest tests.test_benchbox_tpcdi_engine_gaps.TestTrinoAndPrestoRewrites tests.test_benchbox_tpcdi_engine_gaps.TestRebuildOfATableFromItself tests.test_benchbox_tpcdi_engine_gaps.TestExactQuotientsWithin38Digits -v
       - run: .venv/bin/python -m unittest tests.test_engines tests.test_unpadded_date_literals_engines tests.test_benchbox_adapter_rewrites_engines.TestGroupByAliasesOnTrino tests.test_benchbox_ddl_lakehouse.TestTrinoMemoryCatalog tests.test_netezza_exact_division_engines tests.test_benchbox_list_aggregates_engines tests.test_benchbox_native_dialects tests.test_benchbox_null_ordering_engines -v
 
+  firebolt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BENCHBOX_ENGINES_REQUIRED: firebolt,duckdb
+      BENCHBOX_ENGINE_FIREBOLT: 127.0.0.1:3473
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Start Firebolt Core
+        run: |
+          docker run -d --name firebolt -p 3473:3473 --user root \
+            --ulimit memlock=8589934592:8589934592 --security-opt seccomp=unconfined \
+            ghcr.io/firebolt-db/firebolt-core:preview-rc@sha256:c8a7fa4630105cb4f5328fd62c504a62c445ff66574e58a8e211b3d7bf0b65b5
+      - run: |
+          uv venv
+          uv pip install -e . -r downstream/engines-requirements.txt
+      - run: .venv/bin/python -m tests.engines wait firebolt 300
+      - run: .venv/bin/python -m unittest tests.test_benchbox_firebolt_databend.TestFireboltRewrites -v
+
+  databend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BENCHBOX_ENGINES_REQUIRED: databend,duckdb
+      BENCHBOX_ENGINE_DATABEND: 127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Start Databend
+        run: |
+          docker run -d --name databend -p 8000:8000 -e QUERY_STORAGE_TYPE=fs \
+            -e QUERY_DEFAULT_USER=benchbox -e QUERY_DEFAULT_PASSWORD=benchbox \
+            datafuselabs/databend:v1.2.881@sha256:847b20b0cfbadaa8dd87fc5c023db1d07042e9be6231dfc8303e75feefd94bf8
+      - run: |
+          uv venv
+          uv pip install -e . -r downstream/engines-requirements.txt
+      - run: .venv/bin/python -m tests.engines wait databend 300
+      - run: .venv/bin/python -m unittest tests.test_benchbox_firebolt_databend.TestDatabendRewrites -v
+
   cedardb:
     runs-on: ubuntu-latest
     timeout-minutes: 30
