@@ -1188,6 +1188,38 @@ class TestDecorrelationOnThreeEngines(unittest.TestCase):
             with self.subTest(engine=name):
                 self.assertEqual(results[name], results["original"])
 
+    def test_statements_that_outgrow_the_filter_copies_keep_their_rows(self):
+        data = {
+            "o": ("k, f, v", "(1, 1, 2), (2, 1, 0), (NULL, 1, 1), (3, 1, 5), (9, 1, 1), (1, 2, 9)"),
+            "t": (
+                "k, f, v",
+                "(1, 0, 1), (1, 1, NULL), (2, 0, 4), (2, 3, 4), (3, 4, 5), (NULL, 2, 7)",
+            ),
+        }
+        filters = [
+            f"o.v >= (SELECT COUNT(t.v) FROM t WHERE t.k = o.k AND t.f <= {i})" for i in range(4)
+        ] + ["o.v >= COALESCE((SELECT MAX(t.v) FROM t WHERE t.k = o.k), 0)"]
+        for join, expected in (
+            ("", {("-1", "1"), ("1", "2"), ("3", "5"), ("9", "1")}),
+            (
+                "JOIN t AS p ON p.v = (SELECT MAX(t.v) FROM t WHERE t.k = o.k) ",
+                {("1", "2"), ("3", "5")},
+            ),
+        ):
+            query = f"SELECT COALESCE(o.k, -1), o.v FROM o {join}WHERE o.f = 1 AND {' AND '.join(filters)}"
+            results, rewritten = self.run_all(data, query, decorrelate_aggregate_scalar_subqueries)
+            # One key query per subquery, each with only the plain filter.
+            self.assertEqual(
+                rewritten.sql("postgres").count("(SELECT DISTINCT o.k AS k0 FROM o WHERE o.f = 1)"),
+                6 if join else 5,
+            )
+            self.assertNotIsInstance(results["original"], Exception)
+            for name in ("duckdb", "datafusion", "chdb"):
+                with self.subTest(engine=name, join=bool(join)):
+                    self.assertEqual(results[name], results["original"])
+            with self.subTest(join=bool(join), case="rows"):
+                self.assertEqual(set(results["original"]), expected)
+
     def test_aggregates_that_keep_nulls_are_left_alone(self):
         for value in ("ARRAY_AGG(t.v)", "JSON_ARRAYAGG(t.v)"):
             tree = sqlglot.parse_one(
