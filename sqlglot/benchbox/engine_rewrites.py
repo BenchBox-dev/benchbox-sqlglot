@@ -3235,7 +3235,9 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
 
     ``REGEXP_EXTRACT`` takes the flags before the group and returns NULL where DuckDB returns an
     empty string; ``TRY_CAST`` is native, though ``postgres`` refuses to write it; and ``arg_max`` and
-    ``arg_min`` are ``MAX_BY`` and ``MIN_BY``. Run it last: it leaves calls other rules cannot read.
+    ``arg_min`` are ``MAX_BY`` and ``MIN_BY``. It also parenthesises a negated predicate, which
+    Firebolt otherwise reads as ``(NOT x) IN ...``, and casts to ``INT`` where ``SMALLINT`` or
+    ``TINYINT`` was asked, types it does not have. Run it last: it leaves calls other rules cannot read.
 
     ``TRY_CAST`` keeps Firebolt's own reading of text, which agrees with DuckDB on numbers within
     the type's scale and on names. It differs on others: more decimal places than the type holds
@@ -3271,8 +3273,22 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
             ]
         )
 
+    def firebolt_grammar(node: exp.Expr) -> exp.Expr:
+        # Firebolt binds NOT tighter than IN, LIKE, BETWEEN and comparisons, though not than IS.
+        if isinstance(node, exp.Not) and not isinstance(
+            node.this, (exp.Column, exp.Literal, exp.Paren, exp.Is)
+        ):
+            node.set("this", exp.Paren(this=node.this))
+        elif isinstance(node, exp.DataType) and node.this in (
+            exp.DType.SMALLINT,
+            exp.DType.TINYINT,
+        ):
+            return exp.DataType.build("INT")
+        return node
+
     if copy:
         expression = expression.copy()
+    expression = _replace_inner_first(expression, firebolt_grammar)
     expression = _arg_extreme_calls(expression, "MAX_BY", "MIN_BY")
     expression = _replace_inner_first(expression, regexp_extract)
     return _replace_inner_first(expression, lambda node: _verbatim_try_cast(node, "postgres"))
@@ -3283,7 +3299,8 @@ def databend_functions(expression: E, copy: bool = True) -> E:
 
     Databend has ``ARG_MAX`` and ``ARG_MIN`` but not ``MAX_BY`` and ``MIN_BY``, ``LOCATE`` but not
     ``CHARINDEX``, and a ``REGEXP_EXTRACT(value, pattern, group)``, returning an empty string as
-    DuckDB does, but no ``REGEXP_SUBSTR`` with a group. ``TRY_CAST`` is native, though ``snowflake``
+    DuckDB does, but no ``REGEXP_SUBSTR`` with a group. Its timestamp type is ``TIMESTAMP``, not
+    ``TIMESTAMPNTZ``. ``TRY_CAST`` is native, though ``snowflake``
     writes ``CAST`` for an operand it cannot tell is text. Run it last: it leaves calls other rules
     cannot read. Its reading of text differs from DuckDB's on the edges: ``1e`` is 1, and a value
     that rounds past the precision is returned instead of NULL.
@@ -3302,6 +3319,12 @@ def databend_functions(expression: E, copy: bool = True) -> E:
             if node.args.get("position"):
                 arguments.append(node.args["position"])
             return exp.Anonymous(this="LOCATE", expressions=arguments)
+        if isinstance(node, exp.DataType) and node.this in (
+            exp.DType.TIMESTAMP,
+            exp.DType.TIMESTAMPNTZ,
+        ):
+            # ``snowflake`` writes TIMESTAMPNTZ, which Databend does not have.
+            return exp.DataType(this=exp.DType.USERDEFINED, kind="TIMESTAMP")
         if isinstance(node, exp.RegexpExtract) and _plain_regexp_extract(node):
             group = node.args.get("group") or exp.Literal.number(0)
             return exp.Anonymous(

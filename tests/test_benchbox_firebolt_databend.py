@@ -32,6 +32,14 @@ QUERIES = {
         "SELECT g, k, arg_max(v, k) OVER (PARTITION BY g), arg_min(v, k) OVER (PARTITION BY g) "
         "FROM {table} ORDER BY g, k"
     ),
+    "negations": (
+        "SELECT g, k, NOT v IN ('a'), NOT v LIKE 'a%', NOT k BETWEEN 2 AND 3, NOT k = 1, "
+        "NOT v IS NULL FROM {table} ORDER BY g, k"
+    ),
+    "types": (
+        "SELECT g, k, CAST(CAST(k AS VARCHAR) AS SMALLINT), "
+        "CAST(CAST('2020-01-02 03:04:05' AS TIMESTAMP) AS DATE) FROM {table} ORDER BY g, k"
+    ),
 }
 IGNORE_NULLS = (
     "SELECT g, k, last_value(v IGNORE NULLS) OVER (PARTITION BY g ORDER BY k "
@@ -148,6 +156,17 @@ class TestNestedAndSkippedCalls(unittest.TestCase):
                 self.assertIn(
                     f"NOT {guarded} IS NULL", self.rendered(firebolt_functions, "postgres", sql)
                 )
+
+    def test_grammar_each_server_needs(self):
+        sql = "SELECT CAST(a AS SMALLINT), NOT b IN (1) FROM t"
+        self.assertEqual(
+            self.rendered(firebolt_functions, "postgres", sql),
+            "SELECT CAST(a AS INT), NOT (b IN (1)) FROM t",
+        )
+        self.assertEqual(
+            self.rendered(databend_functions, "snowflake", "SELECT CAST(a AS TIMESTAMP) FROM t"),
+            "SELECT CAST(a AS TIMESTAMP) FROM t",
+        )
 
     def test_arg_max_null_is_left_alone(self):
         tree = parse_one("SELECT arg_max_null(a, b), arg_min_null(a, b) FROM t", read="duckdb")

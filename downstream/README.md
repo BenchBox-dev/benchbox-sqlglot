@@ -238,7 +238,8 @@ takes an expression and options (every name or number it matches is an argument)
   zero, and anything else or out of range is NULL. Other target types raise `ValueError`.
 - `firebolt_functions(expression)` (after the `postgres` rules) writes `REGEXP_EXTRACT` with its flags argument, keeps
   `TRY_CAST`, and writes `arg_max`/`arg_min` as `MAX_BY`/`MIN_BY`. `databend_functions(expression)` (after the
-  `snowflake` rules) writes `ARG_MAX`/`ARG_MIN`, `LOCATE`, `REGEXP_EXTRACT` and `TRY_CAST`. Firebolt needs no
+  `snowflake` rules) writes `ARG_MAX`/`ARG_MIN`, `LOCATE`, `REGEXP_EXTRACT`, `TRY_CAST` and `TIMESTAMP`. The
+  Firebolt rule also parenthesises negated predicates and casts to `INT` in place of `SMALLINT`. Firebolt needs no
   `ARRAY_AGG` rewrite: use `ignore_nulls_to_running_group_max` and leave `arg_max` to `firebolt_functions`.
 - `interval_range_frames_to_day_offsets(expression)` is for Trino, which rejects a `RANGE` offset that mixes months and
   days: `RANGE BETWEEN INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW` over one ascending `DATE` (or zoneless
