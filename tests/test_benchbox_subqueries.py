@@ -432,7 +432,7 @@ class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
         )
         self.assertEqual(
             rewritten.args["where"].sql(),
-            "WHERE o.f = 1 AND " + " AND ".join(f"o.v{i} < __d{i}.v" for i in range(5)),
+            "WHERE o.f = 1 AND " + " AND ".join(f"o.v{i} < __d{4 - i}.v" for i in range(5)),
         )
         self.assertEqual(
             rewritten.sql().count("(SELECT DISTINCT o.k AS k0 FROM o WHERE o.f = 1)"), 5
