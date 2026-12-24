@@ -43,7 +43,11 @@ CAST_VALUES = (
     "0000000123", "31557600000", "9999999999", "10000000000", "9223372036854775807",
     "9223372036854775808", "99999999999999999999",
 )  # fmt: skip
-CASTS = {"BIGINT": CAST_VALUES, "DECIMAL(15, 5)": (*CAST_VALUES, "1.5", "-1.5", ".5", "2.00001")}
+CASTS = {
+    "BIGINT": CAST_VALUES,
+    "INT": ("1", "2147483647", "2147483648", "abc"),
+    "DECIMAL(15, 5)": (*CAST_VALUES, "1.5", "-1.5", ".5", "2.00001"),
+}
 
 
 def comparable(rows):
@@ -115,6 +119,36 @@ class ServerParity:
                         self.assertEqual(differing, [])
                 finally:
                     conn.execute(f"DROP TABLE {table}")
+
+
+class TestNestedAndSkippedCalls(unittest.TestCase):
+    def rendered(self, rewrite, dialect, sql):
+        return rewrite(parse_one(sql, read="duckdb")).sql(dialect)
+
+    def test_nested_calls_are_all_rewritten(self):
+        for rewrite, dialect in (
+            (firebolt_functions, "postgres"),
+            (databend_functions, "snowflake"),
+        ):
+            with self.subTest(dialect):
+                casts = "SELECT TRY_CAST(TRY_CAST(v AS DECIMAL(15, 5)) AS BIGINT) FROM t"
+                self.assertEqual(self.rendered(rewrite, dialect, casts), casts)
+                matches = "SELECT regexp_extract(regexp_extract(f, 'a(.)', 1), 'b(.)', 1) FROM t"
+                self.assertEqual(
+                    self.rendered(rewrite, dialect, matches).count("REGEXP_EXTRACT("),
+                    2 if dialect == "snowflake" else 3,
+                )
+                extremes = "SELECT arg_max(arg_min(a, b), c) FROM t"
+                self.assertNotIn("_BY(a, b)", self.rendered(rewrite, dialect, extremes))
+
+    def test_arg_max_null_is_left_alone(self):
+        tree = parse_one("SELECT arg_max_null(a, b), arg_min_null(a, b) FROM t", read="duckdb")
+        self.assertEqual(firebolt_functions(tree), tree)
+        self.assertEqual(databend_functions(tree), tree)
+
+    def test_databend_try_cast_keeps_the_type_range(self):
+        sql = "SELECT TRY_CAST(v AS TINYINT) FROM t"
+        self.assertEqual(self.rendered(databend_functions, "snowflake", sql), sql)
 
 
 class TestFireboltRewrites(ServerParity, unittest.TestCase):

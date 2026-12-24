@@ -3274,8 +3274,8 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
     if copy:
         expression = expression.copy()
     expression = _arg_extreme_calls(expression, "MAX_BY", "MIN_BY")
-    expression = t.cast(E, expression.transform(regexp_extract, copy=False))
-    return t.cast(E, expression.transform(_verbatim_try_cast, copy=False))
+    expression = _replace_inner_first(expression, regexp_extract)
+    return _replace_inner_first(expression, lambda node: _verbatim_try_cast(node, "postgres"))
 
 
 def databend_functions(expression: E, copy: bool = True) -> E:
@@ -3312,16 +3312,33 @@ def databend_functions(expression: E, copy: bool = True) -> E:
     if copy:
         expression = expression.copy()
     expression = _arg_extreme_calls(expression, "ARG_MAX", "ARG_MIN")
-    expression = t.cast(E, expression.transform(calls, copy=False))
-    return t.cast(E, expression.transform(_verbatim_try_cast, copy=False))
+    expression = _replace_inner_first(expression, calls)
+    # the base type names, which keep ranges ``snowflake`` would widen or narrow
+    return _replace_inner_first(expression, lambda node: _verbatim_try_cast(node, ""))
 
 
-def _verbatim_try_cast(node: exp.Expr) -> exp.Expr:
+def _replace_inner_first(expression: E, rewrite: t.Callable[[exp.Expr], exp.Expr]) -> E:
+    """Apply ``rewrite`` to every node, a call's arguments before the call.
+
+    ``transform`` does not look inside a node it has replaced, so a nested call would be missed.
+    """
+    for node in reversed(list(expression.walk())):
+        replacement = rewrite(node)
+        if replacement is node:
+            continue
+        if node is expression:
+            expression = t.cast(E, replacement)
+        else:
+            node.replace(replacement)
+    return expression
+
+
+def _verbatim_try_cast(node: exp.Expr, type_dialect: str) -> exp.Expr:
     """``TRY_CAST(x AS type)`` as written, for an engine reached through another one's dialect."""
     if not isinstance(node, exp.TryCast) or node.args.get("format"):
         return node
     # An alias is the one node the generator writes as ``x AS <text>``.
-    typed = exp.Alias(this=node.this, alias=exp.Var(this=node.to.sql("postgres")))
+    typed = exp.Alias(this=node.this, alias=exp.Var(this=node.to.sql(type_dialect)))
     return exp.Anonymous(this="TRY_CAST", expressions=[typed])
 
 
@@ -3346,7 +3363,14 @@ def _arg_extreme_calls(expression: E, maximum: str, minimum: str) -> E:
         if isinstance(node, exp.Filter):
             extreme = node.this
             condition = node.expression.this
-        if not isinstance(extreme, (exp.ArgMax, exp.ArgMin)) or extreme.args.get("count"):
+        elif isinstance(node.parent, exp.Filter) and node.arg_key == "this":
+            return node  # rewritten with its condition, at the FILTER
+        if (
+            not isinstance(extreme, (exp.ArgMax, exp.ArgMin))
+            or extreme.args.get("count")
+            # ``arg_max_null`` keeps NULL values, which this form would skip
+            or extreme.args.get("include_nulls")
+        ):
             return node
         value = extreme.this
         counted: exp.Expr = exp.Not(this=exp.Is(this=value.copy(), expression=exp.Null()))
@@ -3356,4 +3380,4 @@ def _arg_extreme_calls(expression: E, maximum: str, minimum: str) -> E:
         name = maximum if isinstance(extreme, exp.ArgMax) else minimum
         return exp.Anonymous(this=name, expressions=[value, key])
 
-    return t.cast(E, expression.transform(call, copy=False))
+    return _replace_inner_first(expression, call)
