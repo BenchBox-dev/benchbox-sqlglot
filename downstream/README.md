@@ -233,6 +233,10 @@ takes an expression and options (every name or number it matches is an argument)
 - `try_cast_to_pattern_check(expression)` writes `TRY_CAST` of text to `BIGINT` or `DECIMAL(p, s)` (`p` at most 36) for
   CedarDB, which has no `pg_input_is_valid`: patterns admit plain and exponent numbers, a fraction rounds half away from
   zero, and anything else or out of range is NULL. Other target types raise `ValueError`.
+- `interval_range_frames_to_day_offsets(expression)` is for Trino, which rejects a `RANGE` offset that mixes months and
+  days: `RANGE BETWEEN INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW` over one ascending `DATE` (or zoneless
+  `TIMESTAMP`) key becomes a per-row `DATE_DIFF('DAY', ...) * INTERVAL '1' DAY` offset. Other frames are left alone.
+  It is much cheaper than `range_windows_to_self_join`, which Trino then does not need. Not tested on Presto.
 - `range_windows_to_self_join(..., dialect="spark")` numbers its row ids `OVER (ORDER BY NULL)`, which Spark requires.
 - `exact_decimal_quotients(..., decimal_scaled_integers=True, dialect="trino")` stays within Trino's 38 digits.
 - `create_or_replace_table_to_drop_create(expression, dialect="postgres")` returns `DROP TABLE IF EXISTS t; CREATE TABLE t AS ...`

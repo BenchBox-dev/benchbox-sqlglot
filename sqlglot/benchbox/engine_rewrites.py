@@ -965,6 +965,76 @@ def _frame_start(offset: exp.Expr, key: exp.Expr) -> exp.Expr | None:
     return start
 
 
+def interval_range_frames_to_day_offsets(expression: E, copy: bool = True) -> E:
+    """Write a calendar ``RANGE`` offset such as ``1 year -1 day`` as each row's number of days.
+
+    Trino takes a ``RANGE`` offset that is a year-month or a day-time interval, not a mix of both, and
+    the number of days in ``INTERVAL '1 year -1 day'`` is 365 or 366 depending on the row. The offset
+    is an expression evaluated per row, so ``ORDER BY d RANGE BETWEEN INTERVAL '1 year -1 day'
+    PRECEDING AND CURRENT ROW`` becomes::
+
+        RANGE BETWEEN COALESCE(DATE_DIFF('DAY', d - INTERVAL '1' YEAR + INTERVAL '1' DAY, d), 0)
+            * INTERVAL '1' DAY PRECEDING AND CURRENT ROW
+
+    The start is computed as DuckDB does, months first and then days. A ``NULL`` key gets offset 0,
+    because Trino rejects a ``NULL`` offset; its frame is its ``NULL`` peers for any offset.
+
+    Only a frame ``<interval> PRECEDING AND CURRENT ROW`` over one ascending ``ORDER BY`` key is
+    rewritten, and only when the interval has both a month and a day part and its start cannot fall
+    after the row (months positive, and no more than 28 days taken back per month). Sub-day parts,
+    descending keys and other frames are left alone. The key must be a ``DATE`` or a ``TIMESTAMP``
+    without a time zone.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    for window in list(expression.find_all(exp.Window)):
+        spec = window.args.get("spec")
+        order = window.args.get("order")
+        if (
+            spec is None
+            or order is None
+            or len(order.expressions) != 1
+            or order.expressions[0].args.get("desc")
+            or str(spec.args.get("kind")).upper() != "RANGE"
+            or str(spec.args.get("start_side")).upper() != "PRECEDING"
+            or str(spec.args.get("end")).upper() != "CURRENT ROW"
+            or spec.args.get("exclude")
+        ):
+            continue
+        offset = spec.args.get("start")
+        if not isinstance(offset, exp.Interval) or not isinstance(offset.this, exp.Literal):
+            continue
+        unit = offset.args.get("unit")
+        parts = _interval_parts(
+            f"{offset.this.name} {unit.name}" if unit is not None else offset.this.name
+        )
+        if parts is None:
+            continue
+        months, days = parts
+        if months <= 0 or not days or -days > 28 * months:
+            continue
+        key = order.expressions[0].this
+        start = _frame_start(offset, key)
+        if start is None:
+            continue
+        span = exp.DateDiff(this=key.copy(), expression=start, unit=exp.var("DAY"))
+        spec.set(
+            "start",
+            exp.Mul(
+                this=exp.Coalesce(this=span, expressions=[exp.Literal.number(0)]),
+                expression=exp.Interval(this=exp.Literal.string("1"), unit=exp.var("DAY")),
+            ),
+        )
+    return expression
+
+
 def range_windows_to_self_join(
     expression: E, copy: bool = True, partition_null_safe: bool = True, dialect: str = ""
 ) -> E:
