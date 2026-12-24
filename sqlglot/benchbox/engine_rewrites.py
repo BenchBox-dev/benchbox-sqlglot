@@ -3228,3 +3228,127 @@ def cast_compared_dates(
                 if bound is not None and is_iso_date(bound):
                     to_date(bound)
     return expression
+
+
+def firebolt_functions(expression: E, copy: bool = True) -> E:
+    """Write the calls the ``postgres`` dialect gets wrong for Firebolt, which has no dialect.
+
+    ``REGEXP_EXTRACT`` takes the flags before the group and returns NULL where DuckDB returns an
+    empty string; ``TRY_CAST`` is native, though ``postgres`` refuses to write it; and ``arg_max`` and
+    ``arg_min`` are ``MAX_BY`` and ``MIN_BY``. Run it last: it leaves calls other rules cannot read.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+
+    def regexp_extract(node: exp.Expr) -> exp.Expr:
+        if not isinstance(node, exp.RegexpExtract) or not _plain_regexp_extract(node):
+            return node
+        subject = node.this
+        call = exp.Anonymous(
+            this="REGEXP_EXTRACT",
+            expressions=[
+                subject,
+                node.expression,
+                exp.Literal.string(""),
+                node.args.get("group") or exp.Literal.number(0),
+            ],
+        )
+        return exp.Case(
+            ifs=[
+                exp.If(
+                    this=exp.Not(this=exp.Is(this=subject.copy(), expression=exp.Null())),
+                    true=exp.Coalesce(this=call, expressions=[exp.Literal.string("")]),
+                )
+            ]
+        )
+
+    if copy:
+        expression = expression.copy()
+    expression = _arg_extreme_calls(expression, "MAX_BY", "MIN_BY")
+    expression = t.cast(E, expression.transform(regexp_extract, copy=False))
+    return t.cast(E, expression.transform(_verbatim_try_cast, copy=False))
+
+
+def databend_functions(expression: E, copy: bool = True) -> E:
+    """Write the calls the ``snowflake`` dialect gets wrong for Databend, which has no dialect.
+
+    Databend has ``ARG_MAX`` and ``ARG_MIN`` but not ``MAX_BY`` and ``MIN_BY``, ``LOCATE`` but not
+    ``CHARINDEX``, and a ``REGEXP_EXTRACT(value, pattern, group)``, returning an empty string as
+    DuckDB does, but no ``REGEXP_SUBSTR`` with a group. ``TRY_CAST`` is native, though ``snowflake``
+    writes ``CAST`` for an operand it cannot tell is text. Run it last: it leaves calls other rules
+    cannot read.
+
+    Args:
+        expression: the expression to rewrite.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+
+    def calls(node: exp.Expr) -> exp.Expr:
+        if isinstance(node, exp.StrPosition) and not node.args.get("occurrence"):
+            arguments = [node.args["substr"], node.this]
+            if node.args.get("position"):
+                arguments.append(node.args["position"])
+            return exp.Anonymous(this="LOCATE", expressions=arguments)
+        if isinstance(node, exp.RegexpExtract) and _plain_regexp_extract(node):
+            group = node.args.get("group") or exp.Literal.number(0)
+            return exp.Anonymous(
+                this="REGEXP_EXTRACT", expressions=[node.this, node.expression, group]
+            )
+        return node
+
+    if copy:
+        expression = expression.copy()
+    expression = _arg_extreme_calls(expression, "ARG_MAX", "ARG_MIN")
+    expression = t.cast(E, expression.transform(calls, copy=False))
+    return t.cast(E, expression.transform(_verbatim_try_cast, copy=False))
+
+
+def _verbatim_try_cast(node: exp.Expr) -> exp.Expr:
+    """``TRY_CAST(x AS type)`` as written, for an engine reached through another one's dialect."""
+    if not isinstance(node, exp.TryCast) or node.args.get("format"):
+        return node
+    # An alias is the one node the generator writes as ``x AS <text>``.
+    typed = exp.Alias(this=node.this, alias=exp.Var(this=node.to.sql("postgres")))
+    return exp.Anonymous(this="TRY_CAST", expressions=[typed])
+
+
+def _plain_regexp_extract(node: exp.RegexpExtract) -> bool:
+    """Whether the call has only a value, a pattern and a group."""
+    return not node.args.get("parameters") and all(
+        node.args.get(key) is None or node.args[key].sql() == "1"
+        for key in ("position", "occurrence")
+    )
+
+
+def _arg_extreme_calls(expression: E, maximum: str, minimum: str) -> E:
+    """Name ``arg_max``/``arg_min`` as ``maximum``/``minimum``, skipping rows as DuckDB does.
+
+    DuckDB ignores a row whose value is NULL, so the ordering key is NULL there too. A ``FILTER``
+    condition moves into the key the same way.
+    """
+
+    def call(node: exp.Expr) -> exp.Expr:
+        condition = None
+        extreme = node
+        if isinstance(node, exp.Filter):
+            extreme = node.this
+            condition = node.expression.this
+        if not isinstance(extreme, (exp.ArgMax, exp.ArgMin)) or extreme.args.get("count"):
+            return node
+        value = extreme.this
+        counted: exp.Expr = exp.Not(this=exp.Is(this=value.copy(), expression=exp.Null()))
+        if condition is not None:
+            counted = exp.and_(counted, condition, copy=False)
+        key = exp.Case(ifs=[exp.If(this=counted, true=extreme.expression)])
+        name = maximum if isinstance(extreme, exp.ArgMax) else minimum
+        return exp.Anonymous(this=name, expressions=[value, key])
+
+    return t.cast(E, expression.transform(call, copy=False))
