@@ -37,8 +37,8 @@ QUERIES = {
         "NOT v IS NULL FROM {table} ORDER BY g, k"
     ),
     "types": (
-        "SELECT g, k, CAST(CAST(k AS VARCHAR) AS SMALLINT), "
-        "CAST(CAST('2020-01-02 03:04:05' AS TIMESTAMP) AS DATE) FROM {table} ORDER BY g, k"
+        "SELECT g, k, CAST(CAST(k AS VARCHAR) AS SMALLINT) AS n, "
+        "CAST(CAST('2020-01-02 03:04:05' AS TIMESTAMP) AS DATE) AS day FROM {table} ORDER BY g, k"
     ),
 }
 IGNORE_NULLS = (
@@ -66,6 +66,8 @@ def comparable(rows):
     def value(item):
         if item is None:
             return None
+        if isinstance(item, bool):
+            item = int(item)  # Databend answers 0 and 1
         try:
             return Decimal(str(item)).normalize()
         except InvalidOperation:
