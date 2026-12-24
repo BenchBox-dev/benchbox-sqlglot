@@ -1012,7 +1012,9 @@ def interval_range_frames_to_day_offsets(expression: E, copy: bool = True) -> E:
     return expression
 
 
-def year_range_frames_to_numeric_key(expression: E, copy: bool = True) -> E:
+def year_range_frames_to_numeric_key(
+    expression: E, columns: t.Mapping[str, t.Mapping[str, str]], copy: bool = True
+) -> E:
     """Write an "N years minus one day" ``RANGE`` frame over a numeric key with a constant offset.
 
     CedarDB refuses a ``RANGE`` frame with a date key and such an interval, and rewriting it as a
@@ -1030,11 +1032,13 @@ def year_range_frames_to_numeric_key(expression: E, copy: bool = True) -> E:
 
     Only a frame ``<interval> PRECEDING AND CURRENT ROW`` over one ascending ``ORDER BY`` key is
     rewritten, and only for an interval of a whole number of years and minus one day; every other
-    interval is left alone. The key must be a ``DATE``: the numeric key drops a time of day, so a
-    ``TIMESTAMP`` key would change which rows are peers.
+    interval is left alone. The numeric key drops a time of day, so the key must be known to be a
+    ``DATE``: a ``CAST`` to ``DATE``, or a column that ``columns`` types as ``DATE``, followed
+    through CTEs, derived tables and unions. Otherwise the frame is left alone.
 
     Args:
         expression: the expression to rewrite.
+        columns: table name (case-insensitive) to its column types.
         copy: rewrite a copy instead of mutating ``expression``.
 
     Returns:
@@ -1042,10 +1046,16 @@ def year_range_frames_to_numeric_key(expression: E, copy: bool = True) -> E:
     """
     if copy:
         expression = expression.copy()
+    types = {
+        table.lower(): {name.lower(): value for name, value in spec.items()}
+        for table, spec in columns.items()
+    }
     for spec, order, months, days in _calendar_preceding_frames(expression):
         if months <= 0 or months % 12 or days != -1:
             continue
         key = order.this
+        if not _is_date(key, types):
+            continue
         year, month, day = (
             exp.Extract(this=exp.var(part), expression=key.copy())
             for part in ("YEAR", "MONTH", "DAY")
@@ -1060,6 +1070,16 @@ def year_range_frames_to_numeric_key(expression: E, copy: bool = True) -> E:
         order.set("this", exp.cast(number, "BIGINT", copy=False))
         spec.set("start", exp.Literal.number(months // 12 * 372 - 1))
     return expression
+
+
+def _is_date(key: exp.Expr, types: dict[str, dict[str, str]]) -> bool:
+    if isinstance(key, exp.Cast):
+        return key.to.this == exp.DType.DATE
+    select = key.find_ancestor(exp.Select)
+    if not isinstance(key, exp.Column) or select is None:
+        return False
+    declared = _source_type(select, key.table.lower(), key.name.lower(), types, ())
+    return declared is not None and exp.DataType.build(declared).this == exp.DType.DATE
 
 
 def _calendar_preceding_frames(
@@ -2966,15 +2986,22 @@ def _union_type(
         return None
     position = names.index(name)
     widest: tuple[int, str] | None = None
+    unscaled: list[tuple[exp.DType, str]] = []
     for branch in t.cast("list[exp.Select]", branches):
         if position >= len(branch.expressions):
             return None
         declared = _projected_type(branch, branch.expressions[position], types, seen)
         scale = None if declared is None else _decimal_scale(exp.DataType.build(declared))
-        if declared is None or scale is None:
+        if declared is None:
             return None
-        if widest is None or scale > widest[0]:
+        if scale is None:
+            unscaled.append((exp.DataType.build(declared).this, declared))
+        elif widest is None or scale > widest[0]:
             widest = (scale, declared)
+    # Types without a scale are only one type when every branch declares the same one.
+    if unscaled:
+        same = widest is None and len({kind for kind, _ in unscaled}) == 1
+        return unscaled[0][1] if same else None
     return None if widest is None else widest[1]
 
 

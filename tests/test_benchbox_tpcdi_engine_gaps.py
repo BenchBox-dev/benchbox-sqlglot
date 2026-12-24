@@ -1020,8 +1020,15 @@ class TestYearRangeFramesToNumericKey(unittest.TestCase):
         rows += [(3, None, 5), (3, None, 7)]
         return [(s, d, p, i) for i, (s, d, p) in enumerate(rows)]
 
-    def rewritten(self, sql):
-        return year_range_frames_to_numeric_key(parse_one(sql, read="duckdb")).sql("postgres")
+    COLUMNS = {"t": {"d": "DATE"}}
+    HIGH = (
+        "SELECT MAX(x) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1 year -1 day' "
+        "PRECEDING AND CURRENT ROW) FROM "
+    )
+
+    def rewritten(self, sql, columns=COLUMNS):
+        tree = parse_one(sql, read="duckdb")
+        return year_range_frames_to_numeric_key(tree, columns=columns).sql("postgres")
 
     def test_frame_becomes_a_constant_offset_over_a_numeric_key(self):
         for interval, offset in (("1 year -1 day", 371), ("2 year -1 day", 743)):
@@ -1048,7 +1055,34 @@ class TestYearRangeFramesToNumericKey(unittest.TestCase):
         ):
             with self.subTest(order=order, frame=frame):
                 tree = parse_one(over.format(order=order, frame=frame), read="duckdb")
-                self.assertEqual(year_range_frames_to_numeric_key(tree), tree)
+                self.assertEqual(
+                    year_range_frames_to_numeric_key(tree, columns={"t": {"d": "DATE"}}), tree
+                )
+
+    def test_only_a_key_known_to_be_a_date_is_rewritten(self):
+        columns = {
+            "t": {"d": "DATE"},
+            "u": {"day": "DATE"},
+            "moments": {"d": "TIMESTAMP"},
+        }
+        for source in (
+            "t",
+            "(SELECT d, x FROM t) AS s",
+            "(SELECT d, x FROM t UNION ALL SELECT u.day AS d, 1 FROM u JOIN t ON TRUE) AS s",
+        ):
+            with self.subTest(source=source):
+                self.assertIn("BETWEEN 371 PRECEDING", self.rewritten(self.HIGH + source, columns))
+        for source in (
+            "moments",
+            "unknown",
+            "(SELECT d, x FROM t UNION ALL SELECT d, x FROM moments) AS s",
+            "t JOIN moments ON TRUE",
+            "(SELECT d + INTERVAL '1 hour' AS d, x FROM t) AS s",
+        ):
+            with self.subTest(source=source):
+                self.assertNotIn("371", self.rewritten(self.HIGH + source, columns))
+        cast = self.HIGH.replace("ORDER BY d", "ORDER BY CAST(d AS DATE)") + "unknown"
+        self.assertIn("BETWEEN 371 PRECEDING", self.rewritten(cast, columns))
 
     def check_on(self, engine, extra):
         import duckdb
@@ -1069,7 +1103,9 @@ class TestYearRangeFramesToNumericKey(unittest.TestCase):
                 for interval in ("1 year -1 day", "2 year -1 day"):
                     with self.subTest(interval):
                         sql = self.QUERY.format(table=table, interval=interval, extra=extra)
-                        tree = year_range_frames_to_numeric_key(parse_one(sql, read="duckdb"))
+                        tree = year_range_frames_to_numeric_key(
+                            parse_one(sql, read="duckdb"), columns={table: {"d": "DATE"}}
+                        )
                         expected = reference.execute(sql).fetchall()
                         actual = conn.execute(tree.sql(dialect))
                         self.assertEqual(
