@@ -994,6 +994,102 @@ def interval_range_frames_to_day_offsets(expression: E, copy: bool = True) -> E:
     """
     if copy:
         expression = expression.copy()
+    for spec, order, months, days in _calendar_preceding_frames(expression):
+        if months <= 0 or not days or -days > 28 * months:
+            continue
+        key = order.this
+        start = _frame_start(spec.args["start"], key)
+        if start is None:
+            continue
+        span = exp.DateDiff(this=key.copy(), expression=start, unit=exp.var("DAY"))
+        spec.set(
+            "start",
+            exp.Mul(
+                this=exp.Coalesce(this=span, expressions=[exp.Literal.number(0)]),
+                expression=exp.Interval(this=exp.Literal.string("1"), unit=exp.var("DAY")),
+            ),
+        )
+    return expression
+
+
+def year_range_frames_to_numeric_key(
+    expression: E, columns: t.Mapping[str, t.Mapping[str, str]], copy: bool = True
+) -> E:
+    """Write an "N years minus one day" ``RANGE`` frame over a numeric key with a constant offset.
+
+    CedarDB refuses a ``RANGE`` frame with a date key and such an interval, and rewriting it as a
+    self-join (``range_windows_to_self_join``) makes a very large intermediate result. The number of
+    days in the frame depends on the row, but not in a key that gives every month 31 days and every
+    year 12 months, so ``ORDER BY d RANGE BETWEEN INTERVAL '1 year -1 day' PRECEDING AND CURRENT
+    ROW`` becomes::
+
+        ORDER BY CAST(EXTRACT(YEAR FROM d) * 372 + EXTRACT(MONTH FROM d) * 31 + EXTRACT(DAY FROM d)
+            AS BIGINT) RANGE BETWEEN 371 PRECEDING AND CURRENT ROW
+
+    The frame holds the dates after the same month and day N years earlier, which is what DuckDB
+    selects, 29 February included. The key orders dates as ``d`` does, so ties and ``NULL`` peers
+    are unchanged.
+
+    Only a frame ``<interval> PRECEDING AND CURRENT ROW`` over one ascending ``ORDER BY`` key is
+    rewritten, and only for an interval of a whole number of years and minus one day; every other
+    interval is left alone. The numeric key drops a time of day, so the key must be known to be a
+    ``DATE``: a ``CAST`` to ``DATE``, or a column that ``columns`` types as ``DATE``, followed
+    through CTEs, derived tables and unions. Otherwise the frame is left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: table name (case-insensitive) to its column types.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    types = {
+        table.lower(): {name.lower(): value for name, value in spec.items()}
+        for table, spec in columns.items()
+    }
+    for spec, order, months, days in _calendar_preceding_frames(expression):
+        if months <= 0 or months % 12 or days != -1:
+            continue
+        key = order.this
+        if not _is_date(key, types):
+            continue
+        year, month, day = (
+            exp.Extract(this=exp.var(part), expression=key.copy())
+            for part in ("YEAR", "MONTH", "DAY")
+        )
+        number = exp.Add(
+            this=exp.Add(
+                this=exp.Mul(this=year, expression=exp.Literal.number(372)),
+                expression=exp.Mul(this=month, expression=exp.Literal.number(31)),
+            ),
+            expression=day,
+        )
+        order.set("this", exp.cast(number, "BIGINT", copy=False))
+        spec.set("start", exp.Literal.number(months // 12 * 372 - 1))
+    return expression
+
+
+def _is_date(key: exp.Expr, types: dict[str, dict[str, str]]) -> bool:
+    if isinstance(key, exp.Cast):
+        return key.to.this == exp.DType.DATE
+    select = key.find_ancestor(exp.Select)
+    if not isinstance(key, exp.Column) or select is None:
+        return False
+    declared = _source_type(select, key.table.lower(), key.name.lower(), types, ())
+    return declared is not None and exp.DataType.build(declared).this == exp.DType.DATE
+
+
+def _calendar_preceding_frames(
+    expression: exp.Expr,
+) -> t.Iterator[tuple[exp.Expr, exp.Expr, int, int]]:
+    """Frames ``<calendar interval> PRECEDING AND CURRENT ROW`` over one ascending key.
+
+    Yields the frame, the ``ORDER BY`` term and the interval's months and days; a named window's
+    definition is a window too. Intervals with a sub-day part are skipped.
+    """
     for window in list(expression.find_all(exp.Window)):
         spec = window.args.get("spec")
         order = window.args.get("order")
@@ -1015,24 +1111,8 @@ def interval_range_frames_to_day_offsets(expression: E, copy: bool = True) -> E:
         parts = _interval_parts(
             f"{offset.this.name} {unit.name}" if unit is not None else offset.this.name
         )
-        if parts is None:
-            continue
-        months, days = parts
-        if months <= 0 or not days or -days > 28 * months:
-            continue
-        key = order.expressions[0].this
-        start = _frame_start(offset, key)
-        if start is None:
-            continue
-        span = exp.DateDiff(this=key.copy(), expression=start, unit=exp.var("DAY"))
-        spec.set(
-            "start",
-            exp.Mul(
-                this=exp.Coalesce(this=span, expressions=[exp.Literal.number(0)]),
-                expression=exp.Interval(this=exp.Literal.string("1"), unit=exp.var("DAY")),
-            ),
-        )
-    return expression
+        if parts is not None:
+            yield (spec, order.expressions[0], *parts)
 
 
 def range_windows_to_self_join(
@@ -2906,15 +2986,22 @@ def _union_type(
         return None
     position = names.index(name)
     widest: tuple[int, str] | None = None
+    unscaled: list[tuple[exp.DType, str]] = []
     for branch in t.cast("list[exp.Select]", branches):
         if position >= len(branch.expressions):
             return None
         declared = _projected_type(branch, branch.expressions[position], types, seen)
         scale = None if declared is None else _decimal_scale(exp.DataType.build(declared))
-        if declared is None or scale is None:
+        if declared is None:
             return None
-        if widest is None or scale > widest[0]:
+        if scale is None:
+            unscaled.append((exp.DataType.build(declared).this, declared))
+        elif widest is None or scale > widest[0]:
             widest = (scale, declared)
+    # Types without a scale are only one type when every branch declares the same one.
+    if unscaled:
+        same = widest is None and len({kind for kind, _ in unscaled}) == 1
+        return unscaled[0][1] if same else None
     return None if widest is None else widest[1]
 
 

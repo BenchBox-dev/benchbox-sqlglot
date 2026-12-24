@@ -236,6 +236,9 @@ takes an expression and options (every name or number it matches is an argument)
 - `try_cast_to_pattern_check(expression)` writes `TRY_CAST` of text to `BIGINT` or `DECIMAL(p, s)` (`p` at most 36) for
   CedarDB, which has no `pg_input_is_valid`: patterns admit plain and exponent numbers, a fraction rounds half away from
   zero, and anything else or out of range is NULL. Other target types raise `ValueError`.
+- `year_range_frames_to_numeric_key(expression, columns)` is for CedarDB: an "N years minus one day" `RANGE` frame over a `DATE`
+  key becomes a constant offset over `year*372 + month*31 + day`. Use it instead of `range_windows_to_self_join`, not
+  after it. Other intervals, and keys `columns` does not show to be a `DATE`, are left alone.
 - `firebolt_functions(expression)` (after the `postgres` rules) writes `REGEXP_EXTRACT` with its flags argument, keeps
   `TRY_CAST`, and writes `arg_max`/`arg_min` as `MAX_BY`/`MIN_BY`. `databend_functions(expression)` (after the
   `snowflake` rules) writes `ARG_MAX`/`ARG_MIN`, `LOCATE`, `REGEXP_EXTRACT`, `TRY_CAST` and `TIMESTAMP`. The
