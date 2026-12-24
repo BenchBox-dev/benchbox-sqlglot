@@ -221,12 +221,17 @@
       "title": "Hand refresh v30.41.0: presto-generator-semantics conflicts in trino.py"
     },
     "hosted-routes-20261220": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-25T09:18:55Z",
+        "generation": "dac9f1adef26406a894d9c5c0a4c5442",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3"
+      },
       "needs": [
         "omp-stable-pin-20261220"
       ],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Switch benchbox-sqlglot hosted reviews to Claude 5.6"
     },
     "join-subquery-hoist-disposition-20261223": {
