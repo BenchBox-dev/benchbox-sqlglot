@@ -3,9 +3,7 @@
   "items": {
     "adopt-shared-review-config-20261223": {
       "claim": null,
-      "needs": [
-        "hosted-routes-20261220"
-      ],
+      "needs": [],
       "priority": "high",
       "status": "open",
       "title": "Move benchbox-sqlglot to the new Theseus release and the shared review setting"
