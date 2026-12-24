@@ -1,3 +1,10 @@
+## BenchBox fork
+
+This repository is `BenchBox-dev/benchbox-sqlglot`, a maintained fork. Everything below this section is upstream's guide; where the two differ, this section wins.
+
+- Do not add a model name to PR titles or commit messages.
+- Every file that differs from upstream needs an entry in `downstream/patches.json`; see "Manifest entries" in `downstream/MAINTAINING.md`. To check, commit first, then run `python -m unittest tests.test_downstream_contract`: it compares `HEAD`, so it misses uncommitted files.
+
 # Contributing to [SQLGlot](https://github.com/tobymao/sqlglot/blob/main/README.md)
 ## About SQLGlot
 
