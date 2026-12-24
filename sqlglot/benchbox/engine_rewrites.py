@@ -2711,6 +2711,20 @@ def _declared_scale(column: exp.Column, types: dict[str, dict[str, str]]) -> int
     select = column.find_ancestor(exp.Select)
     if select is None:
         return None
+    if not column.table:
+        clause: exp.Expr = column
+        while clause.parent is not select:
+            clause = t.cast(exp.Expr, clause.parent)
+        # outside the select list, a bare name may be an output alias rather than the source column
+        if clause.arg_key != "expressions" and any(
+            isinstance(item, exp.Alias)
+            and item.alias.lower() == column.name.lower()
+            and not (
+                isinstance(item.this, exp.Column) and item.this.name.lower() == column.name.lower()
+            )
+            for item in select.expressions
+        ):
+            return None
     declared = _source_type(select, column.table.lower(), column.name.lower(), types, ())
     if declared is None:
         return None

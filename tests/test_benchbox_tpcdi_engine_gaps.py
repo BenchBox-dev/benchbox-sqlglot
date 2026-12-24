@@ -1434,6 +1434,15 @@ class TestScaledCastsOnDoris(EngineTables, unittest.TestCase):
         sql = self.COMBINED.replace("f.high AS high", "f.high + 0.001 AS high")
         self.assertNotIn("high * 10000000000", self.rewritten(sql, "m"))
 
+    def test_an_output_alias_that_shadows_a_column_is_not_typed(self):
+        sql = (
+            "SELECT s, AVG(high) AS high FROM {table} GROUP BY s "
+            "ORDER BY CAST(high * 100 AS BIGINT) * 100000000"
+        )
+        self.assertNotIn("10000000000", self.rewritten(sql, "m"))
+        passed_through = "SELECT high FROM {table} ORDER BY CAST(high * 100 AS BIGINT) * 100000000"
+        self.assertIn("10000000000", self.rewritten(passed_through, "m"))
+
     def rewritten(self, sql, table, types=None):
         tree = parse_one(sql.format(table=table), read="duckdb")
         tree = range_windows_to_self_join(tree)
