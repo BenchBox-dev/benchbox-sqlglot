@@ -3237,7 +3237,8 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
     empty string; ``TRY_CAST`` is native, though ``postgres`` refuses to write it; and ``arg_max`` and
     ``arg_min`` are ``MAX_BY`` and ``MIN_BY``. It also parenthesises a negated predicate, which
     Firebolt otherwise reads as ``(NOT x) IN ...``, and casts to ``INT`` where ``SMALLINT`` or
-    ``TINYINT`` was asked, types it does not have. Run it last: it leaves calls other rules cannot read.
+    ``TINYINT`` was asked, types it does not have; a ``TRY_CAST`` to either stays NULL outside its
+    range, while a ``CAST`` no longer errors there. Run it last: it leaves calls other rules cannot read.
 
     ``TRY_CAST`` keeps Firebolt's own reading of text, which agrees with DuckDB on numbers within
     the type's scale and on names. It differs on others: more decimal places than the type holds
@@ -3273,15 +3274,28 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
             ]
         )
 
+    narrow = {exp.DType.SMALLINT: (-32768, 32767), exp.DType.TINYINT: (-128, 127)}
+
     def firebolt_grammar(node: exp.Expr) -> exp.Expr:
         # Firebolt binds NOT tighter than IN, LIKE, BETWEEN and comparisons, though not than IS.
         if isinstance(node, exp.Not) and not isinstance(
             node.this, (exp.Column, exp.Literal, exp.Paren, exp.Is)
         ):
             node.set("this", exp.Paren(this=node.this))
-        elif isinstance(node, exp.DataType) and node.this in (
-            exp.DType.SMALLINT,
-            exp.DType.TINYINT,
+        elif isinstance(node, exp.TryCast) and node.to.this in narrow:
+            # NULL out of the asked type's range, as the narrow TRY_CAST would be
+            low, high = narrow[node.to.this]
+            widened = exp.TryCast(this=node.this, to=exp.DataType.build("INT"))
+            within = exp.Between(
+                this=widened.copy(),
+                low=exp.Literal.number(low),
+                high=exp.Literal.number(high),
+            )
+            return exp.Case(ifs=[exp.If(this=within, true=widened)])
+        elif (
+            isinstance(node, exp.DataType)
+            and node.this in narrow
+            and not isinstance(node.parent, exp.TryCast)
         ):
             return exp.DataType.build("INT")
         return node
