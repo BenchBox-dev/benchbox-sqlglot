@@ -405,6 +405,48 @@ class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
 
         self.assertLessEqual(attempts(20), 2 * attempts(10))
 
+    def rewrite_within(self, attempts, query):
+        calls = 0
+
+        def attempt(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > attempts:
+                raise AssertionError(f"more than {attempts} rewrite attempts")
+            return _decorrelate_one(*args, **kwargs)
+
+        tree = sqlglot.parse_one(query, read="postgres")
+        with mock.patch("sqlglot.benchbox.subqueries._decorrelate_one", side_effect=attempt):
+            return tree, decorrelate_aggregate_scalar_subqueries(tree, copy=False)
+
+    def test_filters_on_many_sibling_subqueries_do_not_multiply(self):
+        filters = [
+            f"o.v{i} < (SELECT MAX(t.v) FROM t WHERE t.k = o.k AND t.f = {i})" for i in range(5)
+        ]
+        tree, rewritten = self.rewrite_within(
+            2500, f"SELECT o.k FROM o WHERE o.f = 1 AND {' AND '.join(filters)}"
+        )
+        self.assertIs(rewritten, tree)
+        self.assertEqual(
+            [join.alias_or_name for join in rewritten.args["joins"]], [f"__d{i}" for i in range(5)]
+        )
+        self.assertEqual(
+            rewritten.args["where"].sql(),
+            "WHERE o.f = 1 AND " + " AND ".join(f"o.v{i} < __d{i}.v" for i in range(5)),
+        )
+        self.assertEqual(
+            rewritten.sql().count("(SELECT DISTINCT o.k AS k0 FROM o WHERE o.f = 1)"), 5
+        )
+
+    def test_values_that_may_raise_are_left_alone_when_a_filter_is_not_applied(self):
+        filters = [
+            f"o.v{i} < (SELECT MAX(CAST(t.v AS INT)) FROM t WHERE t.k = o.k AND t.f = {i})"
+            for i in range(5)
+        ]
+        query = f"SELECT o.k FROM o WHERE {' AND '.join(filters)}"
+        _, rewritten = self.rewrite_within(2500, query)
+        self.assertEqual(rewritten.sql(), sqlglot.parse_one(query, read="postgres").sql())
+
     def test_inequality_correlation_becomes_a_grouped_left_join(self):
         self.assertEqual(
             sql(
