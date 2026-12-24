@@ -163,6 +163,7 @@ infra:
     environment: review
     branch_policies: [main]
   secrets:
+    REVIEW_CLIENT_ID: {source: store, rotator: owner}
     REVIEW_APP_ID: {source: literal, value: "5201041"}
     REVIEW_APP_PRIVATE_KEY: {source: store, rotator: owner}
     REVIEW_GATEWAY_TOKEN: {source: store, rotator: owner}

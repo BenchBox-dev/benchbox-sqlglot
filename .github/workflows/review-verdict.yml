@@ -56,7 +56,7 @@ jobs:
       policy_path: .github/review.yml
       tailscale_tag: tag:review-ci
     secrets:
-      REVIEW_APP_ID: ${{ secrets.REVIEW_APP_ID }}
+      REVIEW_CLIENT_ID: ${{ secrets.REVIEW_CLIENT_ID }}
       REVIEW_APP_PRIVATE_KEY: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
       REVIEW_GATEWAY_TOKEN: ${{ secrets.REVIEW_GATEWAY_TOKEN }}
       REVIEW_GATEWAY_URL: ${{ secrets.REVIEW_GATEWAY_URL }}
