@@ -1,0 +1,23 @@
+{
+  "acceptance": [
+    "Decision gate: Theseus release-0-3-14-20261224 is done, BenchBox adopt-theseus-0-3-14-20261224 is done with a real review proven, and this repository's shared-settings switch is merged.",
+    "Verify: the lock, both workflow pins and theseus_ref name one 0.3.14 commit, and Theseus's own lock check passes against the published hashes.",
+    "Verify: after the merge, one gate sweep and one review sweep pass, and one ordinary review runs 0.3.14 and returns a valid verdict.",
+    "Guardrail: change only the lock, its pins, and the tests and documents that state them."
+  ],
+  "context": "Guardrails: merge only with a hosted SHIP on the exact head and green required checks (Theseus, datagen, sqlglot: --match-head-commit; BenchBox: make pr-preflight, pr-open, pr-arm from a worktree). Never bypass a gate, admin-merge, edit a ruleset, weaken a check, use a stand-in approval or reset a backoff. Commit as Joe Harris with no agent trailers. Put no credentials or raw logs in trackers or PRs. If a review keeps a finding after one evidenced dispute, an unexpected model answers, or a check fails twice for the same cause, stop and ask the owner. Do not roll back without an answer.",
+  "description": "Adopt the released fix in benchbox-sqlglot in one small pull request, the way BenchBox PR 5283 did. Leave verify_invisible_claims off, as the owner decided.",
+  "links": [
+    "https://github.com/BenchBox-dev/BenchBox/pull/5283"
+  ],
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-24T16:10:33Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "822895a6bc3849ca964aee54886c6156",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    }
+  ]
+}

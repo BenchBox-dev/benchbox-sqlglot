@@ -8,6 +8,15 @@
       "status": "open",
       "title": "Move benchbox-sqlglot to the new Theseus release and the shared review setting"
     },
+    "adopt-theseus-0-3-14-20261224": {
+      "claim": null,
+      "needs": [
+        "adopt-shared-review-config-20261223"
+      ],
+      "priority": "high",
+      "status": "open",
+      "title": "Move benchbox-sqlglot to Theseus 0.3.14"
+    },
     "annotated-translation-patch-inventory-20261128": {
       "claim": null,
       "needs": [],
