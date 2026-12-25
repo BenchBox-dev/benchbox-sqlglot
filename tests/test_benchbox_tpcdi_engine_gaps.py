@@ -1019,6 +1019,8 @@ class TestNtzParseOnSpark(unittest.TestCase):
             ("postgres", "SELECT strptime(x, '%Y%m%d') FROM t"),
             ("databricks", "SELECT strptime(x, '%Y%m%d') FROM t"),
             ("spark", "SELECT try_strptime(x, '%Y%m%d') FROM t"),
+            ("spark", "SELECT strptime(x, '%Y-%m-%d %H:%M:%S%z') FROM t"),
+            ("spark", "SELECT strptime(x, '%Y-%m-%d %Z') FROM t"),
         ):
             with self.subTest(dialect=dialect, sql=sql):
                 tree = parse_one(sql, read="duckdb")

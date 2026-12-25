@@ -2292,8 +2292,8 @@ def strptime_to_ntz_parse(expression: E, dialect: str = "spark", copy: bool = Tr
     daylight-saving change skips is moved an hour, and a later cast to ``TIMESTAMP_NTZ`` keeps the
     moved time. ``TO_TIMESTAMP_NTZ`` reads the text as written, as ``strptime`` does, and a cast
     of its result to ``TIMESTAMP_NTZ`` is dropped. Invalid text is treated as ``TO_TIMESTAMP``
-    treats it: an error in ANSI mode, otherwise NULL. ``try_strptime`` and a parse with a time
-    zone are left alone.
+    treats it: an error in ANSI mode, otherwise NULL. ``try_strptime`` and a format with a time
+    zone or offset (``%z``, ``%Z``) are left alone.
 
     Args:
         expression: the expression to rewrite.
@@ -2314,7 +2314,13 @@ def strptime_to_ntz_parse(expression: E, dialect: str = "spark", copy: bool = Tr
         if isinstance(node, exp.Cast) and node.to.this == exp.DType.TIMESTAMPNTZ:
             if isinstance(value, exp.Anonymous) and value.name == "TO_TIMESTAMP_NTZ":
                 return value
-        if not isinstance(node, exp.StrToTime) or node.args.get("safe") or node.args.get("zone"):
+        if (
+            not isinstance(node, exp.StrToTime)
+            or node.args.get("safe")
+            or node.args.get("zone")
+            # an offset in the text makes the value an instant, which NTZ would not convert
+            or re.search(r"(?<!%)(?:%%)*%[zZ]", node.text("format"))
+        ):
             return node
         # the pattern as the Spark generator spells it, quotes included
         pattern = exp.Var(this=generator.format_time(node))
