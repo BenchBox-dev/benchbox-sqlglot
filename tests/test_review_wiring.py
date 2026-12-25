@@ -55,7 +55,6 @@ class TestReviewWiring(unittest.TestCase):
         listed = set(re.findall(r"    - (\S+)", gate_paths.group(1)))
         wiring = {
             ".github/review.yml",
-            ".github/review-omp-config.yml",
             ".github/review-guidance.md",
             ".github/theseus-lock.json",
             ".github/theseus-bootstrap.py",

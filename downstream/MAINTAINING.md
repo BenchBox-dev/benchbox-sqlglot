@@ -31,6 +31,15 @@ rules. `.github/review-guidance.md` holds the fork's review conventions. The
 Theseus pin in both callers, their `theseus_ref` and `.github/theseus-lock.json`
 must stay one commit; `tests/test_review_wiring.py` checks this.
 
+The omp pin and the reviewer models are not kept here. `consumer.omp_source` in
+`.github/review.yml` names BenchBox's `develop` branch, and each review reads
+the `omp:` section of BenchBox's `.github/review.yml` and the model overlay it
+names at that branch's current commit. A change merged there applies to the next
+review here without a pull request in this repository, so change an omp version
+or a model, or roll one back, in BenchBox. If the source cannot be read, is
+invalid or is not a protected branch, the review stops without a verdict and
+nothing merges until BenchBox is fixed.
+
 - The required status is `review-gate`, posted only by the App. Ruleset
   `review-gate` (id 28570526) requires that App-posted status to be a success
   on the exact head being merged. `main-protection` (id 25820829) still

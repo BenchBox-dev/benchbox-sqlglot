@@ -68,7 +68,6 @@
       "paths": [
         ".github/inert-paths.txt",
         ".github/review-guidance.md",
-        ".github/review-omp-config.yml",
         ".github/review.yml",
         ".github/soundness-paths.txt",
         ".github/theseus-bootstrap.py",
