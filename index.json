@@ -164,15 +164,10 @@
       "title": "Prune stale fork branches and refresh the primary checkout (counts measured at work time)"
     },
     "fork-theseus-pin-client-id-migration-20261203": {
-      "claim": {
-        "expires_at": "2026-12-25T19:50:46Z",
-        "generation": "cf272469862641e083ebd61c690c234b",
-        "renewals": 0,
-        "worker": "omp-app-client-id-migration"
-      },
+      "claim": null,
       "needs": [],
       "priority": "low",
-      "status": "active",
+      "status": "done",
       "title": "Move the fork's review wiring to a Theseus release that uses client-id, and deliver the App client ID"
     },
     "fork-theseus-review-activation-20261201": {
