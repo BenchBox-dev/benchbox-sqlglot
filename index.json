@@ -135,6 +135,13 @@
       "status": "done",
       "title": "On the first upstream tag after v30.36.0, verify the SQLite hook, the drift report and its routing in a real refresh"
     },
+    "fork-agent-guide-20261225": {
+      "claim": null,
+      "needs": [],
+      "priority": "medium",
+      "status": "open",
+      "title": "Merge the fork section of AGENTS.md"
+    },
     "fork-maintaining-review-section-after-activation-20261203": {
       "claim": null,
       "needs": [],

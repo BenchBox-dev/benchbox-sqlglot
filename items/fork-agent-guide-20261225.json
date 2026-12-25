@@ -1,0 +1,17 @@
+{
+  "acceptance": [
+    "#284 is merged with hosted SHIP and green CI; the merge commit is recorded.",
+    "tests.test_downstream_contract passes on main after the merge."
+  ],
+  "description": "## Problem\nThe fork's AGENTS.md was upstream's file unchanged, so agents followed upstream-only rules and missed fork rules.\n\n## Outcome\nPull request #284 is merged: a short fork section at the top of AGENTS.md and its entry in downstream/patches.json.\n\n## Decision gates\n- The hosted review is voided whenever .github/review.yml changes on main while it is queued. Request a new one with the sweep in downstream/MAINTAINING.md. If two sweeps produce no verdict, stop and report.\n- A finding that changes the meaning of a rule goes to the owner.\n\n## Guardrails\n- Merge commits only, at the exact reviewed head, with green CI and the App's review-gate success. No stand-in review.\n- Do not merge while a fork release is being delivered.\n- Do not edit upstream's text below the section.",
+  "sessions": [
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:350637c2ef317a2e8d9c0f4d",
+      "at": "2026-12-25T17:45:04Z",
+      "client": "omp-coding-agent",
+      "op": "create",
+      "op_id": "c016c31cdf224004b98f313aed42b8d2",
+      "session_id": "8697e09fda6c4f1bbed541fdca69e4b0"
+    }
+  ]
+}
