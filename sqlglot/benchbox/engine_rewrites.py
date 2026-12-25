@@ -3317,7 +3317,11 @@ def cast_compared_dates(
     return expression
 
 
-def firebolt_functions(expression: E, copy: bool = True) -> E:
+def firebolt_functions(
+    expression: E,
+    copy: bool = True,
+    columns: t.Mapping[str, t.Mapping[str, str]] | None = None,
+) -> E:
     """Write the calls the ``postgres`` dialect gets wrong for Firebolt, which has no dialect.
 
     ``REGEXP_EXTRACT`` takes the flags before the group and returns NULL where DuckDB returns an
@@ -3325,7 +3329,15 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
     ``arg_min`` are ``MAX_BY`` and ``MIN_BY``. It also parenthesises a negated predicate, which
     Firebolt otherwise reads as ``(NOT x) IN ...``, and casts to ``INT`` where ``SMALLINT`` or
     ``TINYINT`` was asked, types it does not have; a ``TRY_CAST`` to either stays NULL outside its
-    range, while a ``CAST`` no longer errors there. Run it last: it leaves calls other rules cannot read.
+    range, while a ``CAST`` no longer errors there.
+
+    Firebolt also refuses arithmetic and comparisons between decimals of different precision or
+    scale. With ``columns``, a ``*`` or comparison whose operands are all known decimals casts them
+    to ``DECIMAL(38, s)``, and a ``/`` casts them to ``DOUBLE PRECISION``, which DuckDB divides in.
+    A ``*`` or comparison whose values need more than 38 digits that way is left alone.
+
+    Run it after the other rules, but before ``create_or_replace_table_to_drop_create``, whose
+    result no rule can read.
 
     ``TRY_CAST`` keeps Firebolt's own reading of text, which agrees with DuckDB on numbers within
     the type's scale and on names. It differs on others: more decimal places than the type holds
@@ -3334,6 +3346,7 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
     Args:
         expression: the expression to rewrite.
         copy: rewrite a copy instead of mutating ``expression``.
+        columns: table name (case-insensitive) to its column types.
 
     Returns:
         The rewritten expression.
@@ -3389,10 +3402,63 @@ def firebolt_functions(expression: E, copy: bool = True) -> E:
 
     if copy:
         expression = expression.copy()
+    if columns is not None:
+        _align_decimals(expression, columns)
     expression = _replace_inner_first(expression, firebolt_grammar)
     expression = _arg_extreme_calls(expression, "MAX_BY", "MIN_BY")
     expression = _replace_inner_first(expression, regexp_extract)
     return _replace_inner_first(expression, lambda node: _verbatim_try_cast(node, "postgres"))
+
+
+def _align_decimals(expression: exp.Expr, columns: t.Mapping[str, t.Mapping[str, str]]) -> None:
+    """Give the operands of each ``*``, ``/`` and comparison between decimals one type."""
+    types = {
+        table.lower(): {name.lower(): value for name, value in spec.items()}
+        for table, spec in columns.items()
+    }
+    products: dict[int, tuple[int, int]] = {}
+
+    def declared(node: exp.Expr) -> tuple[int, int] | None:
+        if id(node) in products:
+            return products[id(node)]
+        if isinstance(node, exp.Paren):
+            return declared(node.this)
+        data_type = None
+        if isinstance(node, exp.Cast):
+            data_type = node.to
+        elif isinstance(node, exp.Column):
+            select = node.find_ancestor(exp.Select)
+            if select is not None:
+                name = _source_type(select, node.table.lower(), node.name.lower(), types, ())
+                data_type = None if name is None else exp.DataType.build(name)
+        if data_type is None or data_type.this != exp.DType.DECIMAL or not data_type.expressions:
+            return None
+        sizes = [int(size.name) for size in data_type.expressions]
+        return sizes[0], sizes[1] if len(sizes) > 1 else 0
+
+    comparisons = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+    for node in reversed(list(expression.walk())):
+        if not isinstance(node, (exp.Mul, exp.Div, *comparisons)):
+            continue
+        left, right = declared(node.this), declared(node.expression)
+        if left is None or right is None:
+            continue
+        scale = max(left[1], right[1])
+        whole = (left[0] - left[1], right[0] - right[1])
+        target = f"DECIMAL(38, {scale})"
+        if isinstance(node, exp.Div):
+            target = "DOUBLE"
+        elif isinstance(node, exp.Mul):
+            # a product too wide for 38 digits is left for the engine to refuse
+            precision = sum(whole) + 2 * scale
+            if precision > 38:
+                continue
+            products[id(node)] = (precision, 2 * scale)
+        elif left == right or max(whole) + scale > 38:
+            continue
+        for key in ("this", "expression"):
+            # ``exp.cast`` keeps an existing cast of the same base type, whatever its size
+            node.set(key, exp.Cast(this=node.args[key], to=exp.DataType.build(target)))
 
 
 def databend_functions(expression: E, copy: bool = True) -> E:
@@ -3401,7 +3467,8 @@ def databend_functions(expression: E, copy: bool = True) -> E:
     Databend has ``ARG_MAX`` and ``ARG_MIN`` but not ``MAX_BY`` and ``MIN_BY``, ``LOCATE`` but not
     ``CHARINDEX``, and a ``REGEXP_EXTRACT(value, pattern, group)``, returning an empty string as
     DuckDB does, but no ``REGEXP_SUBSTR`` with a group. Its timestamp type is ``TIMESTAMP``, not
-    ``TIMESTAMPNTZ``. ``TRY_CAST`` is native, though ``snowflake``
+    ``TIMESTAMPNTZ``. An ``INTERVAL`` added or subtracted is parenthesised: Databend otherwise
+    reads a following ``AND`` or ``OR`` as part of it. ``TRY_CAST`` is native, though ``snowflake``
     writes ``CAST`` for an operand it cannot tell is text. Run it last: it leaves calls other rules
     cannot read. Its reading of text differs from DuckDB's on the edges: ``1e`` is 1, and a value
     that rounds past the precision is returned instead of NULL.
@@ -3415,6 +3482,8 @@ def databend_functions(expression: E, copy: bool = True) -> E:
     """
 
     def calls(node: exp.Expr) -> exp.Expr:
+        if isinstance(node, exp.Interval) and isinstance(node.parent, (exp.Add, exp.Sub)):
+            return exp.Paren(this=node.copy())
         if isinstance(node, exp.StrPosition) and not node.args.get("occurrence"):
             arguments = [node.args["substr"], node.this]
             if node.args.get("position"):
