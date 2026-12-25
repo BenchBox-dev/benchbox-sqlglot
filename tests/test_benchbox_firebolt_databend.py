@@ -36,6 +36,10 @@ QUERIES = {
         "SELECT g, k, NOT v IN ('a'), NOT v LIKE 'a%', NOT k BETWEEN 2 AND 3, NOT k = 1, "
         "NOT v IS NULL FROM {table} ORDER BY g, k"
     ),
+    "intervals": (
+        "SELECT g, k, DATE '2001-01-01' < DATE '2001-01-02' - INTERVAL 1 YEAR OR k = 1 "
+        "FROM {table} ORDER BY g, k"
+    ),
     "types": (
         "SELECT g, k, CAST(CAST(k AS VARCHAR) AS SMALLINT) AS n, "
         "CAST(CAST('2020-01-02 03:04:05' AS TIMESTAMP) AS DATE) AS day FROM {table} ORDER BY g, k"
@@ -135,6 +139,15 @@ class ServerParity:
                     conn.execute(f"DROP TABLE {table}")
 
 
+DECIMALS = "SELECT id, a > c * q, a < c * q, a = c, a / b, c * q FROM {table} ORDER BY id"
+DECIMAL_TYPES = {
+    "a": "DECIMAL(15, 2)",
+    "b": "DECIMAL(12, 0)",
+    "c": "DECIMAL(8, 2)",
+    "q": "DECIMAL(6, 0)",
+}
+
+
 class TestNestedAndSkippedCalls(unittest.TestCase):
     def rendered(self, rewrite, dialect, sql):
         return rewrite(parse_one(sql, read="duckdb")).sql(dialect)
@@ -184,6 +197,43 @@ class TestNestedAndSkippedCalls(unittest.TestCase):
                     "THEN TRY_CAST(v AS INT) END FROM t",
                 )
 
+    def test_an_interval_is_parenthesised_for_databend(self):
+        sql = "SELECT d - INTERVAL 100 YEAR OR x FROM t"
+        self.assertEqual(
+            self.rendered(databend_functions, "snowflake", sql),
+            "SELECT d - (INTERVAL '100 YEAR') OR x FROM t",
+        )
+
+    def test_decimals_of_different_types_are_aligned_for_firebolt(self):
+        columns = {"t": {"a": "DECIMAL(15, 2)", "c": "DECIMAL(8, 2)", "q": "DECIMAL(6, 0)"}}
+        sql = "SELECT a > c * q, a / q, a + 1, a = a FROM t"
+        rendered = firebolt_functions(parse_one(sql, read="duckdb"), columns=columns)
+        self.assertEqual(
+            rendered.sql("postgres"),
+            "SELECT CAST(a AS DECIMAL(38, 4)) > CAST(CAST(c AS DECIMAL(38, 2)) "
+            "* CAST(q AS DECIMAL(38, 2)) AS DECIMAL(38, 4)), "
+            "CAST(a AS DOUBLE PRECISION) / CAST(q AS DOUBLE PRECISION), a + 1, a = a FROM t",
+        )
+        untyped = parse_one("SELECT x > y * z FROM t", read="duckdb")
+        self.assertEqual(firebolt_functions(untyped, columns=columns), untyped)
+
+    def test_operands_that_are_already_decimal_casts_are_aligned(self):
+        tree = parse_one(
+            "SELECT CAST(a AS DECIMAL(15, 2)) > CAST(q AS DECIMAL(6, 0)) FROM t", read="duckdb"
+        )
+        self.assertEqual(
+            firebolt_functions(tree, columns={}).sql("postgres"),
+            "SELECT CAST(CAST(a AS DECIMAL(15, 2)) AS DECIMAL(38, 2)) "
+            "> CAST(CAST(q AS DECIMAL(6, 0)) AS DECIMAL(38, 2)) FROM t",
+        )
+
+    def test_decimals_too_wide_to_align_are_left_alone(self):
+        columns = {"t": {"a": "DECIMAL(38, 0)", "b": "DECIMAL(38, 20)", "c": "DECIMAL(30, 0)"}}
+        for sql in ("SELECT a > b FROM t", "SELECT a * b FROM t", "SELECT c * c * c FROM t"):
+            with self.subTest(sql):
+                tree = parse_one(sql, read="duckdb")
+                self.assertEqual(firebolt_functions(tree, columns=columns), tree)
+
     def test_arg_max_null_is_left_alone(self):
         tree = parse_one("SELECT arg_max_null(a, b), arg_min_null(a, b) FROM t", read="duckdb")
         self.assertEqual(firebolt_functions(tree), tree)
@@ -220,6 +270,27 @@ class TestFireboltRewrites(ServerParity, unittest.TestCase):
     @engines.requires_engine("firebolt")
     def test_queries_match_duckdb(self):
         self.parity({**QUERIES, "ignore_nulls": IGNORE_NULLS})
+
+    @engines.requires_engine("firebolt")
+    def test_decimal_arithmetic_matches_duckdb(self):
+        import duckdb
+
+        table = f"money_{uuid.uuid4().hex}"
+        columns = ", ".join(f"{name} {type_}" for name, type_ in DECIMAL_TYPES.items())
+        create = f"CREATE TABLE {table} (id INT, {columns})"
+        values = "(1, 1234567.89, 7, 10.25, 3), (2, 30.75, 3, 10.25, 3), (3, NULL, 2, 1.00, 2)"
+        sql = DECIMALS.format(table=table)
+        tree = firebolt_functions(parse_one(sql, read="duckdb"), columns={table: DECIMAL_TYPES})
+        with duckdb.connect() as reference, engines.connect("firebolt") as conn:
+            conn.execute(create)
+            try:
+                reference.execute(create)
+                for connection in (reference, conn):
+                    connection.execute(f"INSERT INTO {table} VALUES {values}")
+                expected = comparable(reference.execute(sql).fetchall())
+                self.assertEqual(comparable(conn.execute(tree.sql("postgres"))), expected)
+            finally:
+                conn.execute(f"DROP TABLE {table}")
 
     @engines.requires_engine("firebolt")
     def test_try_cast_matches_duckdb(self):
