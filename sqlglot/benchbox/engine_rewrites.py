@@ -14,6 +14,7 @@ from collections import Counter
 from decimal import Decimal
 
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
 
 E = t.TypeVar("E", bound=exp.Expr)
 
@@ -2282,6 +2283,50 @@ def to_timestamp_text_to_cast(expression: E, dialect: str = "postgres", copy: bo
             pieces += [exp.Literal.string(separators[code]), fields[code]]
         node.replace(exp.cast(_concat(pieces), exp.DType.TIMESTAMP))
     return expression
+
+
+def strptime_to_ntz_parse(expression: E, dialect: str = "spark", copy: bool = True) -> E:
+    """Write ``strptime(text, format)`` as ``TO_TIMESTAMP_NTZ(text, format)`` for Spark.
+
+    Spark's ``TO_TIMESTAMP`` parses in the session time zone, so a wall-clock time that a
+    daylight-saving change skips is moved an hour, and a later cast to ``TIMESTAMP_NTZ`` keeps the
+    moved time. ``TO_TIMESTAMP_NTZ`` reads the text as written, as ``strptime`` does, and a cast
+    of its result to ``TIMESTAMP_NTZ`` is dropped. Invalid text is treated as ``TO_TIMESTAMP``
+    treats it: an error in ANSI mode, otherwise NULL. ``try_strptime`` and a format with a time
+    zone or offset (``%z``, ``%Z``) are left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect; only ``spark`` is rewritten.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    if not _targets(dialect, ("spark",)):
+        return expression
+    generator = Dialect.get_or_raise("spark").generator()
+
+    def parse(node: exp.Expr) -> exp.Expr:
+        value = node.this if isinstance(node, exp.Cast) else None
+        if isinstance(node, exp.Cast) and node.to.this == exp.DType.TIMESTAMPNTZ:
+            if isinstance(value, exp.Anonymous) and value.name == "TO_TIMESTAMP_NTZ":
+                return value
+        if (
+            not isinstance(node, exp.StrToTime)
+            or node.args.get("safe")
+            or node.args.get("zone")
+            # an offset in the text makes the value an instant, which NTZ would not convert
+            or re.search(r"(?<!%)(?:%%)*%[zZ]", node.text("format"))
+        ):
+            return node
+        # the pattern as the Spark generator spells it, quotes included
+        pattern = exp.Var(this=generator.format_time(node))
+        return exp.Anonymous(this="TO_TIMESTAMP_NTZ", expressions=[node.this, pattern])
+
+    return _replace_inner_first(expression, parse)
 
 
 def _window_definition(select: exp.Select, window: exp.Window) -> exp.Window | None:
