@@ -2,7 +2,7 @@
   "acceptance": [
     "Decision gate: Theseus release-0-3-14-20261224 is done, BenchBox adopt-theseus-0-3-14-20261224 is done with a real review proven, and this repository's shared-settings switch is merged.",
     "Verify: the lock, both workflow pins and theseus_ref name one 0.3.14 commit, and Theseus's own lock check passes against the published hashes.",
-    "Verify: after the merge, one gate sweep and one review sweep pass, and one ordinary review runs 0.3.14 and returns a valid verdict.",
+    "Verify: after the merge, one gate sweep and one review sweep pass. (The owner dropped the ordinary review here on 25 December 2026; BenchBox proved the same build in run 51703020430.)",
     "Guardrail: change only the lock, its pins, and the tests and documents that state them."
   ],
   "context": "Guardrails: merge only with a hosted SHIP on the exact head and green required checks (Theseus, datagen, sqlglot: --match-head-commit; BenchBox: make pr-preflight, pr-open, pr-arm from a worktree). Never bypass a gate, admin-merge, edit a ruleset, weaken a check, use a stand-in approval or reset a backoff. Commit as Joe Harris with no agent trailers. Put no credentials or raw logs in trackers or PRs. If a review keeps a finding after one evidenced dispute, an unexpected model answers, or a check fails twice for the same cause, stop and ask the owner. Do not roll back without an answer.\n\n24 Dec 2026: prepared locally as d501bb0fa on chore/theseus-0.3.14, on top of PR 278; Theseus's lock check passes against the published files. Not pushed: it waits for BenchBox's proof on 0.3.14.\n\n2026-12-25: PR 286 is open and its lock is verified against the published files. Do not merge it before BenchBox adopt-theseus-0-3-14-20261224 is done (its review sweep on 0.3.14 is pending).\n\n2026-12-25: PR 286 merged as 4266ff6a53. Its own review ran on 0.3.13, the version trusted before the merge, so an ordinary review on 0.3.14 is still needed, plus the two sweeps.\n\n2026-12-25: both sweeps passed on 0.3.14 after the merge: review 51724804807, gate 51724804722. Only the ordinary review on 0.3.14 is missing. The owner has been asked whether to drop that requirement, because BenchBox has already completed an ordinary review on the same build (run 51703020430); do not close this item without that answer or the review.",
@@ -68,6 +68,14 @@
       "client": "omp-coding-agent",
       "op": "decide",
       "op_id": "14f4412440c4401da0f9354ff9266751",
+      "session_id": "10981b2eaf0c4adba922166eb823aa64"
+    },
+    {
+      "actor": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3",
+      "at": "2026-12-25T13:52:39Z",
+      "client": "omp-coding-agent",
+      "op": "update",
+      "op_id": "c21a28c3dca1476aada6b6929b264021",
       "session_id": "10981b2eaf0c4adba922166eb823aa64"
     }
   ]
