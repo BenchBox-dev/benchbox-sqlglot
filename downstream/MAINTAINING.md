@@ -817,7 +817,9 @@ change). `retry: true` re-attempts an input that already failed.
 **Credentials.** The App is installed on this repository only, with
 contents, pull-requests and issues write and checks, statuses and actions read.
 It must not be a bypass actor of any ruleset or branch protection. Configure the
-secrets `BENCHBOX_UPSTREAM_APP_ID` and `BENCHBOX_UPSTREAM_APP_PRIVATE_KEY` and the
+secrets `BENCHBOX_UPSTREAM_CLIENT_ID` (the App's client ID, which mints the
+publisher's token), `BENCHBOX_UPSTREAM_APP_ID` (the numeric id, which the readiness
+check compares with the App) and `BENCHBOX_UPSTREAM_APP_PRIVATE_KEY`, and the
 variables `BENCHBOX_UPSTREAM_ENABLED` and `BENCHBOX_UPSTREAM_APP_SLUG` (the App's
 slug; its issues are authored by `<slug>[bot]`) in this repository. The controller
 adopts, updates and closes only open issues authored by that login that carry its
