@@ -217,6 +217,16 @@ class TestNestedAndSkippedCalls(unittest.TestCase):
         untyped = parse_one("SELECT x > y * z FROM t", read="duckdb")
         self.assertEqual(firebolt_functions(untyped, columns=columns), untyped)
 
+    def test_operands_that_are_already_decimal_casts_are_aligned(self):
+        tree = parse_one(
+            "SELECT CAST(a AS DECIMAL(15, 2)) > CAST(q AS DECIMAL(6, 0)) FROM t", read="duckdb"
+        )
+        self.assertEqual(
+            firebolt_functions(tree, columns={}).sql("postgres"),
+            "SELECT CAST(CAST(a AS DECIMAL(15, 2)) AS DECIMAL(38, 2)) "
+            "> CAST(CAST(q AS DECIMAL(6, 0)) AS DECIMAL(38, 2)) FROM t",
+        )
+
     def test_decimals_too_wide_to_align_are_left_alone(self):
         columns = {"t": {"a": "DECIMAL(38, 0)", "b": "DECIMAL(38, 20)", "c": "DECIMAL(30, 0)"}}
         for sql in ("SELECT a > b FROM t", "SELECT a * b FROM t", "SELECT c * c * c FROM t"):

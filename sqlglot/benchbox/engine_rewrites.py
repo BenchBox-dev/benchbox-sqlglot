@@ -3457,7 +3457,8 @@ def _align_decimals(expression: exp.Expr, columns: t.Mapping[str, t.Mapping[str,
         elif left == right or max(whole) + scale > 38:
             continue
         for key in ("this", "expression"):
-            node.set(key, exp.cast(node.args[key], target, copy=False))
+            # ``exp.cast`` keeps an existing cast of the same base type, whatever its size
+            node.set(key, exp.Cast(this=node.args[key], to=exp.DataType.build(target)))
 
 
 def databend_functions(expression: E, copy: bool = True) -> E:
