@@ -18,6 +18,7 @@ from sqlglot.benchbox.engine_rewrites import (
     interval_range_frames_to_day_offsets,
     range_windows_to_self_join,
     statement_timestamp_naive,
+    strptime_to_ntz_parse,
     strftime_to_date_parts,
     temporary_table_to_table,
     temporary_view_names,
@@ -990,6 +991,64 @@ class TestRebuildOfATableFromItself(unittest.TestCase):
         finally:
             with engines.connect(engine) as conn:
                 conn.execute(f"DROP DATABASE {database} FORCE")
+
+
+class TestNtzParseOnSpark(unittest.TestCase):
+    QUERY = (
+        "SELECT CAST(CAST(strptime(v, '%Y%m%d-%H%M%S') AS TIMESTAMP) AS VARCHAR) "
+        "FROM {table} ORDER BY id"
+    )
+    # 02:30 on 2026-03-08 does not exist in America/New_York
+    VALUES = "(1, '20260308-023000'), (2, '20260115-120000')"
+
+    def rewritten(self, sql, dialect="spark"):
+        return strptime_to_ntz_parse(parse_one(sql, read="duckdb"), dialect=dialect).sql(dialect)
+
+    def test_formatted_parse_becomes_ntz_without_the_cast(self):
+        self.assertEqual(
+            self.rewritten("SELECT CAST(strptime(x, '%Y%m%d-%H%M%S') AS TIMESTAMP) FROM t"),
+            "SELECT TO_TIMESTAMP_NTZ(x, 'yyyyMMdd-HHmmss') FROM t",
+        )
+        self.assertEqual(
+            self.rewritten("SELECT CAST(strptime(x, '%Y%m%d') AS DATE) FROM t"),
+            "SELECT CAST(TO_TIMESTAMP_NTZ(x, 'yyyyMMdd') AS DATE) FROM t",
+        )
+
+    def test_other_dialects_and_safe_parses_are_left_alone(self):
+        for dialect, sql in (
+            ("postgres", "SELECT strptime(x, '%Y%m%d') FROM t"),
+            ("databricks", "SELECT strptime(x, '%Y%m%d') FROM t"),
+            ("spark", "SELECT try_strptime(x, '%Y%m%d') FROM t"),
+        ):
+            with self.subTest(dialect=dialect, sql=sql):
+                tree = parse_one(sql, read="duckdb")
+                self.assertEqual(strptime_to_ntz_parse(tree, dialect=dialect), tree)
+
+    @engines.requires_engine("pyspark")
+    def test_a_skipped_wall_clock_time_is_kept_on_spark(self):
+        table = f"gap_{uuid.uuid4().hex}"
+        with engines.connect("pyspark") as conn:
+            zone = conn.execute("SET spark.sql.session.timeZone")[0][1]
+            ansi = conn.execute("SET spark.sql.ansi.enabled")[0][1]
+            conn.execute(f"CREATE TABLE {table} (id INT, v STRING) USING parquet")
+            try:
+                conn.execute("SET spark.sql.session.timeZone = America/New_York")
+                conn.execute(f"INSERT INTO {table} VALUES {self.VALUES}")
+                rows = conn.execute(self.rewritten(self.QUERY.format(table=table)))
+                self.assertEqual(
+                    [row[0] for row in rows], ["2026-03-08 02:30:00", "2026-01-15 12:00:00"]
+                )
+                conn.execute(f"INSERT INTO {table} VALUES (3, 'nonsense')")
+                conn.execute("SET spark.sql.ansi.enabled = true")
+                with self.assertRaises(Exception):
+                    conn.execute(self.rewritten(self.QUERY.format(table=table)))
+                conn.execute("SET spark.sql.ansi.enabled = false")
+                rows = conn.execute(self.rewritten(self.QUERY.format(table=table)))
+                self.assertIsNone(rows[2][0])
+            finally:
+                conn.execute(f"SET spark.sql.session.timeZone = {zone}")
+                conn.execute(f"SET spark.sql.ansi.enabled = {ansi}")
+                conn.execute(f"DROP TABLE {table}")
 
 
 class TestYearRangeFramesToNumericKey(unittest.TestCase):
