@@ -136,15 +136,10 @@
       "title": "On the first upstream tag after v30.36.0, verify the SQLite hook, the drift report and its routing in a real refresh"
     },
     "fork-agent-guide-20261225": {
-      "claim": {
-        "expires_at": "2026-12-26T18:07:12Z",
-        "generation": "a62af3c6c54e43cbb4b50ca2770f34e8",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:350637c2ef317a2e8d9c0f4d"
-      },
+      "claim": null,
       "needs": [],
       "priority": "medium",
-      "status": "active",
+      "status": "done",
       "title": "Merge the fork section of AGENTS.md"
     },
     "fork-maintaining-review-section-after-activation-20261203": {
