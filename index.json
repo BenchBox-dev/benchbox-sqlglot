@@ -2,15 +2,10 @@
   "batches": {},
   "items": {
     "adopt-shared-review-config-20261223": {
-      "claim": {
-        "expires_at": "2026-12-26T04:31:45Z",
-        "generation": "ee63396a2806416f93752fadaa707d94",
-        "renewals": 0,
-        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:d65654d8c95b7ecada2c1ab3"
-      },
+      "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "active",
+      "status": "done",
       "title": "Move benchbox-sqlglot to the new Theseus release and the shared review setting"
     },
     "adopt-theseus-0-3-14-20261224": {
