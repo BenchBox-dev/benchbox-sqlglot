@@ -19,7 +19,6 @@ from sqlglot.benchbox.engine_rewrites import (
     insert_select_cast_to_target,
     interval_range_frames_to_day_offsets,
     materialize_filtered_source,
-    overwrite_table_from_itself,
     range_windows_to_self_join,
     rebuild_table_keeping_definition,
     statement_timestamp_naive,
@@ -2098,29 +2097,94 @@ class TestMaterializeFilteredSource(unittest.TestCase):
             )
 
 
-class TestOverwriteTableFromItself(unittest.TestCase):
-    def rewrite(self, sql, dialect="spark"):
-        return overwrite_table_from_itself(parse_one(sql, read="spark"), dialect=dialect).sql("spark")
+class TestRebuildAsOverwriteOnSpark(unittest.TestCase):
+    def rewrite(self, sql, **args):
+        args.setdefault("dialect", "spark")
+        return rebuild_table_keeping_definition(parse_one(sql, read="spark"), **args)
 
     def test_a_rebuild_from_itself_overwrites_the_table(self):
         self.assertEqual(
-            self.rewrite("CREATE OR REPLACE TABLE t USING DELTA AS SELECT t.id, t.v + 1 AS v FROM t"),
-            "INSERT OVERWRITE TABLE t SELECT t.id, t.v + 1 AS v FROM t",
+            self.rewrite("CREATE OR REPLACE TABLE t USING DELTA AS SELECT t.id, t.v FROM t").sql(
+                "spark"
+            ),
+            "INSERT OVERWRITE TABLE t SELECT t.id, t.v FROM t",
         )
 
-    def test_other_statements_are_unchanged(self):
+    def test_the_columns_keep_the_order_of_the_query(self):
+        for columns in ("t.id, t.v, t.w", "t.w, t.id, t.v"):
+            sql = self.rewrite(f"CREATE OR REPLACE TABLE t AS SELECT {columns} FROM t").sql("spark")
+            self.assertEqual(sql, f"INSERT OVERWRITE TABLE t SELECT {columns} FROM t")
+
+    def test_a_with_before_the_create_moves_into_the_query(self):
+        sql = "WITH c AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS SELECT * FROM c"
+        self.assertEqual(
+            insert_cte_inside_query(self.rewrite(sql)).sql("spark"),
+            "INSERT OVERWRITE TABLE t WITH c AS (SELECT * FROM t) SELECT * FROM c",
+        )
+        self.assertIn(
+            "INSERT INTO t__rebuilt WITH c AS (SELECT * FROM t) SELECT * FROM c",
+            self.rewrite(sql, dialect="clickhouse").sql("clickhouse"),
+        )
+
+    def test_two_with_clauses_are_merged_and_a_repeated_name_refused(self):
+        insert = self.rewrite(
+            "WITH RECURSIVE a AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS "
+            "WITH b AS (SELECT * FROM a) SELECT * FROM b"
+        )
+        self.assertEqual(
+            insert_cte_inside_query(insert).sql("spark"),
+            "INSERT OVERWRITE TABLE t WITH RECURSIVE a AS (SELECT * FROM t), "
+            "b AS (SELECT * FROM a) SELECT * FROM b",
+        )
+        with self.assertRaisesRegex(ValueError, "both WITH clauses: a"):
+            self.rewrite(
+                "WITH a AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS "
+                "WITH a AS (SELECT * FROM t) SELECT * FROM a"
+            )
+
+    def test_only_the_target_itself_is_a_self_read(self):
         for sql in (
             "CREATE OR REPLACE TABLE t AS SELECT * FROM u",
+            "CREATE OR REPLACE TABLE t AS SELECT * FROM other.t",
+            "CREATE OR REPLACE TABLE s.t AS SELECT * FROM t",
+            "CREATE OR REPLACE TABLE t AS WITH t AS (SELECT * FROM u) SELECT * FROM t",
+            "WITH t AS (SELECT * FROM u) CREATE OR REPLACE TABLE t AS SELECT * FROM t",
             "CREATE TABLE t AS SELECT * FROM t",
             "CREATE OR REPLACE TEMPORARY TABLE t AS SELECT * FROM t",
             "CREATE OR REPLACE VIEW t AS SELECT * FROM t",
             "INSERT INTO t SELECT * FROM t",
         ):
-            with self.subTest(sql=sql):
-                tree = parse_one(sql, read="spark")
-                self.assertIs(overwrite_table_from_itself(tree), tree)
-        tree = parse_one("CREATE OR REPLACE TABLE t AS SELECT * FROM t", read="spark")
-        self.assertIs(overwrite_table_from_itself(tree, dialect="clickhouse"), tree)
+            for dialect in ("spark", "clickhouse"):
+                with self.subTest(sql=sql, dialect=dialect):
+                    tree = parse_one(sql, read="spark")
+                    self.assertIs(rebuild_table_keeping_definition(tree, dialect=dialect), tree)
+        self.assertIsInstance(
+            self.rewrite("CREATE OR REPLACE TABLE s.t AS SELECT * FROM s.t"), exp.Insert
+        )
+        self.assertIsInstance(
+            self.rewrite(
+                "CREATE OR REPLACE TABLE t AS WITH t AS (SELECT * FROM t) SELECT * FROM t"
+            ),
+            exp.Insert,
+        )
+
+    @engines.requires_engine("sail")
+    def test_not_null_survives_on_sail(self):
+        rebuild = self.rewrite(
+            "CREATE OR REPLACE TABLE t AS SELECT t.id, CASE WHEN t.id = 1 THEN 'b' ELSE t.v END "
+            "AS v FROM t"
+        ).sql("spark")
+        with tempfile.TemporaryDirectory() as directory, engines.connect("sail") as sail:
+            sail.execute(
+                f"CREATE TABLE t (id BIGINT NOT NULL, v STRING) USING delta LOCATION '{directory}'"
+            )
+            sail.execute("INSERT INTO t VALUES (1, 'a'), (2, 'c')")
+            sail.execute(rebuild)
+            self.assertEqual(sail.execute("SELECT id, v FROM t ORDER BY id"), [(1, "b"), (2, "c")])
+            with self.assertRaisesRegex(Exception, "NOT.NULL"):
+                sail.execute("INSERT OVERWRITE TABLE t SELECT CAST(NULL AS BIGINT), v FROM t")
+            self.assertEqual(sail.execute("SELECT count(*) FROM t"), [(2,)])
+            print("sail", sail.execute("SELECT version()")[0][0])
 
 
 class TestRebuildKeepingDefinition(unittest.TestCase):
