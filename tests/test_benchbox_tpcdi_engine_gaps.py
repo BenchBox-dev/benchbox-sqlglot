@@ -8,6 +8,7 @@ from sqlglot import exp, parse_one
 from sqlglot.benchbox.compat import filtered_aggregates_to_conditional, inline_select_aliases
 from sqlglot.benchbox.engine_rewrites import (
     cast_concat_operands_to_text,
+    cast_smallint_to_integer,
     cast_time_to_text,
     cast_compared_dates,
     create_or_replace_table_to_drop_create,
@@ -360,7 +361,7 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
     def test_iso_timestamp_text_is_left_for_other_dialects(self):
         untouched(
             self,
-            ("duckdb", "presto", "spark", "postgres"),
+            ("duckdb", "spark", "postgres"),
             timestamp_text_iso_cast,
             "SELECT CAST('2014-04-21T08:41:01' AS TIMESTAMP), CAST(a AS TIMESTAMP)",
             columns=["a"],
@@ -1980,6 +1981,63 @@ class TestMaterializeFilteredSource(unittest.TestCase):
                 "c AS (SELECT CAST(v AS INT) AS x FROM finwire_2 WHERE k = 3) SELECT x FROM a",
                 tables=["finwire", "finwire_2"],
             )
+
+
+class TestPrestoCasts(unittest.TestCase):
+    def rewritten(self, sql):
+        tree = cast_smallint_to_integer(parse_one(sql, read="duckdb"))
+        return timestamp_text_iso_cast(tree, columns=["actionts"], dialect="presto").sql("presto")
+
+    def test_smallint_targets_become_integer(self):
+        self.assertEqual(
+            self.rewritten("SELECT CAST(NULLIF(x, '') AS SMALLINT), CAST(y AS BIGINT) FROM t"),
+            "SELECT CAST(NULLIF(x, '') AS INTEGER), CAST(y AS BIGINT) FROM t",
+        )
+        self.assertEqual(
+            self.rewritten("SELECT TRY_CAST(x AS SMALLINT) FROM t"),
+            "SELECT CASE WHEN TRY_CAST(x AS INTEGER) BETWEEN -32768 AND 32767 "
+            "THEN TRY_CAST(x AS INTEGER) END FROM t",
+        )
+
+    def test_other_dialects_keep_smallint(self):
+        for dialect in ("trino", "duckdb", "spark", "postgres"):
+            with self.subTest(dialect):
+                tree = parse_one("SELECT CAST(x AS SMALLINT) FROM t", read="duckdb")
+                self.assertEqual(cast_smallint_to_integer(tree, dialect=dialect), tree)
+
+    @engines.requires_engine("presto")
+    def test_failing_statements_run_on_presto(self):
+        table = f"casts_{uuid.uuid4().hex}"
+        source = f"memory.default.{table}"
+        target = f"iceberg.default.{table}"
+        with engines.connect("presto") as conn:
+            conn.execute("CREATE SCHEMA IF NOT EXISTS iceberg.default")
+            conn.execute(
+                f"CREATE TABLE {source} AS SELECT * FROM "
+                "(VALUES ('3', '2007-07-07T16:07:49', '40000')) AS v(x, actionts, big)"
+            )
+            try:
+                create = f"CREATE TABLE {target} AS SELECT CAST(NULLIF(x, '') AS SMALLINT) AS x FROM {source}"
+                # the fault this works around; if Presto stops failing, the rewrite can go
+                with self.assertRaisesRegex(RuntimeError, "ShortArrayBlock"):
+                    conn.execute(create)
+                conn.execute(f"DROP TABLE IF EXISTS {target}")
+                conn.execute(self.rewritten(create))
+                self.assertEqual(conn.execute(f"SELECT x FROM {target}"), [(3,)])
+
+                stamp = f"SELECT CAST(actionts AS TIMESTAMP) FROM {source}"
+                with self.assertRaises(RuntimeError):
+                    conn.execute(stamp)
+                self.assertEqual(
+                    conn.execute(self.rewritten(stamp)), [("2007-07-07 16:07:49.000",)]
+                )
+                self.assertEqual(
+                    conn.execute(self.rewritten(f"SELECT TRY_CAST(big AS SMALLINT) FROM {source}")),
+                    [(None,)],
+                )
+            finally:
+                conn.execute(f"DROP TABLE IF EXISTS {target}")
+                conn.execute(f"DROP TABLE {source}")
 
 
 if __name__ == "__main__":
