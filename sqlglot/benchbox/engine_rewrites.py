@@ -3622,3 +3622,155 @@ def _arg_extreme_calls(expression: E, maximum: str, minimum: str) -> E:
         return exp.Anonymous(this=name, expressions=[value, key])
 
     return _replace_inner_first(expression, call)
+
+
+def materialize_filtered_source(
+    expression: E,
+    dialect: str = "spark",
+    tables: t.Collection[str] = (),
+    table_format: str | None = None,
+    copy: bool = True,
+) -> exp.Expr:
+    """Store the rows an ``INSERT`` filters from a listed table before it casts them.
+
+    Sail evaluates a projection's casts on rows the ``WHERE`` removes, so an ``INSERT`` that casts
+    text of one record type fails on the others. For every ``SELECT`` that is the query of the
+    ``INSERT`` or the body of one of its CTEs, reads one listed table without joins and casts in its
+    projection, the conjuncts of its ``WHERE`` that use only that table's columns, hold no subquery
+    and call no function that could answer differently the second time are stored first, and the ``SELECT`` reads the stored rows. Its ``WHERE`` is kept.
+
+    The result is ``CREATE TABLE ... AS SELECT``, the ``INSERT`` with its
+    CTEs placed as :func:`insert_cte_inside_query` places them, and a final ``DROP TABLE``,
+    returned as one ``Command`` separated by ``;``. Apply it before ``insert_cte_inside_query``,
+    which leaves a ``Command`` alone, and after every other rewrite; stop at the first statement
+    that fails. A table a failed run leaves is not dropped: the next ``CREATE TABLE`` fails on it
+    until someone has looked. Statements that do not qualify are returned unchanged.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect; only ``spark`` is rewritten.
+        tables: the source tables whose filtered rows are stored.
+        table_format: the ``USING`` format of the stored tables.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The statements as one expression, or ``expression``.
+
+    Raises:
+        ValueError: the statement already names a table the rewrite would create.
+    """
+    if not _targets(dialect, ("spark",)) or not isinstance(expression, exp.Insert):
+        return expression
+
+    listed = {name.lower() for name in tables}
+    listed -= {cte.alias_or_name.lower() for cte in expression.find_all(exp.CTE)}
+    statement = expression.copy() if copy else expression
+    stored: dict[tuple[str, str], exp.Table] = {}
+    creates: list[exp.Create] = []
+    used = {table.name.lower() for table in statement.find_all(exp.Table)}
+
+    for select in list(statement.find_all(exp.Select)):
+        source, condition = _storable_filter(statement, select, listed, dialect)
+        if source is None:
+            continue
+        key = (source.name.lower(), condition.sql(dialect))
+        if key not in stored:
+            count = sum(1 for name, _ in stored if name == key[0])
+            suffix = f"_{count + 1}" if count else ""
+            name = f"__bb_filtered_{key[0]}{suffix}"
+            if name in used:
+                raise ValueError(
+                    f"materialize_filtered_source: the statement already reads {name!r}"
+                )
+            used.add(name)
+            stored[key] = exp.to_table(name)
+            unaliased = source.copy()
+            unaliased.set("alias", None)
+            properties = None
+            if table_format:
+                file_format = exp.FileFormatProperty(this=exp.var(table_format.upper()))
+                properties = exp.Properties(expressions=[file_format])
+            creates.append(
+                exp.Create(
+                    this=stored[key].copy(),
+                    kind="TABLE",
+                    properties=properties,
+                    expression=exp.select("*").from_(unaliased).where(condition),
+                )
+            )
+        replacement = stored[key].copy()
+        replacement.set(
+            "alias",
+            source.args.get("alias") or exp.TableAlias(this=source.this.copy()),
+        )
+        source.replace(replacement)
+
+    if not creates:
+        return expression
+
+    statements = []
+    for create in creates:
+        # no DROP first: it could destroy a table this statement never created
+        statements.append(create.sql(dialect))
+    statements.append(insert_cte_inside_query(statement, dialect).sql(dialect))
+    statements += [
+        exp.Drop(tables=[create.this.copy()], kind="TABLE").sql(dialect) for create in creates
+    ]
+    head, tail = "; ".join(statements).split(" ", 1)
+    return exp.Command(this=head, expression=" " + tail)
+
+
+_STABLE_FUNCTIONS = (
+    exp.Connector,
+    exp.Coalesce,
+    exp.Length,
+    exp.Lower,
+    exp.Substring,
+    exp.Trim,
+    exp.Upper,
+)
+
+
+def _storable_filter(
+    statement: exp.Insert, select: exp.Select, listed: set[str], dialect: str
+) -> tuple[exp.Table | None, exp.Expr]:
+    nothing = (None, exp.true())
+    if not (isinstance(select.parent, exp.CTE) or select is statement.expression):
+        return nothing
+    source = select.args.get("from_") and select.args["from_"].this
+    where = select.args.get("where")
+    if (
+        not isinstance(source, exp.Table)
+        or source.name.lower() not in listed
+        or source.args.get("db")
+        or (source.args.get("alias") and source.args["alias"].columns)
+        or select.args.get("joins")
+        or select.args.get("laterals")
+        or where is None
+        or not any(projection.find(exp.Cast) for projection in select.expressions)
+    ):
+        return nothing
+
+    qualifiers = {"", source.alias_or_name.lower()}
+    conditions = []
+    for conjunct in where.this.flatten() if isinstance(where.this, exp.And) else [where.this]:
+        # a function such as CURRENT_TIMESTAMP could answer differently in the second statement
+        unstable = any(
+            not isinstance(node, _STABLE_FUNCTIONS) for node in conjunct.find_all(exp.Func)
+        )
+        if (
+            unstable
+            or conjunct.find(exp.Query)
+            or not all(
+                column.table.lower() in qualifiers for column in conjunct.find_all(exp.Column)
+            )
+        ):
+            continue
+        conjunct = conjunct.copy()
+        for column in conjunct.find_all(exp.Column):
+            column.set("table", None)
+        conditions.append(conjunct)
+
+    if not conditions:
+        return nothing
+    return source, exp.and_(*conditions, dialect=dialect)
