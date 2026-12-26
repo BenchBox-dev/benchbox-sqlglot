@@ -142,6 +142,8 @@ jobs:
             > catalog/iceberg.properties
           docker run -d --name presto -p 8080:8080 -v "$PWD/catalog:/opt/presto-server/etc/catalog:ro" \
             prestodb/presto:0.297@sha256:7da6d257a4c879f61b5010feca9d73ff70b069935505edb2ecff435cbe486bf9
+          # a HADOOP catalog cannot make a schema until its warehouse directory exists
+          docker exec presto mkdir -p /tmp/warehouse
       - run: |
           uv venv
           uv pip install -e . -r downstream/engines-requirements.txt
