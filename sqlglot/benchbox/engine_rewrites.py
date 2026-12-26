@@ -1795,6 +1795,69 @@ def create_or_replace_table_to_drop_create(
     )
 
 
+def rebuild_table_keeping_definition(
+    expression: E, dialect: str = "clickhouse", copy: bool = True
+) -> exp.Expr:
+    """Rebuild a table from itself without letting the query redefine its columns, for ClickHouse.
+
+    ``update_to_rebuild`` writes ``CREATE OR REPLACE TABLE t AS q``, where ``q`` reads ``t``.
+    ClickHouse takes the new column types from ``q``, which makes columns ``Nullable``. This writes
+    ``DROP TABLE IF EXISTS t__rebuilt``, ``CREATE TABLE t__rebuilt AS t`` (the definition of ``t``),
+    ``INSERT INTO t__rebuilt q SETTINGS insert_null_as_default = 0`` (a ``NULL`` for a column that
+    is not ``Nullable`` fails rather than becoming a default), ``EXCHANGE TABLES t AND t__rebuilt``
+    and ``DROP TABLE t__rebuilt``, as one ``Command`` separated by ``;``. ``EXCHANGE TABLES`` needs
+    an ``Atomic`` database. Apply it after every other rewrite, including any that renames ``t``,
+    and stop at the first statement that fails.
+
+    A ``CREATE OR REPLACE TABLE`` whose query does not read its target, a temporary table and one
+    with a column list are returned unchanged.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect; only ``clickhouse`` is rewritten.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The statements as one expression, or ``expression``.
+    """
+    if (
+        not _targets(dialect, ("clickhouse",))
+        or not isinstance(expression, exp.Create)
+        or not expression.args.get("replace")
+        or str(expression.args.get("kind")).upper() != "TABLE"
+        or not isinstance(expression.this, exp.Table)
+        or not isinstance(expression.expression, exp.Query)
+        or expression.find(exp.TemporaryProperty)
+        or not _reads_table(expression, expression.this)
+    ):
+        return expression
+    if copy:
+        expression = expression.copy()
+
+    target = expression.this
+    rebuilt = target.copy()
+    name = target.this
+    rebuilt.set(
+        "this", exp.to_identifier(f"{name.this}__rebuilt", quoted=name.args.get("quoted", False))
+    )
+    query = expression.expression
+    setting = exp.EQ(this=exp.var("insert_null_as_default"), expression=exp.Literal.number(0))
+    query.set("settings", [*(query.args.get("settings") or []), setting])
+
+    old, new = target.sql(dialect), rebuilt.sql(dialect)
+    statements = "; ".join(
+        (
+            f"DROP TABLE IF EXISTS {new}",
+            f"CREATE TABLE {new} AS {old}",
+            f"INSERT INTO {new} {query.sql(dialect)}",
+            f"EXCHANGE TABLES {old} AND {new}",
+            f"DROP TABLE {new}",
+        )
+    )
+    head, tail = statements.split(" ", 1)
+    return exp.Command(this=head, expression=" " + tail)
+
+
 def arg_extremes_to_array_agg(expression: E, copy: bool = True) -> E:
     """Rewrite aggregate ``ARG_MAX(v, k)`` / ``ARG_MIN(v, k)`` as an ordered ``ARRAY_AGG`` element for PostgreSQL.
 

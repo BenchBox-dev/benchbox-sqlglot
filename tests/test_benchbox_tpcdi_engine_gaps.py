@@ -20,6 +20,7 @@ from sqlglot.benchbox.engine_rewrites import (
     interval_range_frames_to_day_offsets,
     materialize_filtered_source,
     range_windows_to_self_join,
+    rebuild_table_keeping_definition,
     statement_timestamp_naive,
     strptime_to_ntz_parse,
     strftime_to_date_parts,
@@ -1980,6 +1981,65 @@ class TestMaterializeFilteredSource(unittest.TestCase):
                 "c AS (SELECT CAST(v AS INT) AS x FROM finwire_2 WHERE k = 3) SELECT x FROM a",
                 tables=["finwire", "finwire_2"],
             )
+
+
+class TestRebuildKeepingDefinition(unittest.TestCase):
+    UPDATE = "UPDATE t SET v = NULLIF(v, 'b') WHERE id = 2"
+    COLUMNS = {"t": ["id", "v"]}
+
+    def rewritten(self, sql=UPDATE):
+        rebuilt = update_to_rebuild(parse_one(sql, read="duckdb"), columns=self.COLUMNS)
+        return rebuild_table_keeping_definition(rebuilt).sql("clickhouse").split("; ")
+
+    def test_an_update_keeps_the_table_definition(self):
+        drop, create, insert, exchange, cleanup = self.rewritten()
+        self.assertEqual(drop, "DROP TABLE IF EXISTS t__rebuilt")
+        self.assertEqual(create, "CREATE TABLE t__rebuilt AS t")
+        self.assertTrue(insert.startswith("INSERT INTO t__rebuilt SELECT "), insert)
+        self.assertTrue(insert.endswith(" SETTINGS insert_null_as_default = 0"), insert)
+        self.assertEqual(exchange, "EXCHANGE TABLES t AND t__rebuilt")
+        self.assertEqual(cleanup, "DROP TABLE t__rebuilt")
+
+    def test_other_statements_and_dialects_are_left_alone(self):
+        for sql in (
+            "CREATE OR REPLACE TABLE t AS SELECT 1 AS a",
+            "CREATE TABLE t AS SELECT * FROM t",
+            "CREATE OR REPLACE TEMPORARY TABLE t AS SELECT * FROM t",
+        ):
+            with self.subTest(sql):
+                tree = parse_one(sql, read="duckdb")
+                self.assertIs(rebuild_table_keeping_definition(tree), tree)
+        tree = parse_one("CREATE OR REPLACE TABLE t AS SELECT * FROM t", read="duckdb")
+        self.assertIs(rebuild_table_keeping_definition(tree, dialect="duckdb"), tree)
+
+    @engines.requires_engine("chdb")
+    def test_column_types_survive_on_chdb(self):
+        from chdb import session
+
+        chdb = session.Session()
+        try:
+
+            def rows(sql):
+                return str(chdb.query(sql, "TabSeparated")).strip().splitlines()
+
+            chdb.query("CREATE DATABASE d ENGINE = Atomic")
+            chdb.query("USE d")
+            chdb.query("CREATE TABLE t (id Int32, v String) ENGINE = MergeTree ORDER BY id")
+            chdb.query("INSERT INTO t VALUES (1, 'a'), (2, 'c')")
+            definition = rows("SHOW CREATE TABLE t")
+            for statement in self.rewritten():
+                chdb.query(statement)
+            self.assertEqual(rows("SHOW CREATE TABLE t"), definition)
+            self.assertEqual(rows("SELECT id, v FROM t ORDER BY id"), ["1\ta", "2\tc"])
+            self.assertEqual(rows("SHOW TABLES"), ["t"])
+
+            chdb.query("ALTER TABLE t UPDATE v = 'b' WHERE id = 2 SETTINGS mutations_sync = 1")
+            with self.assertRaises(Exception):  # NULL for a column that is not Nullable
+                for statement in self.rewritten():
+                    chdb.query(statement)
+            self.assertEqual(rows("SELECT v FROM t ORDER BY id"), ["a", "b"])
+        finally:
+            chdb.cleanup()
 
 
 if __name__ == "__main__":
