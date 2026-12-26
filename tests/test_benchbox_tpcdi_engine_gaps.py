@@ -1898,6 +1898,8 @@ class TestMaterializeFilteredSource(unittest.TestCase):
             "INSERT INTO t SELECT CAST(v AS INT) FROM other WHERE rectype = 'FIN'",
             "INSERT INTO t WITH finwire AS (SELECT v FROM x) SELECT CAST(v AS INT) FROM finwire WHERE v > 0",
             "SELECT CAST(v AS INT) FROM FinWire WHERE rectype = 'FIN'",
+            "INSERT INTO t SELECT CAST(b AS INT) FROM FinWire AS w(a, b) WHERE a = 'FIN'",
+            "INSERT INTO t SELECT CAST(v AS INT) FROM FinWire WHERE RAND() < 0.5",
         )
         for sql in unchanged:
             with self.subTest(sql=sql):
@@ -1936,6 +1938,15 @@ class TestMaterializeFilteredSource(unittest.TestCase):
             return connection.execute("SELECT n FROM out ORDER BY n").fetchall()
 
         self.assertEqual(rows(self.rewrite(self.STATEMENT).split("; ")), rows([self.STATEMENT]))
+
+    def test_refuses_two_filters_that_would_share_a_stored_name(self):
+        with self.assertRaisesRegex(ValueError, "__bb_filtered_finwire_2"):
+            self.rewrite(
+                "INSERT INTO t WITH a AS (SELECT CAST(v AS INT) AS x FROM finwire WHERE k = 1), "
+                "b AS (SELECT CAST(v AS INT) AS x FROM finwire WHERE k = 2), "
+                "c AS (SELECT CAST(v AS INT) AS x FROM finwire_2 WHERE k = 3) SELECT x FROM a",
+                tables=["finwire", "finwire_2"],
+            )
 
 
 if __name__ == "__main__":

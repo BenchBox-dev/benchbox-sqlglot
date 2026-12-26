@@ -3682,6 +3682,7 @@ def materialize_filtered_source(
                 raise ValueError(
                     f"materialize_filtered_source: the statement already reads {name!r}"
                 )
+            used.add(name)
             stored[key] = exp.to_table(name)
             unaliased = source.copy()
             unaliased.set("alias", None)
@@ -3731,6 +3732,7 @@ def _storable_filter(
         not isinstance(source, exp.Table)
         or source.name.lower() not in listed
         or source.args.get("db")
+        or (source.args.get("alias") and source.args["alias"].columns)
         or select.args.get("joins")
         or select.args.get("laterals")
         or where is None
@@ -3741,7 +3743,7 @@ def _storable_filter(
     qualifiers = {"", source.alias_or_name.lower()}
     conditions = []
     for conjunct in where.this.flatten() if isinstance(where.this, exp.And) else [where.this]:
-        if conjunct.find(exp.Cast, exp.Query) or not all(
+        if conjunct.find(exp.Cast, exp.Query, exp.Rand, exp.Uuid, exp.Anonymous) or not all(
             column.table.lower() in qualifiers for column in conjunct.find_all(exp.Column)
         ):
             continue
