@@ -2507,47 +2507,13 @@ def _is_naive_timestamp(data_type: exp.DataType) -> bool:
     return data_type.this in (exp.DType.TIMESTAMP, exp.DType.DATETIME, exp.DType.TIMESTAMPNTZ)
 
 
-def cast_smallint_to_integer(expression: E, dialect: str = "presto", copy: bool = True) -> E:
-    """Cast to ``INTEGER`` where ``SMALLINT`` was asked, for Presto.
-
-    Presto 0.297 crashes (``ShortArrayBlock``) writing a ``SMALLINT`` result to an Iceberg table. A
-    ``TRY_CAST`` stays NULL outside the ``SMALLINT`` range; a ``CAST`` of such a value no longer
-    fails there. Only a cast whose target is ``SMALLINT`` itself is changed.
-
-    Args:
-        expression: the expression to rewrite.
-        dialect: the write dialect; only ``presto`` is rewritten.
-        copy: rewrite a copy instead of mutating ``expression``.
-
-    Returns:
-        The rewritten expression.
-    """
-    if copy:
-        expression = expression.copy()
-    if not _targets(dialect, ("presto",)):
-        return expression
-
-    def widen(node: exp.Expr) -> exp.Expr:
-        if not isinstance(node, (exp.Cast, exp.TryCast)) or node.to.this != exp.DType.SMALLINT:
-            return node
-        node.set("to", exp.DataType.build("INT"))
-        if not isinstance(node, exp.TryCast):
-            return node
-        within = exp.Between(
-            this=node.copy(), low=exp.Literal.number(-32768), high=exp.Literal.number(32767)
-        )
-        return exp.Case(ifs=[exp.If(this=within, true=node.copy())])
-
-    return _replace_inner_first(expression, widen)
-
-
 def timestamp_text_iso_cast(
     expression: E,
     columns: t.Iterable[str] = (),
     dialect: str = "trino",
     copy: bool = True,
 ) -> E:
-    """Rewrite a ``CAST`` of ISO text with a ``T`` separator to ``TIMESTAMP`` for Trino and Presto.
+    """Rewrite a ``CAST`` of ISO text with a ``T`` separator to ``TIMESTAMP`` for Trino.
 
     DuckDB reads ``CAST('2014-04-21T08:41:01' AS TIMESTAMP)``; Trino requires a space and fails
     with ``Value cannot be cast to timestamp``. A string literal of the form ``YYYY-MM-DDThh...`` gets
@@ -2555,7 +2521,7 @@ def timestamp_text_iso_cast(
     (case-insensitive, qualifier ignored): the cast operand becomes ``REPLACE(<operand>, 'T', ' ')``,
     NULL staying NULL. Casts of other operands and to other types, ``TRY_CAST`` included, follow
     the same rule; a cast that already holds the replacement is left alone. The ``TIMESTAMP WITH
-    TIME ZONE`` family is not touched. ``dialect`` is the write dialect; ``trino`` and ``presto`` are rewritten.
+    TIME ZONE`` family is not touched. ``dialect`` is the write dialect; only ``trino`` is rewritten.
 
     Args:
         expression: the expression to rewrite.
@@ -2569,7 +2535,7 @@ def timestamp_text_iso_cast(
     named = {name.lower() for name in columns}
     if copy:
         expression = expression.copy()
-    if not _targets(dialect, ("trino", "presto")):
+    if not _targets(dialect, ("trino",)):
         return expression
     for cast in list(expression.find_all(exp.Cast, exp.TryCast)):
         if not _is_naive_timestamp(cast.to):

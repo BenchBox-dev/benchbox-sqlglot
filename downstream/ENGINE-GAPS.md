@@ -26,7 +26,6 @@ so a missing package or an unreachable container fails the job.
 | Firebolt Core | `postgres` | `ghcr.io/firebolt-db/firebolt-core` preview started with `docker run`; runs `firebolt_functions` | `firebolt` |
 | Databend | `snowflake` | `datafuselabs/databend:v1.2.881` started with `docker run`; runs `databend_functions` | `databend` |
 | Sail 0.8.0 | `spark` | `pysail` Spark Connect server in the test process; runs `materialize_filtered_source` | `sail` |
-| Presto | `presto` | `prestodb/presto:0.297` started with `docker run`, memory and Iceberg catalogs; runs `cast_smallint_to_integer` and `timestamp_text_iso_cast` | `presto` |
 | StarRocks | `starrocks` | `starrocks/allin1-ubuntu:4.0.16` started with `docker run` | `starrocks` |
 | Doris | `doris` | `apache/doris:all-in-one-4.1.3` started with `docker run` | `doris` |
 
@@ -325,7 +324,7 @@ weaker than execution and must be named as such in the pull request.
 
 These can be added by following the pattern in the workflow when a moved piece needs
 them: ClickHouse server (chdb covers the engine, not server-only DDL),
-Citus, TimescaleDB, ParadeDB, DuckLake, Velox and InfluxDB.
+Citus, TimescaleDB, ParadeDB, Presto, DuckLake, Velox and InfluxDB.
 Until added, treat them as gaps with the substitute of their closest executed engine.
 
 ### Platform dialects without their own engine
