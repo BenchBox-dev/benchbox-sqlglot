@@ -2009,9 +2009,10 @@ class TestPrestoCasts(unittest.TestCase):
     def test_failing_statements_run_on_presto(self):
         table = f"casts_{uuid.uuid4().hex}"
         source = f"memory.default.{table}"
-        target = f"iceberg.default.{table}"
+        target = f"iceberg.{table}.casts"
         with engines.connect("presto") as conn:
-            conn.execute("CREATE SCHEMA IF NOT EXISTS iceberg.default")
+            # a HADOOP catalog has no "default" namespace until one is made
+            conn.execute(f"CREATE SCHEMA iceberg.{table}")
             conn.execute(
                 f"CREATE TABLE {source} AS SELECT * FROM "
                 "(VALUES ('3', '2007-07-07T16:07:49', '40000')) AS v(x, actionts, big)"
