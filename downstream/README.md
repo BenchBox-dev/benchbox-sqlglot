@@ -239,6 +239,9 @@ takes an expression and options (every name or number it matches is an argument)
 - `materialize_filtered_source(expression, tables=..., table_format=...)` is for Sail, which evaluates casts on rows the
   `WHERE` removes: an `INSERT` that casts filtered text of a listed table first stores the filtered rows, and drops
   that table afterwards. A table left by a failed run is not dropped. Apply it after every other rewrite and before `insert_cte_inside_query`.
+- `overwrite_table_from_itself(expression)` is for Sail, after `update_to_rebuild`: a `CREATE OR REPLACE TABLE t AS q`
+  that reads `t` becomes `INSERT OVERWRITE TABLE t q`, which keeps the definition of `t`. Apply it before
+  `insert_cte_inside_query`.
 - `rebuild_table_keeping_definition(expression)` is for ClickHouse, after `update_to_rebuild`: a `CREATE OR REPLACE
   TABLE t AS q` that reads `t` becomes an insert into a copy of `t`'s definition that then takes its name, so columns
   do not turn `Nullable`. Apply it last.

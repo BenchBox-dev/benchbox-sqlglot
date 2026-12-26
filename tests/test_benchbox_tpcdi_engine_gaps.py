@@ -19,6 +19,7 @@ from sqlglot.benchbox.engine_rewrites import (
     insert_select_cast_to_target,
     interval_range_frames_to_day_offsets,
     materialize_filtered_source,
+    overwrite_table_from_itself,
     range_windows_to_self_join,
     rebuild_table_keeping_definition,
     statement_timestamp_naive,
@@ -2095,6 +2096,31 @@ class TestMaterializeFilteredSource(unittest.TestCase):
                 "c AS (SELECT CAST(v AS INT) AS x FROM finwire_2 WHERE k = 3) SELECT x FROM a",
                 tables=["finwire", "finwire_2"],
             )
+
+
+class TestOverwriteTableFromItself(unittest.TestCase):
+    def rewrite(self, sql, dialect="spark"):
+        return overwrite_table_from_itself(parse_one(sql, read="spark"), dialect=dialect).sql("spark")
+
+    def test_a_rebuild_from_itself_overwrites_the_table(self):
+        self.assertEqual(
+            self.rewrite("CREATE OR REPLACE TABLE t USING DELTA AS SELECT t.id, t.v + 1 AS v FROM t"),
+            "INSERT OVERWRITE TABLE t SELECT t.id, t.v + 1 AS v FROM t",
+        )
+
+    def test_other_statements_are_unchanged(self):
+        for sql in (
+            "CREATE OR REPLACE TABLE t AS SELECT * FROM u",
+            "CREATE TABLE t AS SELECT * FROM t",
+            "CREATE OR REPLACE TEMPORARY TABLE t AS SELECT * FROM t",
+            "CREATE OR REPLACE VIEW t AS SELECT * FROM t",
+            "INSERT INTO t SELECT * FROM t",
+        ):
+            with self.subTest(sql=sql):
+                tree = parse_one(sql, read="spark")
+                self.assertIs(overwrite_table_from_itself(tree), tree)
+        tree = parse_one("CREATE OR REPLACE TABLE t AS SELECT * FROM t", read="spark")
+        self.assertIs(overwrite_table_from_itself(tree, dialect="clickhouse"), tree)
 
 
 class TestRebuildKeepingDefinition(unittest.TestCase):

@@ -1795,6 +1795,42 @@ def create_or_replace_table_to_drop_create(
     )
 
 
+def overwrite_table_from_itself(expression: E, dialect: str = "spark", copy: bool = True) -> exp.Expr:
+    """Rewrite a rebuild of a table from itself as ``INSERT OVERWRITE``, for Sail.
+
+    ``update_to_rebuild`` writes ``CREATE OR REPLACE TABLE t AS q``, where ``q`` reads ``t``.
+    Sail with a Hive Metastore catalog cannot replace a table. ``INSERT OVERWRITE TABLE t q``
+    writes the same rows in one commit and keeps the definition of ``t``. It is positional, so
+    ``q`` must return the columns of ``t`` in their order, as ``update_to_rebuild`` writes it.
+    Apply it before ``insert_cte_inside_query``.
+
+    A ``CREATE OR REPLACE TABLE`` whose query does not read its target, a temporary table and one
+    with a column list are returned unchanged.
+
+    Args:
+        expression: the expression to rewrite.
+        dialect: the write dialect; only ``spark`` is rewritten.
+        copy: rewrite a copy instead of mutating ``expression``.
+
+    Returns:
+        The ``INSERT OVERWRITE``, or ``expression``.
+    """
+    if (
+        not _targets(dialect, ("spark",))
+        or not isinstance(expression, exp.Create)
+        or not expression.args.get("replace")
+        or str(expression.args.get("kind")).upper() != "TABLE"
+        or not isinstance(expression.this, exp.Table)
+        or not isinstance(expression.expression, exp.Query)
+        or expression.find(exp.TemporaryProperty)
+        or not _reads_table(expression, expression.this)
+    ):
+        return expression
+    if copy:
+        expression = expression.copy()
+    return exp.Insert(this=expression.this, expression=expression.expression, overwrite=True)
+
+
 def rebuild_table_keeping_definition(
     expression: E, dialect: str = "clickhouse", copy: bool = True
 ) -> exp.Expr:
