@@ -2449,13 +2449,11 @@ def _wrap_running_group_max(select: exp.Select) -> None:
     )
     if select.args.get("where") is not None:
         inner.set("where", select.args["where"].pop())
+    alias = table.args.get("alias")
+    name = (alias and alias.this) or table.this
     select.set(
         "from_",
-        exp.From(
-            this=exp.Subquery(
-                this=inner, alias=exp.TableAlias(this=exp.to_identifier(table.alias_or_name))
-            )
-        ),
+        exp.From(this=exp.Subquery(this=inner, alias=exp.TableAlias(this=name.copy()))),
     )
     used = {w.args["alias"].name for w in select.find_all(exp.Window) if w.args.get("alias")}
     kept = [
@@ -2628,9 +2626,9 @@ def insert_select_cast_to_target(
     """Cast each ``INSERT ... SELECT`` value to its target column type for Trino and Presto.
 
     The engines reject some implicit conversions on insert, such as ``bigint`` into ``varchar``
-    on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Trino casts after
-    source operations that can depend on output aliases or positions; Presto casts each ``UNION``
-    branch in place. On Trino, the projection converts bounded ``VARCHAR`` targets to unbounded
+    on Trino and ``timestamp with time zone`` into ``timestamp`` on Presto. Both cast after
+    set operations and source operations that can depend on output values, aliases or positions.
+    On Trino, the projection converts bounded ``VARCHAR`` targets to unbounded
     ``VARCHAR`` so the store assignment enforces the length without silently truncating text.
     The target columns are the ``INSERT``'s own column list, or else the table's column order in
     ``columns``. Matching casts, bare ``NULL`` and wildcard projections outside wrapped sources
@@ -2675,29 +2673,26 @@ def insert_select_cast_to_target(
     query = expression.expression
     if query is None:
         return expression
-    trino_set = dialect == "trino" and isinstance(query.unnest(), exp.SetOperation)
-    selects = _leaf_selects(query, positional_only=trino_set)
+    set_operation = isinstance(query.unnest(), exp.SetOperation)
+    selects = _leaf_selects(query, positional_only=set_operation)
     if dialect == "trino" and any(
         item.find(exp.Posexplode)
-        for select in (_leaf_selects(query) if trino_set else selects)
+        for select in (_leaf_selects(query) if set_operation else selects)
         for item in select.expressions
     ):
         raise ValueError("Trino INSERT target casts do not support POSEXPLODE output positions")
-    cast_source = trino_set
-    wrap = dialect == "trino" and (
-        not isinstance(query, exp.Select)
-        or any(
-            query.args.get(key)
-            for key in (
-                "where",
-                "group",
-                "having",
-                "qualify",
-                "distinct",
-                "order",
-                "limit",
-                "offset",
-            )
+    cast_source = set_operation
+    wrap = not isinstance(query, exp.Select) or any(
+        query.args.get(key)
+        for key in (
+            "where",
+            "group",
+            "having",
+            "qualify",
+            "distinct",
+            "order",
+            "limit",
+            "offset",
         )
     )
     data_types: list[exp.DataType] = []
@@ -2720,7 +2715,7 @@ def insert_select_cast_to_target(
                 f"INSERT into {table.name!r} has {len(names)} columns but the select gives {width}"
             )
         cast_source |= expands
-        if trino_set or expands or width is None:
+        if set_operation or expands or width is None:
             continue
         if not data_types:
             data_types = [exp.DataType.build(types[name]) for name in names]
@@ -2742,12 +2737,7 @@ def insert_select_cast_to_target(
             if wrap:
                 outer_casts.add(index)
             else:
-                value.replace(
-                    exp.Cast(
-                        this=value.copy(),
-                        to=projection_type.copy() if len(selects) > 1 else projection_type,
-                    )
-                )
+                value.replace(exp.Cast(this=value.copy(), to=projection_type))
     if cast_source:
         expression.set(
             "expression",
@@ -3116,7 +3106,7 @@ def update_alias_removal(expression: E, dialect: str = "starrocks", copy: bool =
         return expression
     for column in expression.find_all(exp.Column):
         if column.table.lower() == alias.lower():
-            column.set("table", exp.to_identifier(table.name))
+            column.set("table", table.this.copy())
     table.set("alias", None)
     return expression
 
@@ -3128,7 +3118,7 @@ def insert_cte_inside_query(expression: E, dialect: str = "spark", copy: bool = 
     fails. The Spark generator always hoists a nested ``WITH`` back above the ``INSERT``, so the
     rewritten statement is returned as one ``Command`` written in ``dialect``, as
     ``create_or_replace_table_to_drop_create`` does: apply it last. A ``WITH`` on the ``INSERT``
-    itself is merged into the query's own ``WITH``. An ``INSERT`` without any ``WITH``, and any
+    itself is merged into the query's own ``WITH``, which is ``RECURSIVE`` if either was. An ``INSERT`` without any ``WITH``, and any
     other statement, is unchanged. ``dialect`` is the write dialect; only ``spark`` is rewritten.
 
     Args:
@@ -3138,6 +3128,9 @@ def insert_cte_inside_query(expression: E, dialect: str = "spark", copy: bool = 
 
     Returns:
         The statement as a ``Command``, or ``expression``.
+
+    Raises:
+        ValueError: the two ``WITH`` clauses define the same CTE name.
     """
     if copy:
         expression = expression.copy()
@@ -3152,6 +3145,17 @@ def insert_cte_inside_query(expression: E, dialect: str = "spark", copy: bool = 
     if outer_with is not None:
         inner_with = query.args.get("with_")
         if inner_with is not None:
+            outer_names = {cte.alias_or_name.lower() for cte in outer_with.expressions}
+            repeated = sorted(
+                outer_names & {cte.alias_or_name.lower() for cte in inner_with.expressions}
+            )
+            if repeated:
+                raise ValueError(
+                    "insert_cte_inside_query: CTE names defined in both WITH clauses: "
+                    + ", ".join(repeated)
+                )
+            if inner_with.args.get("recursive"):
+                outer_with.set("recursive", True)
             outer_with.set("expressions", outer_with.expressions + inner_with.expressions)
         query.set("with_", outer_with.pop())
         expression.set("with_", None)
@@ -3753,7 +3757,7 @@ def _storable_filter(
 
     qualifiers = {"", source.alias_or_name.lower()}
     conditions = []
-    for conjunct in where.this.flatten() if isinstance(where.this, exp.And) else [where.this]:
+    for conjunct in _conjuncts(where.this):
         # a function such as CURRENT_TIMESTAMP could answer differently in the second statement
         unstable = any(
             not isinstance(node, _STABLE_FUNCTIONS) for node in conjunct.find_all(exp.Func)
