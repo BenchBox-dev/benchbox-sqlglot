@@ -293,11 +293,28 @@ def _connect_sail(engine: Engine) -> Connection:
     server = SparkConnectServer(ip="127.0.0.1", port=0)
     server.start(background=True)
     host, port = t.cast(tuple[str, int], server.listening_address)
-    spark = SparkSession.builder.remote(f"sc://{host}:{port}").create()
+    # A remote session puts PySpark in Connect mode for the whole process; later local
+    # PySpark tests need it back as it was.
+    mode = os.environ.get("SPARK_CONNECT_MODE_ENABLED")
+
+    def restore() -> None:
+        if mode is None:
+            os.environ.pop("SPARK_CONNECT_MODE_ENABLED", None)
+        else:
+            os.environ["SPARK_CONNECT_MODE_ENABLED"] = mode
+        server.stop()
+
+    try:
+        spark = SparkSession.builder.remote(f"sc://{host}:{port}").create()
+    except BaseException:
+        restore()
+        raise
 
     def close() -> None:
-        spark.stop()
-        server.stop()
+        try:
+            spark.stop()
+        finally:
+            restore()
 
     return Connection(lambda sql: [tuple(row) for row in spark.sql(sql).collect()], close)
 

@@ -1,4 +1,5 @@
 import datetime
+import os
 import tempfile
 import unittest
 import uuid
@@ -1941,6 +1942,7 @@ class TestMaterializeFilteredSource(unittest.TestCase):
                 sorted(row[1].lower() for row in conn.execute("SHOW TABLES")),
                 ["dim", "finwire", "out"],
             )
+        self.assertNotIn("SPARK_CONNECT_MODE_ENABLED", os.environ)
 
     def test_refuses_a_statement_that_already_reads_the_stored_name(self):
         with self.assertRaisesRegex(ValueError, "__bb_filtered_finwire"):
