@@ -281,8 +281,10 @@ takes an expression and options (every name or number it matches is an argument)
   single-table `FROM` (the `WHERE` moves inside). Other frames, `FIRST_VALUE`, joins and grouped selects are left alone.
 - `temporary_table_to_table(expression, dialect="trino")` writes `CREATE TEMPORARY TABLE` and `DROP TEMPORARY TABLE` for Trino and
   Presto without `TEMPORARY`. The table is then permanent, so the script's closing `DROP TABLE` is what removes it.
+- `cast_smallint_to_integer(expression)` casts to `INTEGER` where `SMALLINT` was asked, for Presto, which crashes writing
+  a `SMALLINT` result to Iceberg. A `TRY_CAST` stays NULL outside the `SMALLINT` range; a `CAST` no longer fails there.
 - `timestamp_text_iso_cast(expression, columns=(), dialect="trino")` replaces the `T` of an ISO timestamp literal cast to `TIMESTAMP`
-  with a space (Trino rejects the `T`) and wraps a named text column in `REPLACE(col, 'T', ' ')` inside the cast.
+  with a space (Trino and Presto reject the `T`; pass `dialect="presto"` for Presto) and wraps a named text column in `REPLACE(col, 'T', ' ')` inside the cast.
 - `insert_select_cast_to_target(expression, columns, dialect="presto")` casts every select-list item of an `INSERT ... SELECT` (each
   `UNION` branch too) to the type of the column it fills, which Presto does not coerce (`varchar` into `varchar(n)`, `decimal(38, 2)`
   into `decimal(15, 2)`, `timestamp with time zone` into `timestamp`). `columns` maps each table to `{column: type}` in table order,
