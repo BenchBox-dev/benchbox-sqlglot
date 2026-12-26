@@ -325,7 +325,8 @@ every gate (which columns, which alias, which keys) to the caller and returns a 
 - `qualify_columns_by_name(expression, tables, clauses=None, quoted=False)` qualifies unqualified columns by
   a column-to-table map the caller passes, optionally only inside the named clauses (`("having",)`).
 - `add_row_source_to_fromless_selects(expression, source, dialect)` adds a one-row `FROM` source the caller
-  passes (BigQuery's `UNNEST([1])`) to every `SELECT ... WHERE` that has no `FROM`.
+  passes (BigQuery's `UNNEST([1])`) to every `SELECT ... WHERE` that has no `FROM`, and replaces the
+  unaliased `(SELECT 1)` the BigQuery generator adds there.
 - `filtered_aggregates_to_conditional(expression, dialect, windows_only=False)` removes `FILTER
   (WHERE ...)`: `COUNTIF` and `agg(IF(cond, x, NULL))` for `bigquery`, `countIf`, `uniqExactIf` and
   the `...OrNullIf` combinators for `clickhouse` (other aggregates raise `NotImplementedError`),

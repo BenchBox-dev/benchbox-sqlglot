@@ -189,7 +189,8 @@ def add_row_source_to_fromless_selects(
 
     Engines such as BigQuery reject ``SELECT 1 WHERE cond`` and need a table to filter. The source the
     caller passes must produce exactly one row, for example ``UNNEST([1])`` for BigQuery, so the
-    filtered result is unchanged.
+    filtered result is unchanged. The unaliased ``(SELECT 1)`` that the BigQuery generator adds to such
+    a ``SELECT`` is replaced too: BigQuery cannot plan it inside a correlated ``EXISTS``.
 
     Args:
         expression: the expression to rewrite.
@@ -202,8 +203,9 @@ def add_row_source_to_fromless_selects(
     """
     if copy:
         expression = expression.copy()
+    generated = exp.From(this=exp.select("1").subquery())
     for select in list(expression.find_all(exp.Select)):
-        if select.args.get("where") is not None and not select.args.get("from_"):
+        if select.args.get("where") is not None and select.args.get("from_") in (None, generated):
             select.from_(source, dialect=dialect, copy=False)
     return expression
 

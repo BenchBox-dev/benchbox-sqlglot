@@ -146,6 +146,34 @@ class TestAddRowSourceToFromlessSelects(unittest.TestCase):
         add_row_source_to_fromless_selects(tree, "UNNEST([1])", "bigquery", copy=False)
         self.assertEqual(tree.sql("bigquery"), "SELECT 1 FROM UNNEST([1]) WHERE FALSE")
 
+    def test_replaces_the_source_the_bigquery_generator_adds(self):
+        generated = sqlglot.transpile(
+            "SELECT a FROM t WHERE EXISTS(SELECT 1 WHERE t.a = 1)", read="duckdb", write="bigquery"
+        )[0]
+        self.assertIn("FROM (SELECT 1) WHERE", generated)
+        for query, expected in (
+            (generated, "SELECT a FROM t WHERE EXISTS(SELECT 1 FROM UNNEST([1]) WHERE t.a = 1)"),
+            (
+                "SELECT x FROM (SELECT 1 AS x) WHERE x > 0",
+                "SELECT x FROM (SELECT 1 AS x) WHERE x > 0",
+            ),
+            (
+                "SELECT 1 FROM (SELECT 1) AS d WHERE TRUE",
+                "SELECT 1 FROM (SELECT 1) AS d WHERE TRUE",
+            ),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(
+                    sql(
+                        add_row_source_to_fromless_selects,
+                        query,
+                        "bigquery",
+                        source="UNNEST([1])",
+                        dialect="bigquery",
+                    ),
+                    expected,
+                )
+
 
 class TestFilteredAggregates(unittest.TestCase):
     QUERY = (
