@@ -16,6 +16,7 @@ from sqlglot.benchbox.engine_rewrites import (
     insert_cte_inside_query,
     insert_select_cast_to_target,
     interval_range_frames_to_day_offsets,
+    materialize_filtered_source,
     range_windows_to_self_join,
     statement_timestamp_naive,
     strptime_to_ntz_parse,
@@ -1844,6 +1845,97 @@ class TestSparkRewrites(unittest.TestCase):
             self, ("duckdb", "trino", "postgres"), drop_temporary_view, "DROP TABLE staging", names
         )
         idempotent(self, "spark", drop_temporary_view, "DROP TABLE staging", names)
+
+
+class TestMaterializeFilteredSource(unittest.TestCase):
+    STATEMENT = (
+        "INSERT INTO out WITH fin AS (SELECT CAST(substring(value, 2, 10) AS DECIMAL(15, 2)) AS n, "
+        "substring(value, 1, 1) AS k FROM FinWire WHERE rectype = 'FIN') "
+        "SELECT f.n FROM fin AS f JOIN dim AS d ON d.k = f.k"
+    )
+
+    def rewrite(self, sql, **args):
+        args.setdefault("tables", ["finwire"])
+        statement = parse_one(sql, read="spark")
+        return materialize_filtered_source(statement, **args).sql("spark")
+
+    def test_stores_the_filtered_rows_before_the_casting_insert(self):
+        self.assertEqual(
+            self.rewrite(self.STATEMENT, table_format="delta").split("; "),
+            [
+                "DROP TABLE IF EXISTS __bb_filtered_finwire",
+                "CREATE TABLE __bb_filtered_finwire USING DELTA AS SELECT * FROM FinWire WHERE rectype = 'FIN'",
+                "INSERT INTO out WITH fin AS (SELECT CAST(SUBSTRING(value, 2, 10) AS DECIMAL(15, 2)) AS n, "
+                "SUBSTRING(value, 1, 1) AS k FROM __bb_filtered_finwire AS FinWire WHERE rectype = 'FIN') "
+                "SELECT f.n FROM fin AS f JOIN dim AS d ON d.k = f.k",
+                "DROP TABLE __bb_filtered_finwire",
+            ],
+        )
+
+    def test_stores_one_table_per_filter_and_keeps_only_plain_conjuncts(self):
+        statements = self.rewrite(
+            "INSERT INTO t WITH a AS (SELECT CAST(w.v AS INT) AS x FROM FinWire AS w "
+            "WHERE w.rectype = 'CMP' AND CAST(w.v AS INT) > 0 AND w.v IN (SELECT v FROM other)), "
+            "b AS (SELECT CAST(v AS INT) AS x FROM FinWire WHERE rectype = 'SEC') "
+            "SELECT x FROM a UNION ALL SELECT x FROM b"
+        ).split("; ")
+
+        self.assertEqual(
+            [s for s in statements if s.startswith("CREATE")],
+            [
+                "CREATE TABLE __bb_filtered_finwire AS SELECT * FROM FinWire WHERE rectype = 'CMP'",
+                "CREATE TABLE __bb_filtered_finwire_2 AS SELECT * FROM FinWire WHERE rectype = 'SEC'",
+            ],
+        )
+        self.assertIn("FROM __bb_filtered_finwire AS w WHERE w.rectype = 'CMP'", statements[-3])
+
+    def test_leaves_statements_it_cannot_prove_unchanged(self):
+        unchanged = (
+            "INSERT INTO t SELECT v FROM FinWire WHERE rectype = 'FIN'",
+            "INSERT INTO t SELECT CAST(v AS INT) FROM FinWire",
+            "INSERT INTO t SELECT CAST(v AS INT) FROM FinWire WHERE CAST(v AS INT) > 0",
+            "INSERT INTO t SELECT CAST(v AS INT) FROM FinWire AS w JOIN d ON d.k = w.k WHERE w.rectype = 'FIN'",
+            "INSERT INTO t SELECT CAST(v AS INT) FROM other WHERE rectype = 'FIN'",
+            "INSERT INTO t WITH finwire AS (SELECT v FROM x) SELECT CAST(v AS INT) FROM finwire WHERE v > 0",
+            "SELECT CAST(v AS INT) FROM FinWire WHERE rectype = 'FIN'",
+        )
+        for sql in unchanged:
+            with self.subTest(sql=sql):
+                statement = parse_one(sql, read="spark")
+                self.assertIs(materialize_filtered_source(statement, tables=["finwire"]), statement)
+        other_dialect = parse_one(self.STATEMENT, read="spark")
+        self.assertIs(
+            materialize_filtered_source(other_dialect, dialect="duckdb", tables=["finwire"]),
+            other_dialect,
+        )
+
+    def test_refuses_a_statement_that_already_reads_the_stored_name(self):
+        with self.assertRaisesRegex(ValueError, "__bb_filtered_finwire"):
+            self.rewrite(
+                "INSERT INTO t SELECT CAST(v AS INT) FROM FinWire WHERE v IN "
+                "(SELECT v FROM __bb_filtered_finwire) AND rectype = 'FIN'"
+            )
+
+    def test_returns_the_same_rows_on_duckdb(self):
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest("duckdb is not installed")
+
+        def rows(statements):
+            connection = duckdb.connect()
+            connection.execute("CREATE TABLE FinWire (rectype TEXT, value TEXT)")
+            connection.execute(
+                "INSERT INTO FinWire VALUES ('FIN', 'a12.50'), ('CMP', 'axyz'), ('FIN', 'b3')"
+            )
+            connection.execute("CREATE TABLE dim (k TEXT)")
+            connection.execute("INSERT INTO dim VALUES ('a'), ('b')")
+            connection.execute("CREATE TABLE out (n DECIMAL(15, 2) NOT NULL)")
+            for statement in statements:
+                connection.execute(parse_one(statement, read="spark").sql("duckdb"))
+            return connection.execute("SELECT n FROM out ORDER BY n").fetchall()
+
+        self.assertEqual(rows(self.rewrite(self.STATEMENT).split("; ")), rows([self.STATEMENT]))
 
 
 if __name__ == "__main__":
