@@ -397,9 +397,10 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                 "SELECT x, y FROM c UNION ALL SELECT CAST(w AS DECIMAL(15, 2)), NULL FROM u",
                 self.COLUMNS,
             ),
-            "INSERT INTO DimDate (Amount, Name) WITH c AS (SELECT 1 AS x, 'a' AS y) "
-            "SELECT CAST(x AS DECIMAL(15, 2)), CAST(y AS VARCHAR(20)) FROM c UNION ALL "
-            "SELECT CAST(w AS DECIMAL(15, 2)), NULL FROM u",
+            "INSERT INTO DimDate (Amount, Name) SELECT CAST(_c0 AS DECIMAL(15, 2)), "
+            "CAST(_c1 AS VARCHAR(20)) FROM (WITH c AS (SELECT 1 AS x, 'a' AS y) "
+            "SELECT x, y FROM c UNION ALL SELECT CAST(w AS DECIMAL(15, 2)), NULL FROM u) "
+            "AS _insert_source(_c0, _c1)",
         )
 
     def test_trino_casts_only_the_audit_insert_projection(self):
@@ -1850,6 +1851,109 @@ class TestSparkRewrites(unittest.TestCase):
         idempotent(self, "spark", drop_temporary_view, "DROP TABLE staging", names)
 
 
+class TestRewritesKeepRows(unittest.TestCase):
+    def setUp(self):
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest("duckdb is not installed")
+        self.connection = duckdb.connect()
+        self.addCleanup(self.connection.close)
+
+    def rows(self, setup, statement, check):
+        cursor = self.connection.cursor()
+        cursor.execute("BEGIN")
+        for sql in (*setup, statement):
+            cursor.execute(sql)
+        rows = sorted(cursor.execute(check).fetchall())
+        cursor.execute("ROLLBACK")
+        return rows
+
+    def test_presto_insert_casts_outside_row_merging_operations(self):
+        setup = (
+            "CREATE TABLE s (a DOUBLE)",
+            "INSERT INTO s VALUES (1.1), (1.2)",
+            "CREATE TABLE d (a BIGINT)",
+        )
+        for sql in (
+            "INSERT INTO d SELECT a FROM s GROUP BY 1",
+            "INSERT INTO d SELECT DISTINCT a FROM s",
+            "INSERT INTO d SELECT a FROM s WHERE a < 1.15 UNION SELECT a FROM s",
+            "INSERT INTO d SELECT a FROM s INTERSECT SELECT a FROM s",
+            "INSERT INTO d SELECT a FROM s EXCEPT SELECT a FROM s WHERE a > 1.15",
+        ):
+            with self.subTest(sql):
+                rewritten = insert_select_cast_to_target(
+                    parse_one(sql, read="duckdb"), {"d": {"a": "BIGINT"}}, dialect="presto"
+                )
+                self.assertEqual(
+                    self.rows(setup, rewritten.sql("duckdb"), "SELECT a FROM d"),
+                    self.rows(setup, sql, "SELECT a FROM d"),
+                )
+
+    def test_merged_with_clauses_keep_recursion(self):
+        setup = ("CREATE TABLE d (n INT)",)
+        recursive = "r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3)"
+        for sql in (
+            f"WITH RECURSIVE {recursive} INSERT INTO d WITH e AS (SELECT n FROM r) SELECT n FROM e",
+            f"WITH c AS (SELECT 10 AS m) INSERT INTO d WITH RECURSIVE {recursive} "
+            "SELECT n + m FROM r, c",
+        ):
+            with self.subTest(sql):
+                rewritten = duckdb_to("spark", insert_cte_inside_query, sql)
+                self.assertIn("WITH RECURSIVE", rewritten)
+                self.assertEqual(
+                    self.rows(setup, rewritten, "SELECT n FROM d"),
+                    self.rows(setup, sql, "SELECT n FROM d"),
+                )
+
+    def test_merged_with_clauses_refuse_a_repeated_name(self):
+        tree = parse_one(
+            "WITH c AS (SELECT 1 AS a) INSERT INTO d WITH C AS (SELECT a FROM c) SELECT a FROM C",
+            read="duckdb",
+        )
+        before = tree.sql("duckdb")
+        with self.assertRaisesRegex(ValueError, "defined in both WITH clauses: c"):
+            insert_cte_inside_query(tree, copy=False)
+        self.assertEqual(tree.sql("duckdb"), before)
+
+    def test_quoted_source_name_survives_the_running_maximum_wrap(self):
+        setup = (
+            'CREATE TABLE "My Table" (g INT, i INT, x INT)',
+            'INSERT INTO "My Table" VALUES (1, 1, 5), (1, 2, NULL), (1, 3, 7)',
+            'CREATE TABLE "MyTable" AS SELECT * FROM "My Table"',
+        )
+        window = (
+            "LAST_VALUE({0}.x IGNORE NULLS) OVER (PARTITION BY {0}.g ORDER BY {0}.i "
+            "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+        )
+        for name, source in (
+            ('"MyTable"', '"MyTable"'),
+            ('"Order"', '"My Table" AS "Order"'),
+            ('"Sub"', '(SELECT * FROM "My Table") AS "Sub"'),
+        ):
+            with self.subTest(source):
+                sql = f"SELECT {name}.i, {window.format(name)} FROM {source}"
+                rewritten = ignore_nulls_to_running_group_max(
+                    parse_one(sql, read="duckdb"), dialect="postgres"
+                )
+                self.assertTrue(rewritten.sql("postgres").endswith(f"AS {name}"))
+                self.assertEqual(
+                    self.rows(setup, "SELECT 1", rewritten.sql("duckdb")),
+                    self.rows(setup, "SELECT 1", sql),
+                )
+
+    def test_quoted_table_name_survives_update_alias_removal(self):
+        setup = ('CREATE TABLE "MyTable" (a INT)', 'INSERT INTO "MyTable" VALUES (1), (2)')
+        sql = 'UPDATE "MyTable" AS m SET a = m.a + 10 WHERE m.a > 1'
+        rewritten = update_alias_removal(parse_one(sql, read="duckdb"), dialect="doris")
+        self.assertIn("`MyTable`.a", rewritten.sql("doris"))
+        check = 'SELECT a FROM "MyTable"'
+        self.assertEqual(
+            self.rows(setup, rewritten.sql("duckdb"), check), self.rows(setup, sql, check)
+        )
+
+
 class TestMaterializeFilteredSource(unittest.TestCase):
     STATEMENT = (
         "INSERT INTO out WITH fin AS (SELECT CAST(substring(value, 2, 10) AS DECIMAL(15, 2)) AS n, "
@@ -1861,6 +1965,16 @@ class TestMaterializeFilteredSource(unittest.TestCase):
         args.setdefault("tables", ["finwire"])
         statement = parse_one(sql, read="spark")
         return materialize_filtered_source(statement, **args).sql("spark")
+
+    def test_splits_a_parenthesised_filter(self):
+        create = self.rewrite(
+            "INSERT INTO t SELECT CAST(v AS INT) FROM FinWire "
+            "WHERE (rectype = 'FIN' AND RAND() > 0.5)"
+        ).split("; ")[0]
+        self.assertEqual(
+            create,
+            "CREATE TABLE __bb_filtered_finwire AS SELECT * FROM FinWire WHERE rectype = 'FIN'",
+        )
 
     def test_stores_the_filtered_rows_before_the_casting_insert(self):
         self.assertEqual(
