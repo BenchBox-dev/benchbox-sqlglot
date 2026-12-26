@@ -35,7 +35,6 @@ import socket
 import time
 import typing as t
 import urllib.error
-import urllib.parse
 import urllib.request
 import unittest
 from dataclasses import dataclass
@@ -71,7 +70,6 @@ ENGINES: dict[str, Engine] = {
         Engine("datafusion", "datafusion", ("datafusion",), ("datafusion",)),
         Engine("chdb", "clickhouse", ("chdb",), ("chdb",)),
         Engine("pyspark", "spark", ("pyspark",), ("pyspark",)),
-        Engine("presto", "presto", (), (), True, "test", "", "memory"),
         # LakeSail: a Spark Connect server started in-process.
         Engine("sail", "spark", ("pysail", "pyspark"), ("pysail==0.8.0", "pyspark[connect]")),
         Engine(
@@ -321,34 +319,6 @@ def _connect_sail(engine: Engine) -> Connection:
     return Connection(lambda sql: [tuple(row) for row in spark.sql(sql).collect()], close)
 
 
-def _connect_presto(engine: Engine) -> Connection:
-    host, port = t.cast(tuple[str, int], service_address(engine.name))
-    base = f"http://{host}:{port}"
-    headers = {
-        "X-Presto-User": engine.user,
-        "X-Presto-Catalog": engine.database,
-        "X-Presto-Schema": "default",
-    }
-
-    def execute(sql: str) -> Rows:
-        result = _http_json(f"{base}/v1/statement", sql.encode(), headers)
-        rows: Rows = []
-        while True:
-            if result.get("error"):
-                raise RuntimeError(result["error"]["message"])
-            rows += [tuple(row) for row in result.get("data") or []]
-            if not result.get("nextUri"):
-                return rows
-            page = urllib.parse.urlsplit(result["nextUri"])
-            url = f"{base}{page.path}?{page.query}"
-            with urllib.request.urlopen(
-                urllib.request.Request(url, headers=headers), timeout=120
-            ) as response:
-                result = json.loads(response.read())
-
-    return Connection(execute, lambda: None)
-
-
 def _connect_postgres_wire(engine: Engine) -> Connection:
     import psycopg
 
@@ -462,7 +432,6 @@ _CONNECTORS: dict[str, t.Callable[[Engine], Connection]] = {
     "chdb": _connect_chdb,
     "pyspark": _connect_pyspark,
     "sail": _connect_sail,
-    "presto": _connect_presto,
     "cedardb": _connect_postgres_wire,
     "postgres": _connect_postgres_wire,
     "questdb": _connect_postgres_wire,
