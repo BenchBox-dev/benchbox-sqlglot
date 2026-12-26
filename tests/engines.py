@@ -70,6 +70,8 @@ ENGINES: dict[str, Engine] = {
         Engine("datafusion", "datafusion", ("datafusion",), ("datafusion",)),
         Engine("chdb", "clickhouse", ("chdb",), ("chdb",)),
         Engine("pyspark", "spark", ("pyspark",), ("pyspark",)),
+        # LakeSail: a Spark Connect server started in-process.
+        Engine("sail", "spark", ("pysail", "pyspark"), ("pysail==0.8.0", "pyspark[connect]")),
         Engine(
             "postgres",
             "postgres",
@@ -284,6 +286,22 @@ def _connect_pyspark(engine: Engine) -> Connection:
     return Connection(lambda sql: [tuple(row) for row in spark.sql(sql).collect()], lambda: None)
 
 
+def _connect_sail(engine: Engine) -> Connection:
+    from pyspark.sql import SparkSession
+    from pysail.spark import SparkConnectServer
+
+    server = SparkConnectServer(ip="127.0.0.1", port=0)
+    server.start(background=True)
+    host, port = t.cast(tuple[str, int], server.listening_address)
+    spark = SparkSession.builder.remote(f"sc://{host}:{port}").create()
+
+    def close() -> None:
+        spark.stop()
+        server.stop()
+
+    return Connection(lambda sql: [tuple(row) for row in spark.sql(sql).collect()], close)
+
+
 def _connect_postgres_wire(engine: Engine) -> Connection:
     import psycopg
 
@@ -396,6 +414,7 @@ _CONNECTORS: dict[str, t.Callable[[Engine], Connection]] = {
     "datafusion": _connect_datafusion,
     "chdb": _connect_chdb,
     "pyspark": _connect_pyspark,
+    "sail": _connect_sail,
     "cedardb": _connect_postgres_wire,
     "postgres": _connect_postgres_wire,
     "questdb": _connect_postgres_wire,

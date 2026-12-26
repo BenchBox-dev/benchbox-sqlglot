@@ -238,7 +238,7 @@ takes an expression and options (every name or number it matches is an argument)
   zero, and anything else or out of range is NULL. Other target types raise `ValueError`.
 - `materialize_filtered_source(expression, tables=..., table_format=...)` is for Sail, which evaluates casts on rows the
   `WHERE` removes: an `INSERT` that casts filtered text of a listed table first stores the filtered rows, and drops
-  that table afterwards. Apply it after every other rewrite and before `insert_cte_inside_query`.
+  that table afterwards. A table left by a failed run is not dropped. Apply it after every other rewrite and before `insert_cte_inside_query`.
 - `strptime_to_ntz_parse(expression)` writes `strptime` as `TO_TIMESTAMP_NTZ` for Spark, whose `TO_TIMESTAMP` moves a
   wall-clock time that daylight saving skips in the session time zone.
 - `year_range_frames_to_numeric_key(expression, columns)` is for CedarDB: an "N years minus one day" `RANGE` frame over a `DATE`

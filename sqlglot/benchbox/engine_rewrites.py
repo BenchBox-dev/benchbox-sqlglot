@@ -3636,15 +3636,15 @@ def materialize_filtered_source(
     Sail evaluates a projection's casts on rows the ``WHERE`` removes, so an ``INSERT`` that casts
     text of one record type fails on the others. For every ``SELECT`` that is the query of the
     ``INSERT`` or the body of one of its CTEs, reads one listed table without joins and casts in its
-    projection, the conjuncts of its ``WHERE`` that use only that table's columns and hold no cast
-    or subquery are stored first, and the ``SELECT`` reads the stored rows. Its ``WHERE`` is kept.
+    projection, the conjuncts of its ``WHERE`` that use only that table's columns, hold no subquery
+    and call no function that could answer differently the second time are stored first, and the ``SELECT`` reads the stored rows. Its ``WHERE`` is kept.
 
-    The result is ``DROP TABLE IF EXISTS``, ``CREATE TABLE ... AS SELECT``, the ``INSERT`` with its
+    The result is ``CREATE TABLE ... AS SELECT``, the ``INSERT`` with its
     CTEs placed as :func:`insert_cte_inside_query` places them, and a final ``DROP TABLE``,
     returned as one ``Command`` separated by ``;``. Apply it before ``insert_cte_inside_query``,
     which leaves a ``Command`` alone, and after every other rewrite; stop at the first statement
-    that fails. Statements that do not qualify are returned
-    unchanged.
+    that fails. A table a failed run leaves is not dropped: the next ``CREATE TABLE`` fails on it
+    until someone has looked. Statements that do not qualify are returned unchanged.
 
     Args:
         expression: the expression to rewrite.
@@ -3710,14 +3710,25 @@ def materialize_filtered_source(
 
     statements = []
     for create in creates:
-        drop = exp.Drop(tables=[create.this.copy()], kind="TABLE", exists=True)
-        statements += [drop.sql(dialect), create.sql(dialect)]
+        # no DROP first: it could destroy a table this statement never created
+        statements.append(create.sql(dialect))
     statements.append(insert_cte_inside_query(statement, dialect).sql(dialect))
     statements += [
         exp.Drop(tables=[create.this.copy()], kind="TABLE").sql(dialect) for create in creates
     ]
     head, tail = "; ".join(statements).split(" ", 1)
     return exp.Command(this=head, expression=" " + tail)
+
+
+_STABLE_FUNCTIONS = (
+    exp.Connector,
+    exp.Coalesce,
+    exp.Length,
+    exp.Lower,
+    exp.Substring,
+    exp.Trim,
+    exp.Upper,
+)
 
 
 def _storable_filter(
@@ -3743,8 +3754,16 @@ def _storable_filter(
     qualifiers = {"", source.alias_or_name.lower()}
     conditions = []
     for conjunct in where.this.flatten() if isinstance(where.this, exp.And) else [where.this]:
-        if conjunct.find(exp.Cast, exp.Query, exp.Rand, exp.Uuid, exp.Anonymous) or not all(
-            column.table.lower() in qualifiers for column in conjunct.find_all(exp.Column)
+        # a function such as CURRENT_TIMESTAMP could answer differently in the second statement
+        unstable = any(
+            not isinstance(node, _STABLE_FUNCTIONS) for node in conjunct.find_all(exp.Func)
+        )
+        if (
+            unstable
+            or conjunct.find(exp.Query)
+            or not all(
+                column.table.lower() in qualifiers for column in conjunct.find_all(exp.Column)
+            )
         ):
             continue
         conjunct = conjunct.copy()

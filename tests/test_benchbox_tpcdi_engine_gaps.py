@@ -1,4 +1,5 @@
 import datetime
+import tempfile
 import unittest
 import uuid
 
@@ -1863,7 +1864,6 @@ class TestMaterializeFilteredSource(unittest.TestCase):
         self.assertEqual(
             self.rewrite(self.STATEMENT, table_format="delta").split("; "),
             [
-                "DROP TABLE IF EXISTS __bb_filtered_finwire",
                 "CREATE TABLE __bb_filtered_finwire USING DELTA AS SELECT * FROM FinWire WHERE rectype = 'FIN'",
                 "INSERT INTO out WITH fin AS (SELECT CAST(SUBSTRING(value, 2, 10) AS DECIMAL(15, 2)) AS n, "
                 "SUBSTRING(value, 1, 1) AS k FROM __bb_filtered_finwire AS FinWire WHERE rectype = 'FIN') "
@@ -1910,6 +1910,37 @@ class TestMaterializeFilteredSource(unittest.TestCase):
             materialize_filtered_source(other_dialect, dialect="duckdb", tables=["finwire"]),
             other_dialect,
         )
+
+    def test_a_statement_sensitive_predicate_is_not_stored(self):
+        rewritten = self.rewrite(
+            "INSERT INTO t SELECT CAST(v AS INT) FROM FinWire "
+            "WHERE rectype = 'FIN' AND d < CURRENT_TIMESTAMP"
+        )
+        create = rewritten.split("; ")[0]
+        self.assertIn("WHERE rectype = 'FIN'", create)
+        self.assertNotIn("CURRENT_TIMESTAMP", create)
+
+    @engines.requires_engine("sail")
+    def test_the_casting_insert_succeeds_on_sail(self):
+        database = f"d_{uuid.uuid4().hex}"
+        with tempfile.TemporaryDirectory() as scratch, engines.connect("sail") as conn:
+            conn.execute(f"CREATE DATABASE {database} LOCATION '{scratch}/d'")
+            conn.execute(f"USE {database}")
+            conn.execute("CREATE TABLE FinWire (rectype STRING, value STRING) USING delta")
+            conn.execute("INSERT INTO FinWire VALUES ('FIN', 'a12.50'), ('CMP', 'axyz')")
+            conn.execute("CREATE TABLE dim (k STRING) USING delta")
+            conn.execute("INSERT INTO dim VALUES ('a')")
+            conn.execute("CREATE TABLE out (n DECIMAL(15, 2) NOT NULL) USING delta")
+            # the fault this works around; if Sail stops failing here, the rewrite can go
+            with self.assertRaisesRegex(Exception, "Cannot cast string"):
+                conn.execute(self.STATEMENT)
+            for statement in self.rewrite(self.STATEMENT, table_format="delta").split("; "):
+                conn.execute(statement)
+            self.assertEqual([str(row[0]) for row in conn.execute("SELECT n FROM out")], ["12.50"])
+            self.assertEqual(
+                sorted(row[1].lower() for row in conn.execute("SHOW TABLES")),
+                ["dim", "finwire", "out"],
+            )
 
     def test_refuses_a_statement_that_already_reads_the_stored_name(self):
         with self.assertRaisesRegex(ValueError, "__bb_filtered_finwire"):
