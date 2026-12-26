@@ -161,6 +161,7 @@ class TestAddRowSourceToFromlessSelects(unittest.TestCase):
                 "SELECT 1 FROM (SELECT 1) AS d WHERE TRUE",
                 "SELECT 1 FROM (SELECT 1) AS d WHERE TRUE",
             ),
+            ("SELECT * FROM (SELECT 1) WHERE TRUE", "SELECT * FROM (SELECT 1) WHERE TRUE"),
         ):
             with self.subTest(query=query):
                 self.assertEqual(
@@ -173,6 +174,18 @@ class TestAddRowSourceToFromlessSelects(unittest.TestCase):
                     ),
                     expected,
                 )
+
+        other = 'SELECT "1" FROM (SELECT 1) WHERE TRUE'
+        self.assertEqual(
+            sql(
+                add_row_source_to_fromless_selects,
+                other,
+                "duckdb",
+                source="(SELECT 2)",
+                dialect="duckdb",
+            ),
+            other,
+        )
 
 
 class TestFilteredAggregates(unittest.TestCase):
