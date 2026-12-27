@@ -18,10 +18,15 @@
       "title": "Move benchbox-sqlglot to Theseus 0.3.14"
     },
     "adopt-theseus-0-3-15-20261226": {
-      "claim": null,
+      "claim": {
+        "expires_at": "2026-12-28T16:34:17Z",
+        "generation": "c3bbfdb8d1d44370ab3ecce2c5937442",
+        "renewals": 0,
+        "worker": "mcp:omp-coding-agent:joe@joe-mac-mini.local:f31ca1b38fac62967dbca044"
+      },
       "needs": [],
       "priority": "high",
-      "status": "open",
+      "status": "active",
       "title": "Move the Theseus lock from 0.3.14 to 0.3.15"
     },
     "annotated-translation-patch-inventory-20261128": {
