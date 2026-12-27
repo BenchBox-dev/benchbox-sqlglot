@@ -14,7 +14,10 @@ from collections import Counter
 from decimal import Decimal
 
 from sqlglot import exp
+from sqlglot.benchbox.rewrites import TABLE_COLUMN_ORDER
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import ErrorLevel
+from sqlglot.optimizer.scope import traverse_scope
 
 E = t.TypeVar("E", bound=exp.Expr)
 
@@ -1795,6 +1798,14 @@ def create_or_replace_table_to_drop_create(
     )
 
 
+def _hoist_with_into_query(create: exp.Create) -> exp.Query:
+    query = create.expression
+    outer_with = create.args.get("with_")
+    if outer_with is not None:
+        _move_with_into_query(query, outer_with, "rebuild_table_keeping_definition")
+    return query
+
+
 def rebuild_table_keeping_definition(
     expression: E, dialect: str = "clickhouse", copy: bool = True
 ) -> exp.Expr:
@@ -1809,16 +1820,29 @@ def rebuild_table_keeping_definition(
     an ``Atomic`` database. Apply it after every other rewrite, including any that renames ``t``,
     and stop at the first statement that fails.
 
-    A ``CREATE OR REPLACE TABLE`` whose query does not read its target, a temporary table and one
-    with a column list are returned unchanged.
+    The insert is positional, so only a statement ``update_to_rebuild`` wrote, which returns the
+    columns of ``t`` in their order, is accepted: a self-reading query written any other way is
+    refused. The name ``t__rebuilt`` is reserved for this rewrite, which drops it before creating
+    it. The query is generated strictly, so SQL ClickHouse cannot express is an error.
+
+    A ``WITH`` before the ``CREATE`` moves into the query. The query reads ``t`` only if it names a
+    table with the qualifiers of ``t`` that no ``WITH`` binds. A ``CREATE OR REPLACE TABLE`` whose
+    query does not read its target, a temporary table and one with a column list are returned
+    unchanged.
 
     Args:
         expression: the expression to rewrite.
         dialect: the write dialect; only ``clickhouse`` is rewritten.
-        copy: rewrite a copy instead of mutating ``expression``.
+        copy: part of the rewrite signature; the statements are a new node and ``expression`` is
+            never changed.
 
     Returns:
         The statements as one expression, or ``expression``.
+
+    Raises:
+        ValueError: the query reads ``t`` and ``update_to_rebuild`` did not write the statement,
+            or a CTE name is defined both before the ``CREATE`` and in its query.
+        UnsupportedError: the query holds SQL the ClickHouse generator cannot express.
     """
     if (
         not _targets(dialect, ("clickhouse",))
@@ -1828,19 +1852,30 @@ def rebuild_table_keeping_definition(
         or not isinstance(expression.this, exp.Table)
         or not isinstance(expression.expression, exp.Query)
         or expression.find(exp.TemporaryProperty)
-        or not _reads_table(expression, expression.this)
     ):
         return expression
-    if copy:
-        expression = expression.copy()
 
-    target = expression.this
+    candidate = expression.copy()
+    query = _hoist_with_into_query(candidate)
+    target = candidate.this
+    if not any(
+        isinstance(source, exp.Table)
+        and [part.name.lower() for part in source.parts]
+        == [part.name.lower() for part in target.parts]
+        for scope in traverse_scope(query)
+        for source in scope.sources.values()
+    ):
+        return expression
+    if not candidate.meta.get(TABLE_COLUMN_ORDER):
+        raise ValueError(
+            "rebuild_table_keeping_definition: the query reads "
+            f"{target.sql(dialect)} but its column order is unknown; build it with update_to_rebuild"
+        )
     rebuilt = target.copy()
     name = target.this
     rebuilt.set(
         "this", exp.to_identifier(f"{name.this}__rebuilt", quoted=name.args.get("quoted", False))
     )
-    query = expression.expression
     setting = exp.EQ(this=exp.var("insert_null_as_default"), expression=exp.Literal.number(0))
     query.set("settings", [*(query.args.get("settings") or []), setting])
 
@@ -1849,7 +1884,7 @@ def rebuild_table_keeping_definition(
         (
             f"DROP TABLE IF EXISTS {new}",
             f"CREATE TABLE {new} AS {old}",
-            f"INSERT INTO {new} {query.sql(dialect)}",
+            f"INSERT INTO {new} {query.sql(dialect, unsupported_level=ErrorLevel.RAISE)}",
             f"EXCHANGE TABLES {old} AND {new}",
             f"DROP TABLE {new}",
         )
@@ -3174,6 +3209,23 @@ def update_alias_removal(expression: E, dialect: str = "starrocks", copy: bool =
     return expression
 
 
+def _move_with_into_query(query: exp.Query, outer_with: exp.With, rewrite: str) -> None:
+    inner_with = query.args.get("with_")
+    if inner_with is not None:
+        outer_names = {cte.alias_or_name.lower() for cte in outer_with.expressions}
+        repeated = sorted(
+            outer_names & {cte.alias_or_name.lower() for cte in inner_with.expressions}
+        )
+        if repeated:
+            raise ValueError(
+                f"{rewrite}: CTE names defined in both WITH clauses: " + ", ".join(repeated)
+            )
+        if inner_with.args.get("recursive"):
+            outer_with.set("recursive", True)
+        outer_with.set("expressions", outer_with.expressions + inner_with.expressions)
+    query.set("with_", outer_with.pop())  # only after the refusal, which leaves both as they were
+
+
 def insert_cte_inside_query(expression: E, dialect: str = "spark", copy: bool = True) -> exp.Expr:
     """Rewrite ``WITH ... INSERT INTO t SELECT ...`` as ``INSERT INTO t WITH ... SELECT ...`` for Spark.
 
@@ -3206,21 +3258,7 @@ def insert_cte_inside_query(expression: E, dialect: str = "spark", copy: bool = 
     ):
         return expression
     if outer_with is not None:
-        inner_with = query.args.get("with_")
-        if inner_with is not None:
-            outer_names = {cte.alias_or_name.lower() for cte in outer_with.expressions}
-            repeated = sorted(
-                outer_names & {cte.alias_or_name.lower() for cte in inner_with.expressions}
-            )
-            if repeated:
-                raise ValueError(
-                    "insert_cte_inside_query: CTE names defined in both WITH clauses: "
-                    + ", ".join(repeated)
-                )
-            if inner_with.args.get("recursive"):
-                outer_with.set("recursive", True)
-            outer_with.set("expressions", outer_with.expressions + inner_with.expressions)
-        query.set("with_", outer_with.pop())
+        _move_with_into_query(query, outer_with, "insert_cte_inside_query")
         expression.set("with_", None)
     placeholder = "__bb_insert_query__"
     expression.set("expression", exp.var(placeholder))
