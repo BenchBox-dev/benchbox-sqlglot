@@ -609,6 +609,7 @@ class CalendarExtremes:
         tree = sqlglot.parse_one(self.SOURCE + self.QUERY, read="duckdb")
         rewritten = calendar_range_extremes_to_month_blocks(tree, {}).sql(self.DIALECT)
         self.assertNotIn("RANGE", rewritten)
+        self.assertNotIn("%", rewritten)
         expected, actual = (
             sorted(tuple(str(value) for value in row) for row in engines.execute(engine, sql))
             for engine, sql in (

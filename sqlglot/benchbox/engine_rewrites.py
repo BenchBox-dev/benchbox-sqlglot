@@ -1379,12 +1379,11 @@ def _month_block_select(
         if decode is not None:
             epoch, sign, modulus = decode
             signed = exp.Paren(this=merged) if sign > 0 else exp.Neg(this=exp.Paren(this=merged))
-            remainder = exp.Mod(this=exp.Paren(this=signed), expression=exp.Literal.number(modulus))
-            days = exp.Mod(
-                this=exp.Paren(
-                    this=exp.Add(this=remainder, expression=exp.Literal.number(modulus))
-                ),
-                expression=exp.Literal.number(modulus),
+            divisor = exp.Literal.number(modulus)
+            remainder = exp.Anonymous(this="MOD", expressions=[signed, divisor])
+            days = exp.Anonymous(
+                this="MOD",
+                expressions=[exp.Add(this=remainder, expression=divisor.copy()), divisor.copy()],
             )
             merged = exp.cast(
                 exp.DateAdd(
