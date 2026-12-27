@@ -1122,6 +1122,7 @@ def readiness(
     api: AppApi,
     repository: str,
     app_id: str,
+    client_id: str,
     key: str,
     slug: str,
     sign: Callable[[str, bytes], bytes] = openssl_sign,
@@ -1143,6 +1144,7 @@ def readiness(
 
     configured = [
         ("secret BENCHBOX_UPSTREAM_APP_ID", bool(app_id)),
+        ("secret BENCHBOX_UPSTREAM_CLIENT_ID", bool(client_id)),
         ("secret BENCHBOX_UPSTREAM_APP_PRIVATE_KEY", bool(key)),
         ("variable BENCHBOX_UPSTREAM_APP_SLUG", bool(slug)),
     ]
@@ -1150,7 +1152,7 @@ def readiness(
     if absent:
         record("configuration", False, "not configured: " + ", ".join(absent))
         return {"ready": False, "state": "missing", "checks": checks, "warnings": warnings}
-    record("configuration", True, "App id, private key and slug are configured")
+    record("configuration", True, "App id, client ID, private key and slug are configured")
     token = ""
     try:
         credential = app_jwt(app_id, key, sign)
@@ -1160,6 +1162,12 @@ def readiness(
             record(
                 "app identity", False, f"the key authenticates App id {app.get('id')}, not {app_id}"
             )
+        elif app.get("client_id") != client_id:
+            record(
+                "app identity",
+                False,
+                "BENCHBOX_UPSTREAM_CLIENT_ID is not the client ID of the App the key authenticates",
+            )
         elif app.get("slug") != slug:
             record(
                 "app identity",
@@ -1167,7 +1175,7 @@ def readiness(
                 f"the App slug is {app.get('slug')!r}, not the configured {slug!r}",
             )
         else:
-            record("app identity", True, "the App id and slug match the configuration")
+            record("app identity", True, "the App id, client ID and slug match the configuration")
         installation = api.get(f"/repos/{repository}/installation", credential, True)
         owner_ok = (installation.get("account") or {}).get("login") == owner
         record(
@@ -1546,6 +1554,7 @@ def check_readiness(args: argparse.Namespace) -> None:
         AppApi(),
         args.repository,
         os.environ.get("APP_ID", "").strip(),
+        os.environ.get("APP_CLIENT_ID", "").strip(),
         os.environ.get("APP_PRIVATE_KEY", ""),
         os.environ.get("BENCHBOX_UPSTREAM_APP_SLUG", "").strip(),
         mask=mask,
