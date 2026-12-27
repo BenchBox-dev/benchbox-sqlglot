@@ -460,6 +460,15 @@ class TestRewriteBudgetOnDuckDB(unittest.TestCase):
         filters.append("o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k)")
         self.assert_same_rows(f"SELECT o.id FROM o WHERE {' AND '.join(filters)}")
 
+    def test_sibling_filter_that_is_a_set_operation(self):
+        filters = [
+            f"o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k AND t.v <> {i + 3})"
+            for i in range(5)
+        ]
+        arm = "SELECT MIN(t.v) FROM t1 AS t WHERE t.id = o.id"
+        filters.insert(0, f"o.a > ({arm} UNION {arm})")
+        self.assert_same_rows(f"SELECT o.id FROM o WHERE {' AND '.join(filters)}")
+
     def test_inner_join_with_a_plain_condition_beside_a_subquery(self):
         filters = [
             f"o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k AND t.v <> {i + 3})"

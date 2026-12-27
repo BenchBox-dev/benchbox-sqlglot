@@ -906,14 +906,20 @@ def _needs_filter_copies(expression: exp.Expr) -> set[int]:
     """
     compared: dict[int, tuple[exp.Select, tuple[str, ...]]] = {}
     for subquery in expression.find_all(exp.Subquery):
-        if not _is_scalar_position(subquery) or not isinstance(subquery.this, exp.Select):
+        if not _is_scalar_position(subquery):
             continue
         external = _external_columns(subquery)
         if not external:
             continue
         block = _outer_block(subquery, {column.table.lower() for column in external})
-        if block is not None:
-            compared[id(subquery)] = (block, _compared_keys(subquery.this, external))
+        if block is None:
+            continue
+        body = subquery.this
+        if isinstance(body, exp.Select):
+            compared[id(subquery)] = (block, _compared_keys(body, external))
+        else:
+            # A set operation is taken to compare keys as no other subquery does.
+            compared[id(subquery)] = (block, (str(id(subquery)),))
 
     # Per block, the conjuncts filtering on each comparison, and the conjunct holding each subquery.
     filters: dict[int, dict[tuple[str, ...], set[int]]] = {}
