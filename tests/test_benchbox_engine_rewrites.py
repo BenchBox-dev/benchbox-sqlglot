@@ -20,6 +20,7 @@ from sqlglot.benchbox.engine_rewrites import (
     null_for_single_row_sample_aggregates,
     qualify_order_by_columns,
     range_windows_to_self_join,
+    calendar_range_extremes_to_month_blocks,
     regexp_extract_to_regexp_match,
     try_cast_to_input_check,
     type_placeholders,
@@ -652,6 +653,30 @@ class TestClickHouseTpcdiRewrites(unittest.TestCase):
         self.assertEqual(tree.sql("duckdb"), before)
         range_windows_to_self_join(tree, copy=False)
         self.assertIn("__rid", tree.sql("duckdb"))
+
+
+class TestCalendarRangeExtremes(unittest.TestCase):
+    def test_shapes_outside_the_contract_are_left_alone(self):
+        year = "RANGE BETWEEN INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW"
+        over = f"OVER (PARTITION BY s ORDER BY d {year})"
+        columns = {"t": {"d": "DATE", "ts": "TIMESTAMP"}}
+        for sql in (
+            f"SELECT d, SUM(h) {over} FROM t",
+            f"SELECT d, MAX(h) OVER (ORDER BY ts {year}) FROM t",
+            "SELECT d, MAX(h) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1 month -1 day' "
+            "PRECEDING AND CURRENT ROW) FROM t",
+            f"SELECT d, ARG_MAX(h, d) {over} FROM t",
+            f"SELECT d, ARG_MAX(d, h) {over} FROM t",
+            f"SELECT d, MAX(h) {over} + d FROM t",
+            f"SELECT d, MAX(h) {over} FROM t JOIN u ON TRUE",
+        ):
+            with self.subTest(sql):
+                self.assertEqual(
+                    calendar_range_extremes_to_month_blocks(
+                        parse_one(sql, read="duckdb"), columns
+                    ).sql("duckdb"),
+                    parse_one(sql, read="duckdb").sql("duckdb"),
+                )
 
 
 class TestPostgresTpcdiRewrites(unittest.TestCase):

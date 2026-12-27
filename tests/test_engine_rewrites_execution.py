@@ -14,6 +14,7 @@ import sqlglot
 from sqlglot.benchbox.engine_rewrites import (
     add_derived_table_aliases,
     add_query_settings,
+    calendar_range_extremes_to_month_blocks,
     cast_union_null_columns,
     clickhouse_statement_timestamp,
     correlated_exists_to_in,
@@ -546,6 +547,102 @@ class TestPostgresAuditRewritesKeepResults(unittest.TestCase):
         rewritten = cast_union_null_columns(sqlglot.parse_one(sql, read="duckdb"), {"b": "INT"})
         self.assertEqual(self.rows(rewritten.sql("duckdb")), self.rows(sql))
         self.assertEqual(self.rows(sql), [("a", None), ("b", None), ("c", 1)])
+
+
+def _key(column, sign):
+    return f"CAST({column} * 100 AS BIGINT) * 100000000 {sign} DATE_DIFF('day', DATE '1800-01-01', CAST(d AS DATE))"
+
+
+class CalendarExtremes:
+    ENGINE = "duckdb"
+    DIALECT = "duckdb"
+
+    PRICES = [
+        ("TIE", "2001-01-05", 12, 2),
+        ("TIE", "2001-03-05", 12, 2),
+        ("TIE", "2001-06-05", 11, 3),
+        ("TIE", "2002-01-05", 10, 3),
+        ("TIE", "2002-01-06", 10, 3),
+        ("LEAP", "2019-02-28", 20, 1),
+        ("LEAP", "2019-03-01", 19, 2),
+        ("LEAP", "2020-02-28", 15, 5),
+        ("LEAP", "2020-02-29", 14, 6),
+        ("LEAP", "2021-02-28", 13, 7),
+        ("LEAP", "2021-03-01", 12, 8),
+        ("EDGE", "2003-01-14", 30, 1),
+        ("EDGE", "2003-01-15", 29, 2),
+        ("EDGE", "2003-01-31", 28, 3),
+        ("EDGE", "2004-01-14", 10, 9),
+        ("SHORT", "2005-03-01", 7, 4),
+        ("SHORT", "2005-03-02", 8, 5),
+        ("NULLS", "2000-05-01", None, None),
+        ("NULLS", "2000-05-02", 5, None),
+        ("NULLS", "2000-06-02", None, 4),
+        ("NULLS", "2002-07-01", None, None),
+        ("GAPS", "2000-01-31", 9, 1),
+        ("GAPS", "2002-12-31", 3, 6),
+        ("NEW", "2006-01-02", 4, 2),
+        ("MID", "2002-02-10", 50, 1),
+        ("MID", "2003-01-20", 1, 9),
+        ("OLD", "2000-01-02", 4, 2),
+    ]
+    SOURCE = (
+        "WITH prices AS ("
+        + " UNION ALL ".join(
+            f"SELECT '{s}' AS s, CAST('{d}' AS DATE) AS d, "
+            f"CAST({literal(h)} AS DECIMAL(8, 2)) AS h, CAST({literal(low)} AS DECIMAL(8, 2)) AS l, "
+            f"{int(s == 'NEW' or d >= '2004')} AS batch"
+            for s, d, h, low in PRICES
+        )
+        + "), combined AS (SELECT s, d, h, l FROM prices WHERE batch = 1 "
+        "UNION ALL SELECT s, d, h, l FROM prices WHERE batch = 0) "
+    )
+    QUERY = (
+        "SELECT s, d, MAX(h) OVER w AS hi, "
+        f"ARG_MAX(CAST(d AS DATE), {_key('h', '-')}) OVER w AS hi_date, MIN(l) OVER w AS lo, "
+        f"ARG_MIN(CAST(d AS DATE), {_key('l', '+')}) OVER w AS lo_date FROM combined "
+        "WINDOW w AS (PARTITION BY s ORDER BY CAST(d AS DATE) RANGE BETWEEN "
+        "INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW)"
+    )
+
+    def test_month_blocks_return_the_calendar_frame_extremes(self):
+        tree = sqlglot.parse_one(self.SOURCE + self.QUERY, read="duckdb")
+        rewritten = calendar_range_extremes_to_month_blocks(tree, {}).sql(self.DIALECT)
+        self.assertNotIn("RANGE", rewritten)
+        expected, actual = (
+            sorted(tuple(str(value) for value in row) for row in engines.execute(engine, sql))
+            for engine, sql in (
+                ("duckdb", self.SOURCE + self.QUERY),
+                (self.ENGINE, rewritten),
+            )
+        )
+        self.assertEqual(actual, expected)
+        by_row = {row[:2]: row[2:] for row in expected}
+        self.assertEqual(by_row[("TIE", "2001-03-05")][1], "2001-01-05")
+        self.assertEqual(by_row[("LEAP", "2020-02-28")][1], "2019-03-01")
+        self.assertEqual(by_row[("LEAP", "2021-02-28")][1], "2020-02-29")
+        self.assertEqual(by_row[("EDGE", "2004-01-14")][0], "29.00")
+        self.assertEqual(by_row[("MID", "2003-01-20")][0], "50.00")
+
+
+@requires_engine("duckdb")
+class TestCalendarExtremesOnDuckDB(CalendarExtremes, unittest.TestCase):
+    pass
+
+
+@requires_engine("postgres")
+class TestCalendarExtremesOnPostgres(CalendarExtremes, unittest.TestCase):
+    ENGINE = DIALECT = "postgres"
+
+
+@requires_engine("starrocks")
+class TestCalendarExtremesOnStarRocks(CalendarExtremes, unittest.TestCase):
+    ENGINE = DIALECT = "starrocks"
+
+
+@requires_engine("doris")
+class TestCalendarExtremesOnDoris(CalendarExtremes, unittest.TestCase):
+    ENGINE = DIALECT = "doris"
 
 
 if __name__ == "__main__":

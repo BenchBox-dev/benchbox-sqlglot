@@ -1116,6 +1116,316 @@ def _calendar_preceding_frames(
             yield (spec, order.expressions[0], *parts)
 
 
+def calendar_range_extremes_to_month_blocks(
+    expression: E,
+    columns: t.Mapping[str, t.Mapping[str, str]],
+    copy: bool = True,
+    partition_null_safe: bool = True,
+) -> E:
+    """Compute "N years minus one day" ``RANGE`` extremes from blocks of whole months.
+
+    A ``SELECT`` over one table or CTE whose window functions are ``MAX``, ``MIN``, ``ARG_MAX`` or
+    ``ARG_MIN`` over one such frame, ordered by a ``DATE`` column, is joined back together from three
+    parts of each row's frame: the running extreme of the row's month, the extreme of the whole months
+    between, and the rows of the first month from the frame start on. The parts need only equality
+    joins and ``ROWS``/peer running windows, so engines without calendar ``RANGE`` frames run it, and
+    it avoids the frame-sized intermediate of ``range_windows_to_self_join``.
+
+    ``ARG_MAX(d, key)`` and ``ARG_MIN(d, key)`` are rewritten only when ``d`` is the frame's order
+    column and ``key`` is ``x * n + DATE_DIFF('day', epoch, d)`` or ``x * n - DATE_DIFF(...)`` with an
+    integer ``n``; the date is decoded from the extreme of ``key``. The caller guarantees
+    ``0 <= DATE_DIFF('day', epoch, d) < n``. Other shapes are left alone.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: column types by table, used to require a ``DATE`` order key.
+        copy: rewrite a copy instead of mutating ``expression``.
+        partition_null_safe: match partition columns with ``IS NOT DISTINCT FROM``; pass False
+            when they are never NULL.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    types = {
+        table.lower(): {name.lower(): value for name, value in spec.items()}
+        for table, spec in columns.items()
+    }
+    frames = {
+        id(spec): months
+        for spec, order, months, days in _calendar_preceding_frames(expression)
+        if months > 0 and not months % 12 and days == -1 and _is_date(order.this, types)
+    }
+    selects = [
+        select
+        for select in expression.find_all(exp.Select)
+        if any(window.parent_select is select for window in select.find_all(exp.Window))
+    ]
+    for index, select in enumerate(selects):
+        _month_block_select(select, frames, f"__m{index}", partition_null_safe)
+    return expression
+
+
+def _day_key(key: exp.Expr, date: exp.Expr) -> tuple[exp.Expr, int, int] | None:
+    """``(epoch, sign, n)`` when ``key`` is ``x * n +/- DATE_DIFF('day', epoch, date)``."""
+    if not isinstance(key, (exp.Add, exp.Sub)):
+        return None
+    scaled, days = key.this, key.expression
+    if not (
+        isinstance(scaled, exp.Mul)
+        and isinstance(scaled.expression, exp.Literal)
+        and scaled.expression.is_int
+        and isinstance(days, exp.DateDiff)
+        and days.text("unit").upper() == "DAY"
+        and days.this == date
+    ):
+        return None
+    sign = 1 if isinstance(key, exp.Add) else -1
+    return days.expression, sign, int(scaled.expression.name)
+
+
+def _month_index(value: exp.Expr) -> exp.Expr:
+    year, month = (
+        exp.Extract(this=exp.var(part), expression=value.copy()) for part in ("YEAR", "MONTH")
+    )
+    return exp.Add(this=exp.Mul(this=year, expression=exp.Literal.number(12)), expression=month)
+
+
+def _month_block_select(
+    select: exp.Select, frames: dict[int, int], prefix: str, partition_null_safe: bool
+) -> None:
+    source = select.args.get("from_")
+    if (
+        source is None
+        or not isinstance(source.this, exp.Table)
+        or any(select.args.get(k) for k in ("joins", "group", "having", "distinct", "qualify"))
+        or any(select.args.get(k) for k in ("limit", "offset", "order"))
+    ):
+        return
+    named = {w.this.name.lower(): w for w in select.args.get("windows") or []}
+    plain: list[exp.Expr] = []
+    items: list[exp.Expr] = []
+    measures: list[tuple[type[exp.AggFunc], exp.Expr]] = []
+    decoded: list[tuple[int, tuple[exp.Expr, int, int] | None]] = []
+    shared: tuple[exp.Window, str, int] | None = None
+    for item in select.expressions:
+        name = item.alias_or_name
+        if not name or item.is_star:
+            return
+        body = item.this if isinstance(item, exp.Alias) else item
+        if not body.find(exp.Window):
+            plain.append(exp.alias_(body.copy(), name))
+            items.append(exp.column(name, table="r"))
+            continue
+        if not isinstance(body, exp.Window):
+            return
+        definition = body
+        if body.alias and body.args.get("spec") is None:
+            definition = named.get(body.alias.lower(), body)
+        spec, order = definition.args.get("spec"), definition.args.get("order")
+        if (
+            spec is None
+            or order is None
+            or id(spec) not in frames
+            or body.args.get("partition_by")
+            and definition is not body
+        ):
+            return
+        signature = (
+            tuple(part.sql() for part in definition.args.get("partition_by") or []),
+            order.sql(),
+            spec.sql(),
+        )
+        if shared is None:
+            shared = (definition, repr(signature), frames[id(spec)])
+        elif shared[1] != repr(signature):
+            return
+        date = order.expressions[0].this
+        function = body.this
+        decode = None
+        kind: type[exp.AggFunc]
+        if isinstance(function, (exp.Max, exp.Min)) and not function.expressions:
+            kind, argument = type(function), function.this
+        elif isinstance(function, (exp.ArgMax, exp.ArgMin)) and not function.args.get("count"):
+            decode = _day_key(function.expression, date)
+            if decode is None or function.this != date:
+                return
+            kind = exp.Max if isinstance(function, exp.ArgMax) else exp.Min
+            argument = function.expression
+        else:
+            return
+        decoded.append((len(items), decode))
+        measures.append((kind, argument.copy()))
+        items.append(exp.column(name, table="r"))
+    if shared is None:
+        return
+    definition, _, months = shared
+    date = definition.args["order"].expressions[0].this
+    partitions = [f"__p{i}" for i in range(len(definition.args.get("partition_by") or []))]
+    values = [f"__v{i}" for i in range(len(measures))]
+    names = [item.alias for item in plain]
+    start = exp.cast(
+        exp.Add(
+            this=exp.Sub(
+                this=date.copy(),
+                expression=exp.Interval(
+                    this=exp.Literal.string(months // 12), unit=exp.var("YEAR")
+                ),
+            ),
+            expression=exp.Interval(this=exp.Literal.string(1), unit=exp.var("DAY")),
+        ),
+        "DATE",
+    )
+    keyed = exp.select(
+        *plain,
+        *(
+            exp.alias_(part.copy(), alias)
+            for part, alias in zip(definition.args.get("partition_by") or [], partitions)
+        ),
+        exp.alias_(date.copy(), "__d"),
+        exp.alias_(start.copy(), "__s"),
+        exp.alias_(_month_index(date), "__m"),
+        exp.alias_(_month_index(start), "__sm"),
+        *(exp.alias_(argument, alias) for (_, argument), alias in zip(measures, values)),
+    ).from_(source.this.copy())
+    if select.args.get("where"):
+        keyed.set("where", select.args["where"].copy())
+
+    def equal(left: str, right: str, column: str, null_safe: bool) -> exp.Expr:
+        operator = exp.NullSafeEQ if null_safe else exp.EQ
+        return operator(
+            this=exp.column(column, table=left), expression=exp.column(column, table=right)
+        )
+
+    def matching(left: str, right: str, column: str) -> list[exp.Expr]:
+        return [
+            *(equal(left, right, part, partition_null_safe) for part in partitions),
+            equal(left, right, column, False),
+        ]
+
+    def extremes(table: str | None, suffix: str) -> list[exp.Expr]:
+        return [
+            exp.alias_(kind(this=exp.column(value, table=table)), value + suffix)
+            for (kind, _), value in zip(measures, values)
+        ]
+
+    cte = {role: f"{prefix}_{role}" for role in ("keyed", "running", "monthly", "middle", "edge")}
+    ascending = definition.args["order"].expressions[0].copy()
+    ascending.set("this", exp.column("__d"))
+    running = exp.select(
+        *names,
+        *partitions,
+        "__s",
+        "__m",
+        *(
+            exp.alias_(
+                exp.Window(
+                    this=kind(this=exp.column(value)),
+                    partition_by=[exp.column(c) for c in (*partitions, "__m")],
+                    order=exp.Order(expressions=[ascending.copy()]),
+                    over="OVER",
+                ),
+                value,
+            )
+            for (kind, _), value in zip(measures, values)
+        ),
+    ).from_(cte["keyed"])
+    monthly = (
+        exp.select(*partitions, "__m", *extremes(None, ""))
+        .from_(cte["keyed"])
+        .group_by(*partitions, "__m")
+    )
+    earlier = [
+        *(equal("b", "a", part, partition_null_safe) for part in partitions),
+        exp.column("__m", table="b") >= exp.column("__m", table="a") - (months - 1),
+        exp.column("__m", table="b") < exp.column("__m", table="a"),
+    ]
+    keys_a = [exp.column(c, table="a") for c in (*partitions, "__m")]
+    middle = (
+        exp.select(*keys_a, *extremes("b", ""))
+        .from_(exp.to_table(cte["monthly"]).as_("a"))
+        .join(exp.to_table(cte["monthly"]).as_("b"), on=exp.and_(*earlier), join_type="left")
+        .group_by(*keys_a)
+    )
+    starts = exp.select(*partitions, "__s", "__sm").distinct().from_(cte["keyed"])
+    keys_s = [exp.column(c, table="s") for c in (*partitions, "__s")]
+    edge = (
+        exp.select(*keys_s, *extremes("p", ""))
+        .from_(starts.subquery("s"))
+        .join(
+            exp.to_table(cte["keyed"]).as_("p"),
+            on=exp.and_(
+                *(equal("p", "s", part, partition_null_safe) for part in partitions),
+                exp.column("__m", table="p").eq(exp.column("__sm", table="s")),
+                exp.column("__d", table="p") >= exp.column("__s", table="s"),
+            ),
+        )
+        .group_by(*keys_s)
+    )
+    for (kind, _), value, (position, decode) in zip(measures, values, decoded):
+        parts = [exp.column(value, table=side) for side in ("r", "m", "e")]
+        combine = exp.Greatest if kind is exp.Max else exp.Least
+        orderings = [parts[i:] + parts[:i] for i in range(3)]
+        merged: exp.Expr = combine(
+            this=exp.Coalesce(
+                this=orderings[0][0].copy(), expressions=[c.copy() for c in orderings[0][1:]]
+            ),
+            expressions=[
+                exp.Coalesce(this=o[0].copy(), expressions=[c.copy() for c in o[1:]])
+                for o in orderings[1:]
+            ],
+        )
+        if decode is not None:
+            epoch, sign, modulus = decode
+            signed = exp.Paren(this=merged) if sign > 0 else exp.Neg(this=exp.Paren(this=merged))
+            remainder = exp.Mod(this=exp.Paren(this=signed), expression=exp.Literal.number(modulus))
+            days = exp.Mod(
+                this=exp.Paren(
+                    this=exp.Add(this=remainder, expression=exp.Literal.number(modulus))
+                ),
+                expression=exp.Literal.number(modulus),
+            )
+            merged = exp.cast(
+                exp.DateAdd(
+                    this=epoch.copy(), expression=exp.cast(days, "INT"), unit=exp.var("DAY")
+                ),
+                "DATE",
+            )
+        items[position] = exp.alias_(merged, select.expressions[position].alias_or_name)
+
+    rewritten = (
+        exp.select(*items)
+        .from_(exp.to_table(cte["running"]).as_("r"))
+        .join(
+            exp.to_table(cte["middle"]).as_("m"),
+            on=exp.and_(*matching("m", "r", "__m")),
+            join_type="left",
+        )
+        .join(
+            exp.to_table(cte["edge"]).as_("e"),
+            on=exp.and_(*matching("e", "r", "__s")),
+            join_type="left",
+        )
+    )
+    ctes = [
+        exp.CTE(this=body, alias=exp.TableAlias(this=exp.to_identifier(cte[role])))
+        for role, body in (
+            ("keyed", keyed),
+            ("running", running),
+            ("monthly", monthly),
+            ("middle", middle),
+            ("edge", edge),
+        )
+    ]
+    with_ = select.args.get("with_")
+    rewritten.set("with_", exp.With(expressions=[*(with_.expressions if with_ else []), *ctes]))
+    for key in list(select.args):
+        select.set(key, None)
+    for key, value in list(rewritten.args.items()):
+        select.set(key, value)
+
+
 def range_windows_to_self_join(
     expression: E, copy: bool = True, partition_null_safe: bool = True, dialect: str = ""
 ) -> E:
