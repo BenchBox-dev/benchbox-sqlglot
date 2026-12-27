@@ -2161,6 +2161,42 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
         self.assertIs(rebuild_table_keeping_definition(tree, dialect="duckdb"), tree)
 
     @engines.requires_engine("chdb")
+    def test_a_moved_with_runs_on_chdb(self):
+        from chdb import session
+
+        chdb = session.Session()
+        try:
+
+            def rows(sql):
+                return str(chdb.query(sql, "TabSeparated")).strip().splitlines()
+
+            chdb.query("CREATE DATABASE w ENGINE = Atomic")
+            chdb.query("USE w")
+            chdb.query("CREATE TABLE t (id Int32) ENGINE = MergeTree ORDER BY id")
+            chdb.query("INSERT INTO t VALUES (1)")
+            definition = rows("SHOW CREATE TABLE t")
+            for sql, expected in (
+                (
+                    "WITH a AS (SELECT id FROM t) CREATE OR REPLACE TABLE t AS "
+                    "WITH b AS (SELECT id + 1 AS id FROM a) SELECT id FROM b",
+                    ["2"],
+                ),
+                (
+                    "WITH RECURSIVE r AS (SELECT id FROM t UNION ALL "
+                    "SELECT id + 1 FROM r WHERE id < 4) "
+                    "CREATE OR REPLACE TABLE t AS SELECT id FROM r",
+                    ["2", "3", "4"],
+                ),
+            ):
+                for statement in self.rewritten_create(sql):
+                    chdb.query(statement)
+                self.assertEqual(rows("SELECT id FROM t ORDER BY id"), expected)
+                self.assertEqual(rows("SHOW CREATE TABLE t"), definition)
+                self.assertEqual(rows("SHOW TABLES"), ["t"])
+        finally:
+            chdb.cleanup()
+
+    @engines.requires_engine("chdb")
     def test_columns_of_one_type_keep_their_places_on_chdb(self):
         from chdb import session
 
