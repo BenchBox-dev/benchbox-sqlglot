@@ -18,6 +18,7 @@ from sqlglot.benchbox.engine_rewrites import (
     insert_cte_inside_query,
     insert_select_cast_to_target,
     interval_range_frames_to_day_offsets,
+    lowercase_identifiers,
     materialize_filtered_source,
     range_windows_to_self_join,
     rebuild_table_keeping_definition,
@@ -2158,9 +2159,11 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
                     rebuild_table_keeping_definition(tree, copy=False)
                 self.assertEqual(tree.sql("duckdb"), before)
 
-    def test_the_mark_survives_rewrites_that_copy_the_statement(self):
+    def test_the_mark_survives_a_copying_rewrite_in_between(self):
         rebuilt = update_to_rebuild(parse_one(self.UPDATE, read="duckdb"), columns=self.COLUMNS)
-        statements = rebuild_table_keeping_definition(rebuilt.copy()).sql("clickhouse")
+        renamed = lowercase_identifiers(rebuilt, patterns=[r"^.*$"])
+        self.assertIsNot(renamed, rebuilt)
+        statements = rebuild_table_keeping_definition(renamed).sql("clickhouse")
         self.assertIn("EXCHANGE TABLES t AND t__rebuilt", statements)
 
     def test_sql_clickhouse_cannot_express_is_an_error(self):
