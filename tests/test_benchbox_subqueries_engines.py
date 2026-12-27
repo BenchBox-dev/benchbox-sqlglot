@@ -487,28 +487,29 @@ class TestRewriteBudgetOnDuckDB(unittest.TestCase):
             5,
         )
 
-    def test_empty_inner_join_excludes_keys_before_implicit_conversion(self):
+    def test_empty_join_respects_which_outer_rows_survive(self):
         import duckdb
 
         filters = [
             f"o.b >= (SELECT MAX(t.v) FROM t WHERE t.k = o.k AND t.v <> {i})" for i in range(5)
         ]
-        query = (
-            "SELECT o.id FROM o JOIN p ON p.v = (SELECT MAX(t.v) FROM t WHERE t.k = o.k) "
-            f"WHERE {' AND '.join(filters)}"
-        )
-        rewritten = decorrelate_aggregate_scalar_subqueries(
-            sqlglot.parse_one(query, read="duckdb")
-        ).sql("duckdb")
-        for optimizer in (True, False):
-            with self.subTest(optimizer=optimizer), duckdb.connect() as connection:
-                connection.execute("CREATE TABLE o AS SELECT 1 AS id, 'abc' AS k, 99 AS b")
-                connection.execute("CREATE TABLE t AS SELECT 1 AS k, 10 AS v")
-                connection.execute("CREATE TABLE p (v INT)")
-                if not optimizer:
-                    connection.execute("PRAGMA disable_optimizer")
-                self.assertEqual(connection.execute(query).fetchall(), [])
-                self.assertEqual(connection.execute(rewritten).fetchall(), [])
+        for kind, key, expected in (("INNER", "'abc'", []), ("ANTI", "1", [(1,)])):
+            query = (
+                f"SELECT o.id FROM o {kind} JOIN p ON p.v = (SELECT MAX(t.v) FROM t WHERE t.k = o.k) "
+                f"WHERE {' AND '.join(filters)}"
+            )
+            rewritten = decorrelate_aggregate_scalar_subqueries(
+                sqlglot.parse_one(query, read="duckdb")
+            ).sql("duckdb")
+            for optimizer in (True, False):
+                with self.subTest(kind=kind, optimizer=optimizer), duckdb.connect() as connection:
+                    connection.execute(f"CREATE TABLE o AS SELECT 1 AS id, {key} AS k, 99 AS b")
+                    connection.execute("CREATE TABLE t AS SELECT 1 AS k, 10 AS v")
+                    connection.execute("CREATE TABLE p (v INT)")
+                    if not optimizer:
+                        connection.execute("PRAGMA disable_optimizer")
+                    self.assertEqual(connection.execute(query).fetchall(), expected)
+                    self.assertEqual(connection.execute(rewritten).fetchall(), expected)
 
     def test_inner_join_that_reads_a_subquery(self):
         filters = [f"o.b >= (SELECT MAX(t.v) FROM t{i} AS t WHERE t.k = o.k)" for i in range(5)]

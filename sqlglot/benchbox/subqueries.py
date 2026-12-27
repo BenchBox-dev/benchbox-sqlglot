@@ -1118,7 +1118,9 @@ def _decorrelate_one(
                 ):
                     if not _only_sibling_filters(join, reachable):
                         return False
-                    key_filters.append(_has_rows(join.this))
+                    # An empty anti join retains every outer row.
+                    if join.kind != "ANTI":
+                        key_filters.append(_has_rows(join.this))
                 unapplied = True
                 continue
         kept.append(join)
@@ -1364,7 +1366,7 @@ def decorrelate_aggregate_scalar_subqueries(
     A subquery stays correlated if a filter left out is on a subquery that compares other keys, or
     compares them differently (see ``_needs_filter_copies``), or if an inner join would be left out
     that reads a subquery and may reject rows some other way (see ``_only_sibling_filters``).
-    When only the join's sibling filters are omitted, ``EXISTS`` still excludes all keys if the
+    When only an inner join's sibling filters are omitted, ``EXISTS`` excludes all keys if the
     joined table is empty. Every such rewrite removes one correlated subquery and copies none.
 
     A subquery is rewritten only when it is a plain ``SELECT <aggregate expression> FROM ... WHERE ...``
