@@ -667,7 +667,15 @@ class TestCalendarRangeExtremes(unittest.TestCase):
             "PRECEDING AND CURRENT ROW) FROM t",
             f"SELECT d, ARG_MAX(h, d) {over} FROM t",
             f"SELECT d, ARG_MAX(d, h) {over} FROM t",
-            f"SELECT d, ARG_MAX(d, h * 1000 + DATE_DIFF('day', DATE '1800-01-01', d)) {over} FROM t",
+            f"SELECT d, ARG_MAX(d, CAST(h AS BIGINT) * 1000 + DATE_DIFF('day', DATE '1800-01-01', d)) "
+            f"{over} FROM t",
+            f"SELECT d, ARG_MAX(d, h * 100000000 + DATE_DIFF('day', DATE '1800-01-01', d)) "
+            f"{over} FROM t",
+            f"SELECT d, listed, ARG_MAX(d, CAST(h AS BIGINT) * 100000000 + DATE_DIFF('day', listed, d)) "
+            f"{over} FROM t",
+            f"SELECT d, MAX(h) {over} FROM t USING SAMPLE 1 ROWS",
+            f"SELECT d, MAX(h) {over} INTO u FROM t",
+            f"SELECT h + 1, MAX(h) {over} FROM t",
             f"SELECT d, MAX(h) {over} + d FROM t",
             f"SELECT d, MAX(h) {over} FROM t JOIN u ON TRUE",
         ):

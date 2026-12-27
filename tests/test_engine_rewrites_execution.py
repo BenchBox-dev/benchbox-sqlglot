@@ -641,7 +641,22 @@ class CalendarExtremes:
 
 @requires_engine("duckdb")
 class TestCalendarExtremesOnDuckDB(CalendarExtremes, unittest.TestCase):
-    pass
+    def test_quoted_names_survive_the_rewrite(self):
+        sql = (
+            self.SOURCE + 'SELECT s AS "order", d AS "Trade Date", MAX(h) OVER w AS "High Price" '
+            "FROM combined WINDOW w AS (PARTITION BY s ORDER BY CAST(d AS DATE) RANGE BETWEEN "
+            "INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW)"
+        )
+        rewritten = year_window_extremes_to_month_joins(sqlglot.parse_one(sql, read="duckdb"), {})
+        expected, actual = (
+            engines.execute("duckdb", f"DESCRIBE {query}")
+            for query in (sql, rewritten.sql("duckdb"))
+        )
+        self.assertEqual([row[0] for row in actual], [row[0] for row in expected])
+        self.assertEqual(
+            sorted(engines.execute("duckdb", rewritten.sql("duckdb")), key=str),
+            sorted(engines.execute("duckdb", sql), key=str),
+        )
 
 
 @requires_engine("postgres")
