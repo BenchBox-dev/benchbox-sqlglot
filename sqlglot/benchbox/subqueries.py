@@ -860,14 +860,16 @@ def _null_without_rows(value: exp.Expr) -> bool:
 
 
 def _null_rejected_keys(condition: exp.Expr) -> set[str]:
-    """The ``__k`` columns a conjunct compares directly, so a NULL key meets no row."""
+    """The ``__k`` columns a conjunct compares with a column, so a NULL key meets no row."""
     comparisons = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
     return {
         side.name
         for conjunct in _split_and(condition)
         if isinstance(conjunct, comparisons)
-        for side in (conjunct.this.unnest(), conjunct.expression.unnest())
-        if isinstance(side, exp.Column) and side.table == "__k"
+        for sides in [(conjunct.this.unnest(), conjunct.expression.unnest())]
+        if all(isinstance(side, exp.Column) for side in sides)
+        for side in sides
+        if side.table == "__k"
     }
 
 
@@ -1248,9 +1250,10 @@ def decorrelate_aggregate_scalar_subqueries(
     An engine that cannot hash ``IS NOT DISTINCT FROM`` compares every outer row with every combination.
     ``equal_keys`` joins a key with ``=`` instead where no row can tell the difference: the value is NULL
     over no rows (``MAX``, ``MIN``, ``SUM``, ``AVG``, a ``CAST`` of one, or a ``CASE`` without ``ELSE``
-    choosing among them) and a correlated conjunct compares that key directly with ``=``, ``<>``, ``<``,
-    ``<=``, ``>`` or ``>=``, so the NULL combination meets no row and its value is the NULL that an
-    unmatched outer row gets. Every other key keeps ``IS NOT DISTINCT FROM``.
+    choosing among them) and a correlated conjunct compares that key and another column with ``=``,
+    ``<>``, ``<``, ``<=``, ``>`` or ``>=``, so the NULL combination meets no row and its value is the NULL
+    that an unmatched outer row gets. A comparison with any other expression may be TRUE for a NULL key
+    (``<> ALL`` of an empty array is). Every other key keeps ``IS NOT DISTINCT FROM``.
 
     Copying conjuncts on other subqueries multiplies the work: four such conjuncts take 1,248 rewrites,
     and five do not finish in practice. A statement that outgrows ``_MAX_SUBQUERIES`` or ``_MAX_ATTEMPTS``

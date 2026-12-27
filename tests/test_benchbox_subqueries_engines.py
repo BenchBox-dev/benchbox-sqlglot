@@ -371,6 +371,16 @@ class EqualKeysOnEngine:
                 1,
             )
 
+    def test_a_key_compared_with_all_stays_null_safe(self):
+        arrays = f"arrays_{self.names['facts']}"
+        self.connection.execute(
+            f"CREATE TEMPORARY VIEW {arrays} AS SELECT 10 AS v, {self.EMPTY_ARRAY} AS arr"
+        )
+        for use in OUTER_USES:
+            self.check(
+                use.format(f"(SELECT MAX(d.v) FROM {arrays} AS d WHERE f.k <> ALL(d.arr))"), 1, 0
+            )
+
     def outcome(self, sql):
         engine_error = importlib.import_module(
             "psycopg" if self.ENGINE == "postgres" else self.ENGINE
@@ -419,12 +429,14 @@ class EqualKeysOnEngine:
 class TestEqualKeysOnDuckDB(EqualKeysOnEngine, unittest.TestCase):
     ENGINE = "duckdb"
     DIALECT = "duckdb"
+    EMPTY_ARRAY = "CAST([] AS INT[])"
 
 
 @requires_engine("postgres")
 class TestEqualKeysOnPostgres(EqualKeysOnEngine, unittest.TestCase):
     ENGINE = "postgres"
     DIALECT = "postgres"
+    EMPTY_ARRAY = "CAST(ARRAY[] AS INT[])"
 
 
 if __name__ == "__main__":
