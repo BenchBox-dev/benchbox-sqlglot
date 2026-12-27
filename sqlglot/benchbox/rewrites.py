@@ -877,6 +877,11 @@ def _rebuild_columns(
     return [(name, None) for name in spec]
 
 
+# Set on a rebuild whose query returns the table's columns in table order, so that
+# ``rebuild_table_keeping_definition`` may insert it by position.
+TABLE_COLUMN_ORDER = "bb_table_column_order"
+
+
 def update_to_rebuild(
     expression: E,
     columns: t.Mapping[str, t.Mapping[str, str | None] | t.Sequence[str]],
@@ -1075,6 +1080,7 @@ def update_to_rebuild(
     plain_target = target.copy()
     plain_target.set("alias", None)
     result = exp.Create(this=plain_target, kind="TABLE", replace=True, expression=rebuilt)
+    result.meta[TABLE_COLUMN_ORDER] = True
     if not copy and expression.parent is not None:
         expression.replace(result)
     return result  # type: ignore[return-value]

@@ -14,7 +14,9 @@ from collections import Counter
 from decimal import Decimal
 
 from sqlglot import exp
+from sqlglot.benchbox.rewrites import TABLE_COLUMN_ORDER
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import ErrorLevel
 from sqlglot.optimizer.scope import traverse_scope
 
 E = t.TypeVar("E", bound=exp.Expr)
@@ -1818,8 +1820,10 @@ def rebuild_table_keeping_definition(
     an ``Atomic`` database. Apply it after every other rewrite, including any that renames ``t``,
     and stop at the first statement that fails.
 
-    The insert is positional, so the query must return the columns of ``t`` in their order, as
-    ``update_to_rebuild`` writes it.
+    The insert is positional, so only a statement ``update_to_rebuild`` wrote, which returns the
+    columns of ``t`` in their order, is accepted: a self-reading query written any other way is
+    refused. The name ``t__rebuilt`` is reserved for this rewrite, which drops it before creating
+    it. The query is generated strictly, so SQL ClickHouse cannot express is an error.
 
     A ``WITH`` before the ``CREATE`` moves into the query. The query reads ``t`` only if it names a
     table with the qualifiers of ``t`` that no ``WITH`` binds. A ``CREATE OR REPLACE TABLE`` whose
@@ -1829,13 +1833,16 @@ def rebuild_table_keeping_definition(
     Args:
         expression: the expression to rewrite.
         dialect: the write dialect; only ``clickhouse`` is rewritten.
-        copy: rewrite a copy instead of mutating ``expression``.
+        copy: part of the rewrite signature; the statements are a new node and ``expression`` is
+            never changed.
 
     Returns:
         The statements as one expression, or ``expression``.
 
     Raises:
-        ValueError: a CTE name is defined both before the ``CREATE`` and in its query.
+        ValueError: the query reads ``t`` and ``update_to_rebuild`` did not write the statement,
+            or a CTE name is defined both before the ``CREATE`` and in its query.
+        UnsupportedError: the query holds SQL the ClickHouse generator cannot express.
     """
     if (
         not _targets(dialect, ("clickhouse",))
@@ -1859,9 +1866,11 @@ def rebuild_table_keeping_definition(
         for source in scope.sources.values()
     ):
         return expression
-    if not copy:
-        query = _hoist_with_into_query(expression)
-        target = expression.this
+    if not candidate.meta.get(TABLE_COLUMN_ORDER):
+        raise ValueError(
+            "rebuild_table_keeping_definition: the query reads "
+            f"{target.sql(dialect)} but its column order is unknown; build it with update_to_rebuild"
+        )
     rebuilt = target.copy()
     name = target.this
     rebuilt.set(
@@ -1875,7 +1884,7 @@ def rebuild_table_keeping_definition(
         (
             f"DROP TABLE IF EXISTS {new}",
             f"CREATE TABLE {new} AS {old}",
-            f"INSERT INTO {new} {query.sql(dialect)}",
+            f"INSERT INTO {new} {query.sql(dialect, unsupported_level=ErrorLevel.RAISE)}",
             f"EXCHANGE TABLES {old} AND {new}",
             f"DROP TABLE {new}",
         )

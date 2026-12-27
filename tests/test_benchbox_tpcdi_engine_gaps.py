@@ -35,7 +35,8 @@ from sqlglot.benchbox.engine_rewrites import (
     update_alias_removal,
     year_range_frames_to_numeric_key,
 )
-from sqlglot.benchbox.rewrites import update_to_rebuild
+from sqlglot.benchbox.rewrites import TABLE_COLUMN_ORDER, update_to_rebuild
+from sqlglot.errors import UnsupportedError
 from tests import engines
 
 AUDIT_COLUMNS = {
@@ -2133,9 +2134,38 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
                 "WITH a AS (SELECT * FROM t) SELECT * FROM a"
             )
 
-    def rewritten_create(self, sql):
+    @staticmethod
+    def ordered(sql):
+        """A hand-written rebuild, marked as returning the table's columns in order."""
         tree = parse_one(sql, read="duckdb")
+        tree.meta[TABLE_COLUMN_ORDER] = True
+        return tree
+
+    def rewritten_create(self, sql):
+        tree = self.ordered(sql)
         return rebuild_table_keeping_definition(tree).sql("clickhouse").split("; ")
+
+    def test_a_self_read_of_unknown_column_order_is_refused(self):
+        for sql in (
+            "CREATE OR REPLACE TABLE t AS SELECT b, a FROM t",
+            "CREATE OR REPLACE TABLE t AS SELECT t.a, t.b FROM t",
+            "WITH c AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS SELECT * FROM c",
+        ):
+            with self.subTest(sql):
+                tree = parse_one(sql, read="duckdb")
+                before = tree.sql("duckdb")
+                with self.assertRaisesRegex(ValueError, "column order is unknown"):
+                    rebuild_table_keeping_definition(tree, copy=False)
+                self.assertEqual(tree.sql("duckdb"), before)
+
+    def test_the_mark_survives_rewrites_that_copy_the_statement(self):
+        rebuilt = update_to_rebuild(parse_one(self.UPDATE, read="duckdb"), columns=self.COLUMNS)
+        statements = rebuild_table_keeping_definition(rebuilt.copy()).sql("clickhouse")
+        self.assertIn("EXCHANGE TABLES t AND t__rebuilt", statements)
+
+    def test_sql_clickhouse_cannot_express_is_an_error(self):
+        with self.assertRaisesRegex(UnsupportedError, "FOR UPDATE"):
+            self.rewritten_create("CREATE OR REPLACE TABLE t AS SELECT * FROM t FOR UPDATE")
 
     def test_the_insert_follows_the_table_column_order(self):
         rebuilt = update_to_rebuild(
