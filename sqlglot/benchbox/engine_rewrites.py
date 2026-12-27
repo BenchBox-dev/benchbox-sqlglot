@@ -1179,7 +1179,7 @@ def _window_extreme(
             return None
         definition = named.get(window.alias.lower(), window)
     order, function = definition.args.get("order"), window.this
-    if order is None:
+    if definition.alias or order is None:
         return None
     if isinstance(function, (exp.Max, exp.Min)) and not function.expressions:
         return definition, type(function).__name__.upper(), function.this, None

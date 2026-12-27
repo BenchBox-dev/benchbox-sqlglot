@@ -663,6 +663,8 @@ class TestCalendarRangeExtremes(unittest.TestCase):
         for sql in (
             f"SELECT d, SUM(h) {over} FROM t",
             f"SELECT d, MAX(h) OVER (ORDER BY ts {year}) FROM t",
+            f"SELECT d, MAX(h) OVER (w ORDER BY d {year}) FROM t WINDOW w AS (PARTITION BY s)",
+            f"SELECT d, MAX(h) OVER x FROM t WINDOW w AS (PARTITION BY s), x AS (w ORDER BY d {year})",
             "SELECT d, MAX(h) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1 month -1 day' "
             "PRECEDING AND CURRENT ROW) FROM t",
             f"SELECT d, ARG_MAX(h, d) {over} FROM t",
