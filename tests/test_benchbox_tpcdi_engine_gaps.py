@@ -2114,9 +2114,43 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
         self.assertEqual(exchange, "EXCHANGE TABLES t AND t__rebuilt")
         self.assertEqual(cleanup, "DROP TABLE t__rebuilt")
 
+    def test_a_with_before_the_create_moves_into_the_query(self):
+        insert = self.rewritten_create(
+            "WITH c AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS SELECT * FROM c"
+        )[2]
+        self.assertTrue(
+            insert.startswith("INSERT INTO t__rebuilt WITH c AS (SELECT * FROM t) SELECT"), insert
+        )
+        insert = self.rewritten_create(
+            "WITH RECURSIVE a AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS "
+            "WITH b AS (SELECT * FROM a) SELECT * FROM b"
+        )[2]
+        self.assertIn("WITH RECURSIVE a AS", insert)
+        self.assertIn(", b AS (SELECT * FROM a)", insert)
+        with self.assertRaisesRegex(ValueError, "both WITH clauses: a"):
+            self.rewritten_create(
+                "WITH a AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS "
+                "WITH a AS (SELECT * FROM t) SELECT * FROM a"
+            )
+
+    def rewritten_create(self, sql):
+        tree = parse_one(sql, read="duckdb")
+        return rebuild_table_keeping_definition(tree).sql("clickhouse").split("; ")
+
+    def test_the_insert_follows_the_table_column_order(self):
+        rebuilt = update_to_rebuild(
+            parse_one("UPDATE t SET a = 'x' WHERE b = 'y'", read="duckdb"),
+            columns={"t": ["b", "id", "a"]},
+        )
+        self.assertEqual(rebuilt.expression.named_selects, ["b", "id", "a"])
+
     def test_other_statements_and_dialects_are_left_alone(self):
         for sql in (
             "CREATE OR REPLACE TABLE t AS SELECT 1 AS a",
+            "CREATE OR REPLACE TABLE t AS SELECT * FROM staging.t",
+            "CREATE OR REPLACE TABLE d.t AS SELECT * FROM t",
+            "CREATE OR REPLACE TABLE t AS WITH t AS (SELECT * FROM u) SELECT * FROM t",
+            "WITH t AS (SELECT * FROM u) CREATE OR REPLACE TABLE t AS SELECT * FROM t",
             "CREATE TABLE t AS SELECT * FROM t",
             "CREATE OR REPLACE TEMPORARY TABLE t AS SELECT * FROM t",
         ):
@@ -2125,6 +2159,31 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
                 self.assertIs(rebuild_table_keeping_definition(tree), tree)
         tree = parse_one("CREATE OR REPLACE TABLE t AS SELECT * FROM t", read="duckdb")
         self.assertIs(rebuild_table_keeping_definition(tree, dialect="duckdb"), tree)
+
+    @engines.requires_engine("chdb")
+    def test_columns_of_one_type_keep_their_places_on_chdb(self):
+        from chdb import session
+
+        chdb = session.Session()
+        try:
+            chdb.query("CREATE DATABASE o ENGINE = Atomic")
+            chdb.query("USE o")
+            chdb.query(
+                "CREATE TABLE t (b String, id Int32, a String) ENGINE = MergeTree ORDER BY id"
+            )
+            chdb.query("INSERT INTO t VALUES ('y', 1, 'p'), ('z', 2, 'q')")
+            rebuilt = update_to_rebuild(
+                parse_one("UPDATE t SET a = 'x' WHERE b = 'y'", read="duckdb"),
+                columns={"t": ["b", "id", "a"]},
+            )
+            for statement in (
+                rebuild_table_keeping_definition(rebuilt).sql("clickhouse").split("; ")
+            ):
+                chdb.query(statement)
+            rows = str(chdb.query("SELECT b, id, a FROM t ORDER BY id", "TabSeparated"))
+            self.assertEqual(rows.strip().splitlines(), ["y\t1\tx", "z\t2\tq"])
+        finally:
+            chdb.cleanup()
 
     @engines.requires_engine("chdb")
     def test_column_types_survive_on_chdb(self):
