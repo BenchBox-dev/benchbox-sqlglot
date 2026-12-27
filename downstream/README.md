@@ -249,7 +249,7 @@ takes an expression and options (every name or number it matches is an argument)
   the row's month, the whole months between and the rows of the first month, with equality joins only. It replaces
   `range_windows_to_self_join` for that frame where the engine would otherwise join every row to a year of rows.
   `ARG_MAX`/`ARG_MIN` must return the order column, keyed by `x * n -/+ DATE_DIFF('day', epoch, column)` with
-  `0 <= DATE_DIFF < n`.
+  `n` of at least ten million; dates before `epoch` decode too.
 - `year_range_frames_to_numeric_key(expression, columns)` is for CedarDB: an "N years minus one day" `RANGE` frame over a `DATE`
   key becomes a constant offset over `year*372 + month*31 + day`. Use it instead of `range_windows_to_self_join`, not
   after it. Other intervals, and keys `columns` does not show to be a `DATE`, are left alone.
