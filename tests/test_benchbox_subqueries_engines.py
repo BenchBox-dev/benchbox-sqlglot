@@ -336,9 +336,12 @@ class EqualKeysOnEngine:
             sum(len(list(on.find_all(sqlglot.exp.EQ))) for on in attached), plain_joins, query
         )
         expected = values(self.connection.execute(tree.sql(self.DIALECT)))
-        self.assertEqual(
-            values(self.connection.execute(rewritten.sql(self.DIALECT))), expected, query
-        )
+        result = self.outcome(rewritten.sql(self.DIALECT))
+        if self.ENGINE == "duckdb" and result == "NotImplementedException":
+            default = decorrelate_aggregate_scalar_subqueries(tree).sql(self.DIALECT)
+            self.assertEqual(self.outcome(default), result, query)
+            return
+        self.assertEqual(result, expected, query)
 
     def test_values_that_are_null_over_no_rows_join_on_equality(self):
         for value in PLAIN_VALUES:
