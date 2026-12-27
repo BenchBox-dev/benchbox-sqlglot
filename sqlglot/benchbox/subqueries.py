@@ -848,14 +848,136 @@ def _reads_subquery(node: exp.Expr) -> bool:
     )
 
 
+def _null_without_rows(value: exp.Expr) -> bool:
+    """Whether ``value`` is certainly NULL over no rows. ``COUNT`` and anything not listed is not."""
+    if isinstance(value, (exp.Max, exp.Min, exp.Sum, exp.Avg)):
+        return True
+    if isinstance(value, (exp.Cast, exp.Paren)):
+        return _null_without_rows(value.this)
+    if isinstance(value, exp.Case) and value.args.get("default") is None:
+        return all(_null_without_rows(branch.args["true"]) for branch in value.args["ifs"])
+    return False
+
+
+def _null_rejected_keys(condition: exp.Expr) -> set[str]:
+    """The ``__k`` columns a conjunct compares with a column, so a NULL key meets no row."""
+    comparisons = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+    return {
+        side.name
+        for conjunct in _split_and(condition)
+        if isinstance(conjunct, comparisons)
+        for sides in [(conjunct.this.unnest(), conjunct.expression.unnest())]
+        if all(isinstance(side, exp.Column) for side in sides)
+        for side in sides
+        if side.table == "__k"
+    }
+
+
+def _outer_block(subquery: exp.Subquery, outer_aliases: set[str]) -> exp.Select | None:
+    """The nearest ``SELECT`` around ``subquery`` that defines any of ``outer_aliases``."""
+    node: exp.Expr = subquery
+    while node.parent is not None:
+        node = node.parent
+        if isinstance(node, exp.Select) and outer_aliases & set(_select_sources(node)):
+            return node
+    return None
+
+
+def _compared_keys(select: exp.Select, external: list[exp.Column]) -> tuple[str, ...]:
+    """The sources ``select`` reads and its conjuncts that compare them with ``external`` columns."""
+    outer = {id(column) for column in external}
+    where = select.args.get("where")
+    return (
+        *(source.sql() for source in _select_sources(select).values()),
+        *sorted(
+            conjunct.sql()
+            for conjunct in (_split_and(where.this) if where is not None else [])
+            if any(id(node) in outer for node in conjunct.walk())
+        ),
+    )
+
+
+def _needs_filter_copies(expression: exp.Expr) -> set[int]:
+    """The ids of the correlated subqueries that need copies of filters on other ones to be rewritten.
+
+    A filter on another scalar subquery of the same block may reject rows whose keys raise when they
+    are compared, say through an implicit cast. Without its copy, that is safe only if the other
+    subquery compares the same keys the same way, as the original then compares them too.
+    """
+    compared: dict[int, tuple[exp.Select, tuple[str, ...]]] = {}
+    for subquery in expression.find_all(exp.Subquery):
+        if not _is_scalar_position(subquery):
+            continue
+        external = _external_columns(subquery)
+        if not external:
+            continue
+        block = _outer_block(subquery, {column.table.lower() for column in external})
+        if block is None:
+            continue
+        body = subquery.this
+        if isinstance(body, exp.Select):
+            compared[id(subquery)] = (block, _compared_keys(body, external))
+        else:
+            # A set operation is taken to compare keys as no other subquery does.
+            compared[id(subquery)] = (block, (str(id(subquery)),))
+
+    # Per block, the conjuncts filtering on each comparison, and the conjunct holding each subquery.
+    filters: dict[int, dict[tuple[str, ...], set[int]]] = {}
+    own: dict[int, int] = {}
+    for block in {id(block): block for block, _ in compared.values()}.values():
+        where = block.args.get("where")
+        conditions = [where.this if where is not None else None]
+        conditions += [join.args.get("on") for join in block.args.get("joins") or []]
+        for condition in conditions:
+            for conjunct in _split_and(condition) if condition is not None else []:
+                for subquery in conjunct.find_all(exp.Subquery):
+                    entry = compared.get(id(subquery))
+                    if entry is not None and entry[0] is block:
+                        own[id(subquery)] = id(conjunct)
+                        by_keys = filters.setdefault(id(block), {})
+                        by_keys.setdefault(entry[1], set()).add(id(conjunct))
+
+    return {
+        subquery
+        for subquery, (block, keys) in compared.items()
+        if any(
+            other != keys and conjuncts - {own.get(subquery)}
+            for other, conjuncts in filters.get(id(block), {}).items()
+        )
+    }
+
+
+def _only_sibling_filters(join: exp.Join, reachable: set[str]) -> bool:
+    """Whether the inner ``join`` rejects rows only by filters on correlated scalar subqueries.
+
+    Such a join is as safe to leave out of a key query as those filters in a ``WHERE``. A derived
+    table or a conjunct without a subquery may reject rows by itself.
+    """
+    on = join.args.get("on")
+    return (
+        on is not None
+        and not _reads_subquery(join.this)
+        and all(
+            _reads_subquery(conjunct) and _correlated_scalar_filter(conjunct, reachable, False)
+            for conjunct in _split_and(on)
+        )
+    )
+
+
 def _decorrelate_one(
-    subquery: exp.Subquery, alias: str, room: int | None = None, commit: bool = True
+    subquery: exp.Subquery,
+    alias: str,
+    room: int | None = None,
+    commit: bool = True,
+    equal_keys: bool = False,
 ) -> bool:
     """Decorrelate ``subquery`` in place if its shape allows it; only report that without ``commit``.
 
     The key query normally applies filters and joins that depend on other subqueries, as copies. With
-    ``room`` they count as filters it cannot apply, and the rewrite is declined when the key query
-    would still copy a correlated subquery or hold more than ``room`` subqueries.
+    ``room`` it copies neither: a filter left out counts as one it cannot apply (the caller has to
+    rule out the subqueries ``_needs_filter_copies`` names), and the rewrite is declined when an inner
+    join that filters by more than those subqueries would be left out, or the key query would still
+    copy a correlated subquery or hold more than ``room`` subqueries.
     """
     nest_keys = room is None
     if not _candidate_shape(subquery):
@@ -878,13 +1000,7 @@ def _decorrelate_one(
 
     # The query block that defines the outer columns, and where its join to the result goes.
     outer_aliases = {column.table.lower() for column in external}
-    block: exp.Select | None = None
-    node: exp.Expr = subquery
-    while node.parent is not None:
-        node = node.parent
-        if isinstance(node, exp.Select) and outer_aliases & set(_select_sources(node)):
-            block = node
-            break
+    block = _outer_block(subquery, outer_aliases)
     if block is None or not outer_aliases <= set(_select_sources(block)):
         return False
     if any(block.args.get(key) for key in ("group", "having", "qualify", "windows")):
@@ -991,6 +1107,11 @@ def _decorrelate_one(
             if join.args.get("side"):
                 continue
             if not nest_keys and _reads_subquery(join):
+                # An inner join filters rows; the one-row join a hoist added does not.
+                if not (
+                    _is_result_alias(join.alias_or_name) or _only_sibling_filters(join, reachable)
+                ):
+                    return False
                 unapplied = True
                 continue
         kept.append(join)
@@ -1069,6 +1190,9 @@ def _decorrelate_one(
             return False
     if not commit:
         return True
+    plain_keys = (
+        _null_rejected_keys(condition) if equal_keys and _null_without_rows(value) else set()
+    )
 
     rows_source = select.args["from_"].this.copy()
     rows_source.set("joins", None)
@@ -1104,7 +1228,7 @@ def _decorrelate_one(
         on=exp.and_(
             *[
                 exp.Paren(
-                    this=exp.NullSafeEQ(
+                    this=(exp.EQ if key in plain_keys else exp.NullSafeEQ)(
                         this=column.copy(),
                         expression=exp.column(key, table=alias),
                     )
@@ -1180,7 +1304,9 @@ def _hoist_uncorrelated(
     return t.cast(exp.Subquery, body.parent)
 
 
-def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) -> E:
+def decorrelate_aggregate_scalar_subqueries(
+    expression: E, copy: bool = True, equal_keys: bool = False
+) -> E:
     """Turn correlated aggregate scalar subqueries into ``LEFT JOIN``s of grouped derived tables.
 
     ``(SELECT MAX(v) FROM t WHERE t.k <= a.k AND t.f = 1)`` in a query block over ``a`` becomes a
@@ -1213,10 +1339,21 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     each outer row meets exactly one result row, so the outer row count is unchanged. Subqueries it
     reads from other subqueries are decorrelated first, innermost first.
 
+    An engine that cannot hash ``IS NOT DISTINCT FROM`` compares every outer row with every combination.
+    ``equal_keys`` joins a key with ``=`` instead where no row can tell the difference: the value is NULL
+    over no rows (``MAX``, ``MIN``, ``SUM``, ``AVG``, a ``CAST`` of one, or a ``CASE`` without ``ELSE``
+    choosing among them) and a correlated conjunct compares that key and another column with ``=``,
+    ``<>``, ``<``, ``<=``, ``>`` or ``>=``, so the NULL combination meets no row and its value is the NULL
+    that an unmatched outer row gets. A comparison with any other expression may be TRUE for a NULL key
+    (``<> ALL`` of an empty array is). Every other key keeps ``IS NOT DISTINCT FROM``.
+
     Copying conjuncts on other subqueries multiplies the work: four such conjuncts take 1,248 rewrites,
     and five do not finish in practice. A statement that outgrows ``_MAX_SUBQUERIES`` or ``_MAX_ATTEMPTS``
     is therefore rewritten again from the original without those copies: each key query then applies only the
     filters that depend on no other subquery, and a filter it leaves out counts as one it cannot apply.
+    A subquery stays correlated if a filter left out is on a subquery that compares other keys, or
+    compares them differently (see ``_needs_filter_copies``), or if an inner join would be left out
+    that reads a subquery and may reject rows some other way (see ``_only_sibling_filters``).
     Every such rewrite removes one correlated subquery and copies none, so the function always finishes.
 
     A subquery is rewritten only when it is a plain ``SELECT <aggregate expression> FROM ... WHERE ...``
@@ -1229,6 +1366,7 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     Args:
         expression: the expression to rewrite.
         copy: rewrite a copy instead of mutating ``expression``.
+        equal_keys: join a value back with ``=`` where that cannot change a row.
 
     Returns:
         The rewritten expression.
@@ -1236,15 +1374,15 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     original = expression.copy()
     if copy:
         expression, original = original, expression
-    if not _decorrelate_all(expression, nest_keys=True):
+    if not _decorrelate_all(expression, nest_keys=True, equal_keys=equal_keys):
         restored = original.copy().args
         for key in {*expression.args, *restored}:
             expression.set(key, restored.get(key))
-        _decorrelate_all(expression, nest_keys=False)
+        _decorrelate_all(expression, nest_keys=False, equal_keys=equal_keys)
     return expression
 
 
-def _decorrelate_all(expression: exp.Expr, nest_keys: bool) -> bool:
+def _decorrelate_all(expression: exp.Expr, nest_keys: bool, equal_keys: bool = False) -> bool:
     """Rewrite every subquery of ``expression`` in place; ``False`` if it grew past the limit.
 
     Only a run with ``nest_keys`` can outgrow the limit, and it then stops part-way.
@@ -1254,6 +1392,7 @@ def _decorrelate_all(expression: exp.Expr, nest_keys: bool) -> bool:
         for table in expression.find_all(exp.TableAlias)
         if table.name.startswith("__d") and table.name[3:].isdigit()
     )
+    stays = set() if nest_keys else _needs_filter_copies(expression)
     # Each declined subquery with the closed query block its verdict was read from.
     declined: dict[int, tuple[exp.Subquery, exp.Select | None]] = {}
     # Every subquery in breadth-first order; a rewrite refreshes only the closed block it changed.
@@ -1268,6 +1407,7 @@ def _decorrelate_all(expression: exp.Expr, nest_keys: bool) -> bool:
         for _, subquery in ordered:
             if (
                 id(subquery) in declined
+                or id(subquery) in stays
                 or not _is_scalar_position(subquery)
                 or subquery.args.get("alias")
             ):
@@ -1276,10 +1416,14 @@ def _decorrelate_all(expression: exp.Expr, nest_keys: bool) -> bool:
             block = _closed_block(subquery, expression, closed)
             parts = _uncorrelated_hoist_parts(subquery)
             room = None if nest_keys else limit - len(ordered)
-            if parts is not None and _hoist_pays_off(subquery, parts[0], room):
+            if (
+                parts is not None
+                and id(parts[0].parent) not in stays
+                and _hoist_pays_off(subquery, parts[0], room)
+            ):
                 _hoist_uncorrelated(subquery, f"__u{hoisted}", parts)
                 hoisted += 1
-            elif _decorrelate_one(subquery, f"__d{used}", room):
+            elif _decorrelate_one(subquery, f"__d{used}", room, equal_keys=equal_keys):
                 used += 1
             else:
                 declined[id(subquery)] = (subquery, block)
