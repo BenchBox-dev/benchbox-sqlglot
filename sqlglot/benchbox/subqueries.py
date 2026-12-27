@@ -848,8 +848,37 @@ def _reads_subquery(node: exp.Expr) -> bool:
     )
 
 
+def _null_without_rows(value: exp.Expr) -> bool:
+    """Whether ``value`` is certainly NULL over no rows. ``COUNT`` and anything not listed is not."""
+    if isinstance(value, (exp.Max, exp.Min, exp.Sum, exp.Avg)):
+        return True
+    if isinstance(value, (exp.Cast, exp.Paren)):
+        return _null_without_rows(value.this)
+    if isinstance(value, exp.Case) and value.args.get("default") is None:
+        return all(_null_without_rows(branch.args["true"]) for branch in value.args["ifs"])
+    return False
+
+
+def _null_rejected_keys(condition: exp.Expr) -> set[str]:
+    """The ``__k`` columns a conjunct compares with a column, so a NULL key meets no row."""
+    comparisons = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+    return {
+        side.name
+        for conjunct in _split_and(condition)
+        if isinstance(conjunct, comparisons)
+        for sides in [(conjunct.this.unnest(), conjunct.expression.unnest())]
+        if all(isinstance(side, exp.Column) for side in sides)
+        for side in sides
+        if side.table == "__k"
+    }
+
+
 def _decorrelate_one(
-    subquery: exp.Subquery, alias: str, room: int | None = None, commit: bool = True
+    subquery: exp.Subquery,
+    alias: str,
+    room: int | None = None,
+    commit: bool = True,
+    equal_keys: bool = False,
 ) -> bool:
     """Decorrelate ``subquery`` in place if its shape allows it; only report that without ``commit``.
 
@@ -1069,6 +1098,9 @@ def _decorrelate_one(
             return False
     if not commit:
         return True
+    plain_keys = (
+        _null_rejected_keys(condition) if equal_keys and _null_without_rows(value) else set()
+    )
 
     rows_source = select.args["from_"].this.copy()
     rows_source.set("joins", None)
@@ -1104,7 +1136,7 @@ def _decorrelate_one(
         on=exp.and_(
             *[
                 exp.Paren(
-                    this=exp.NullSafeEQ(
+                    this=(exp.EQ if key in plain_keys else exp.NullSafeEQ)(
                         this=column.copy(),
                         expression=exp.column(key, table=alias),
                     )
@@ -1180,7 +1212,9 @@ def _hoist_uncorrelated(
     return t.cast(exp.Subquery, body.parent)
 
 
-def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) -> E:
+def decorrelate_aggregate_scalar_subqueries(
+    expression: E, copy: bool = True, equal_keys: bool = False
+) -> E:
     """Turn correlated aggregate scalar subqueries into ``LEFT JOIN``s of grouped derived tables.
 
     ``(SELECT MAX(v) FROM t WHERE t.k <= a.k AND t.f = 1)`` in a query block over ``a`` becomes a
@@ -1213,6 +1247,14 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     each outer row meets exactly one result row, so the outer row count is unchanged. Subqueries it
     reads from other subqueries are decorrelated first, innermost first.
 
+    An engine that cannot hash ``IS NOT DISTINCT FROM`` compares every outer row with every combination.
+    ``equal_keys`` joins a key with ``=`` instead where no row can tell the difference: the value is NULL
+    over no rows (``MAX``, ``MIN``, ``SUM``, ``AVG``, a ``CAST`` of one, or a ``CASE`` without ``ELSE``
+    choosing among them) and a correlated conjunct compares that key and another column with ``=``,
+    ``<>``, ``<``, ``<=``, ``>`` or ``>=``, so the NULL combination meets no row and its value is the NULL
+    that an unmatched outer row gets. A comparison with any other expression may be TRUE for a NULL key
+    (``<> ALL`` of an empty array is). Every other key keeps ``IS NOT DISTINCT FROM``.
+
     Copying conjuncts on other subqueries multiplies the work: four such conjuncts take 1,248 rewrites,
     and five do not finish in practice. A statement that outgrows ``_MAX_SUBQUERIES`` or ``_MAX_ATTEMPTS``
     is therefore rewritten again from the original without those copies: each key query then applies only the
@@ -1229,6 +1271,7 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     Args:
         expression: the expression to rewrite.
         copy: rewrite a copy instead of mutating ``expression``.
+        equal_keys: join a value back with ``=`` where that cannot change a row.
 
     Returns:
         The rewritten expression.
@@ -1236,15 +1279,15 @@ def decorrelate_aggregate_scalar_subqueries(expression: E, copy: bool = True) ->
     original = expression.copy()
     if copy:
         expression, original = original, expression
-    if not _decorrelate_all(expression, nest_keys=True):
+    if not _decorrelate_all(expression, nest_keys=True, equal_keys=equal_keys):
         restored = original.copy().args
         for key in {*expression.args, *restored}:
             expression.set(key, restored.get(key))
-        _decorrelate_all(expression, nest_keys=False)
+        _decorrelate_all(expression, nest_keys=False, equal_keys=equal_keys)
     return expression
 
 
-def _decorrelate_all(expression: exp.Expr, nest_keys: bool) -> bool:
+def _decorrelate_all(expression: exp.Expr, nest_keys: bool, equal_keys: bool = False) -> bool:
     """Rewrite every subquery of ``expression`` in place; ``False`` if it grew past the limit.
 
     Only a run with ``nest_keys`` can outgrow the limit, and it then stops part-way.
@@ -1279,7 +1322,7 @@ def _decorrelate_all(expression: exp.Expr, nest_keys: bool) -> bool:
             if parts is not None and _hoist_pays_off(subquery, parts[0], room):
                 _hoist_uncorrelated(subquery, f"__u{hoisted}", parts)
                 hoisted += 1
-            elif _decorrelate_one(subquery, f"__d{used}", room):
+            elif _decorrelate_one(subquery, f"__d{used}", room, equal_keys=equal_keys):
                 used += 1
             else:
                 declined[id(subquery)] = (subquery, block)

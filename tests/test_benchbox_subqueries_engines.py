@@ -4,12 +4,14 @@ Run by the ``in-process`` and ``postgres`` jobs of ``benchbox-engines.yml``; eac
 engine is not available.
 """
 
+import importlib
 import unittest
 import uuid
 from decimal import Decimal
 
 import sqlglot
 from sqlglot.benchbox.subqueries import (
+    decorrelate_aggregate_scalar_subqueries,
     decorrelate_subqueries,
     in_aggregate_subquery_to_exists,
     not_in_subquery_to_not_exists,
@@ -248,6 +250,196 @@ class TestOnDataFusion(SubqueriesOnEngine, unittest.TestCase):
 class TestOnPySpark(SubqueriesOnEngine, unittest.TestCase):
     ENGINE = "pyspark"
     DIALECT = "spark"
+
+
+EQUAL_KEY_TABLES = {
+    "facts": (
+        ("id", "k", "g"),
+        ("int", "int", "int"),
+        [(1, 1, 1), (2, None, 1), (3, 2, None), (4, 3, 1), (5, 1, 2)],
+    ),
+    "dims": (
+        ("k", "g", "v"),
+        ("int", "int", "int"),
+        [(1, 1, 10), (1, 1, 20), (None, 1, 99), (3, 1, None), (2, None, 7)],
+    ),
+}
+MATCH = "FROM dims AS d WHERE d.k = f.k"
+PLAIN_VALUES = (
+    "MAX(d.v)",
+    "MIN(d.v)",
+    "SUM(d.v)",
+    "AVG(d.v)",
+    "CAST(MAX(d.v) AS BIGINT)",
+    "CASE WHEN COUNT(*) < 9 THEN MAX(d.v) END",
+)
+NULL_SAFE_VALUES = (
+    "COUNT(*)",
+    "COUNT(d.v)",
+    "COALESCE(MAX(d.v), -1)",
+    "CASE WHEN COUNT(*) > 0 THEN MAX(d.v) ELSE -1 END",
+    "CASE WHEN COUNT(*) = 0 THEN COUNT(*) END",
+)
+OUTER_USES = (
+    "SELECT f.id, {0} AS x FROM facts AS f",
+    "SELECT f.id, COALESCE({0}, -5) AS x FROM facts AS f",
+    "SELECT f.id, NOT ({0} > 15) AS x FROM facts AS f",
+    "SELECT f.id, {0} IS NULL AS x FROM facts AS f",
+    "SELECT f.id FROM facts AS f WHERE NOT ({0} > 15)",
+    "SELECT f.id FROM facts AS f WHERE {0} IS NULL",
+)
+PLAIN_CORRELATIONS = ("d.k = f.k", "d.k <= f.k", "d.k > f.k", "d.k <> f.k", "f.k = d.k")
+NULL_SAFE_CORRELATIONS = (
+    "d.k IS NOT DISTINCT FROM f.k",
+    "(d.k = f.k OR f.k IS NULL)",
+    "COALESCE(f.k, 1) = d.k",
+)
+
+
+class EqualKeysOnEngine:
+    ENGINE = ""
+    DIALECT = ""
+
+    def setUp(self):
+        suffix = uuid.uuid4().hex[:8]
+        self.connection = engines.connect(self.ENGINE)
+        self.names = {name: f"{name}_{suffix}" for name in EQUAL_KEY_TABLES}
+        for name, (columns, kinds, rows) in EQUAL_KEY_TABLES.items():
+            select = " UNION ALL ".join(
+                "SELECT "
+                + ", ".join(
+                    f"CAST({literal(v)} AS {k}) AS {c}" for c, k, v in zip(columns, kinds, row)
+                )
+                for row in rows
+            )
+            self.connection.execute(f"CREATE TEMPORARY VIEW {self.names[name]} AS {select}")
+
+    def tearDown(self):
+        self.connection.close()
+
+    def check(self, query, null_safe_joins, plain_joins):
+        tree = sqlglot.parse_one(query, read=self.DIALECT)
+        for table in tree.find_all(sqlglot.exp.Table):
+            table.set("this", sqlglot.exp.to_identifier(self.names.get(table.name, table.name)))
+        rewritten = decorrelate_aggregate_scalar_subqueries(tree, equal_keys=True)
+        attached = [
+            join.args["on"]
+            for join in rewritten.find_all(sqlglot.exp.Join)
+            if join.this.alias_or_name.startswith("__d")
+        ]
+        self.assertEqual(
+            sum(len(list(on.find_all(sqlglot.exp.NullSafeEQ))) for on in attached),
+            null_safe_joins,
+            query,
+        )
+        self.assertEqual(
+            sum(len(list(on.find_all(sqlglot.exp.EQ))) for on in attached), plain_joins, query
+        )
+        expected = values(self.connection.execute(tree.sql(self.DIALECT)))
+        result = self.outcome(rewritten.sql(self.DIALECT))
+        if self.ENGINE == "duckdb" and result == "NotImplementedException":
+            default = decorrelate_aggregate_scalar_subqueries(tree).sql(self.DIALECT)
+            self.assertEqual(self.outcome(default), result, query)
+            return
+        self.assertEqual(result, expected, query)
+
+    def test_values_that_are_null_over_no_rows_join_on_equality(self):
+        for value in PLAIN_VALUES:
+            for use in OUTER_USES:
+                self.check(use.format(f"(SELECT {value} {MATCH})"), 0, 1)
+
+    def test_counts_and_values_with_a_default_stay_null_safe(self):
+        for value in NULL_SAFE_VALUES:
+            for use in OUTER_USES:
+                self.check(use.format(f"(SELECT {value} {MATCH})"), 1, 0)
+
+    def test_only_a_key_compared_directly_joins_on_equality(self):
+        for correlations, joins in ((PLAIN_CORRELATIONS, (0, 1)), (NULL_SAFE_CORRELATIONS, (1, 0))):
+            for correlation in correlations:
+                for use in OUTER_USES:
+                    self.check(
+                        use.format(f"(SELECT MAX(d.v) FROM dims AS d WHERE {correlation})"), *joins
+                    )
+
+    def test_each_key_is_decided_alone(self):
+        for use in OUTER_USES:
+            self.check(
+                use.format("(SELECT MAX(d.v) FROM dims AS d WHERE d.k = f.k AND d.g = f.g)"), 0, 2
+            )
+            self.check(
+                use.format(
+                    "(SELECT MAX(d.v) FROM dims AS d WHERE d.k = f.k AND d.g IS NOT DISTINCT FROM f.g)"
+                ),
+                1,
+                1,
+            )
+
+    def test_a_key_compared_with_all_stays_null_safe(self):
+        arrays = f"arrays_{self.names['facts']}"
+        self.connection.execute(
+            f"CREATE TEMPORARY VIEW {arrays} AS SELECT 10 AS v, {self.EMPTY_ARRAY} AS arr"
+        )
+        for use in OUTER_USES:
+            self.check(
+                use.format(f"(SELECT MAX(d.v) FROM {arrays} AS d WHERE f.k <> ALL(d.arr))"), 1, 0
+            )
+
+    def outcome(self, sql):
+        engine_error = importlib.import_module(
+            "psycopg" if self.ENGINE == "postgres" else self.ENGINE
+        ).Error
+        try:
+            return values(self.connection.execute(sql))
+        except engine_error as error:
+            return type(error).__name__
+
+    def test_sibling_filters_past_the_growth_limit_fail_or_succeed_as_by_default(self):
+        flag, owners = self.names["facts"], f"owners_{self.names['facts']}"
+        self.connection.execute(
+            f"CREATE TEMPORARY VIEW {owners} AS "
+            "SELECT 1 AS id, CAST('1' AS VARCHAR(5)) AS code UNION ALL SELECT 2, '3' UNION ALL SELECT 9, 'x'"
+        )
+        siblings = " AND ".join(
+            f"(SELECT MAX(d.v) FROM {self.names['dims']} AS d WHERE d.k = o.code) > {floor}"
+            for floor in range(5)
+        )
+        query = (
+            f"SELECT o.id FROM {owners} AS o WHERE "
+            f"(SELECT MAX(f.k) FROM {flag} AS f WHERE f.id = o.id) > 0 AND {siblings}"
+        )
+        default = decorrelate_aggregate_scalar_subqueries(
+            sqlglot.parse_one(query, read=self.DIALECT)
+        )
+        equal = decorrelate_aggregate_scalar_subqueries(
+            sqlglot.parse_one(query, read=self.DIALECT), equal_keys=True
+        )
+        self.assertEqual(
+            self.outcome(equal.sql(self.DIALECT)), self.outcome(default.sql(self.DIALECT))
+        )
+        for on in [
+            j.args["on"]
+            for j in equal.find_all(sqlglot.exp.Join)
+            if j.this.alias_or_name.startswith("__d")
+        ]:
+            for comparison in list(on.find_all(sqlglot.exp.EQ)):
+                comparison.replace(
+                    sqlglot.exp.NullSafeEQ(this=comparison.this, expression=comparison.expression)
+                )
+        self.assertEqual(equal.sql(self.DIALECT), default.sql(self.DIALECT))
+
+
+@requires_engine("duckdb")
+class TestEqualKeysOnDuckDB(EqualKeysOnEngine, unittest.TestCase):
+    ENGINE = "duckdb"
+    DIALECT = "duckdb"
+    EMPTY_ARRAY = "CAST([] AS INT[])"
+
+
+@requires_engine("postgres")
+class TestEqualKeysOnPostgres(EqualKeysOnEngine, unittest.TestCase):
+    ENGINE = "postgres"
+    DIALECT = "postgres"
+    EMPTY_ARRAY = "CAST(ARRAY[] AS INT[])"
 
 
 if __name__ == "__main__":
