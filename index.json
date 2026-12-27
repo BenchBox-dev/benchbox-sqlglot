@@ -21,7 +21,7 @@
       "claim": null,
       "needs": [],
       "priority": "high",
-      "status": "blocked",
+      "status": "open",
       "title": "Move the Theseus lock from 0.3.14 to 0.3.15"
     },
     "annotated-translation-patch-inventory-20261128": {
