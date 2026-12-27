@@ -796,7 +796,7 @@ and the repository (`has_issues` on, not archived), and revokes the token. The s
 each check and every missing secret or variable. When the mode is `enabled` a
 failed or missing result fails the job and `publish` does not run, so nothing is
 mutated; in a dry run or with the kill switch off the result is informational. The
-job needs no new permission or secret.
+job needs the secrets listed under **Credentials** below and no other permission.
 
 **Kill switch and dry run.** Nothing is mutated unless the repository variable
 `BENCHBOX_UPSTREAM_ENABLED` is exactly `true` (default off). A manual dispatch
