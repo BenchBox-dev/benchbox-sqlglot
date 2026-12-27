@@ -429,6 +429,46 @@ class EqualKeysOnEngine:
 
 
 @requires_engine("duckdb")
+class TestRewriteBudgetOnDuckDB(unittest.TestCase):
+    """Statements too large to copy sibling filters for, over a key only those filters keep out."""
+
+    def assert_same_rows(self, query):
+        import duckdb
+
+        tree = sqlglot.parse_one(query, read="duckdb")
+        rewritten = decorrelate_aggregate_scalar_subqueries(tree).sql("duckdb")
+        for optimizer in (True, False):
+            connection = duckdb.connect()
+            connection.execute(
+                "CREATE TABLE o AS SELECT * FROM (VALUES (1, '1', 10, 99), (2, '2', 10, 99),"
+                " (3, 'abc', -5, 99)) AS v(id, k, a, b)"
+            )
+            for i in range(5):
+                connection.execute(
+                    f"CREATE TABLE t{i} AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3))"
+                    " AS v(id, k, v)"
+                )
+            if not optimizer:
+                connection.execute("PRAGMA disable_optimizer")
+            rows = sorted(connection.execute(rewritten).fetchall())
+            self.assertEqual(rows, [(1,), (2,)])
+            self.assertEqual(sorted(connection.execute(query).fetchall()), rows)
+            connection.close()
+
+    def test_sibling_filter_on_other_keys(self):
+        filters = [f"o.a > (SELECT MIN(t.v) FROM t{i} AS t WHERE t.id = o.id)" for i in range(4)]
+        filters.append("o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k)")
+        self.assert_same_rows(f"SELECT o.id FROM o WHERE {' AND '.join(filters)}")
+
+    def test_inner_join_that_reads_a_subquery(self):
+        filters = [f"o.b >= (SELECT MAX(t.v) FROM t{i} AS t WHERE t.k = o.k)" for i in range(5)]
+        self.assert_same_rows(
+            "SELECT o.id FROM o JOIN (SELECT t.id FROM t0 AS t WHERE t.id < 3) AS j ON j.id = o.id"
+            f" WHERE {' AND '.join(filters)}"
+        )
+
+
+@requires_engine("duckdb")
 class TestEqualKeysOnDuckDB(EqualKeysOnEngine, unittest.TestCase):
     ENGINE = "duckdb"
     DIALECT = "duckdb"

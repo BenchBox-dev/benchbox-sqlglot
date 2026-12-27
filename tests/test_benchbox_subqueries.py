@@ -447,6 +447,13 @@ class TestDecorrelateAggregateScalarSubqueries(unittest.TestCase):
         _, rewritten = self.rewrite_within(2500, query)
         self.assertEqual(rewritten.sql(), sqlglot.parse_one(query, read="postgres").sql())
 
+    def test_keys_that_a_filter_left_out_may_reject_are_left_alone(self):
+        filters = [f"o.a > (SELECT MIN(t.v) FROM t{i} AS t WHERE t.id = o.id)" for i in range(4)]
+        filters.append("o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k)")
+        query = f"SELECT o.id FROM o WHERE {' AND '.join(filters)}"
+        _, rewritten = self.rewrite_within(2500, query)
+        self.assertEqual(rewritten.sql(), sqlglot.parse_one(query, read="postgres").sql())
+
     def test_inequality_correlation_becomes_a_grouped_left_join(self):
         self.assertEqual(
             sql(
