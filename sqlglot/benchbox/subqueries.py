@@ -950,8 +950,8 @@ def _needs_filter_copies(expression: exp.Expr) -> set[int]:
 def _only_sibling_filters(join: exp.Join, reachable: set[str]) -> bool:
     """Whether the inner ``join`` rejects rows only by filters on correlated scalar subqueries.
 
-    Such a join is as safe to leave out of a key query as those filters in a ``WHERE``. A derived
-    table or a conjunct without a subquery may reject rows by itself.
+    Once the joined table is known to be nonempty, its conditions can be treated like sibling
+    filters in a ``WHERE``. A derived table or a plain conjunct may reject rows by itself.
     """
     on = join.args.get("on")
     return (
@@ -962,6 +962,10 @@ def _only_sibling_filters(join: exp.Join, reachable: set[str]) -> bool:
             for conjunct in _split_and(on)
         )
     )
+
+
+def _has_rows(source: exp.Expr) -> exp.Exists:
+    return exp.Exists(this=exp.select(exp.Literal.number(1)).from_(source.copy(), copy=False))
 
 
 def _decorrelate_one(
@@ -1107,11 +1111,16 @@ def _decorrelate_one(
             if join.args.get("side"):
                 continue
             if not nest_keys and _reads_subquery(join):
-                # An inner join filters rows; the one-row join a hoist added does not.
+                # A hoisted result always has a row. A real table may be empty even when
+                # its ON clause consists entirely of sibling filters.
                 if not (
-                    _is_result_alias(join.alias_or_name) or _only_sibling_filters(join, reachable)
+                    isinstance(join.this, exp.Subquery) and _is_result_alias(join.alias_or_name)
                 ):
-                    return False
+                    if not _only_sibling_filters(join, reachable):
+                        return False
+                    # An empty anti join retains every outer row.
+                    if join.kind != "ANTI":
+                        key_filters.append(_has_rows(join.this))
                 unapplied = True
                 continue
         kept.append(join)
@@ -1131,6 +1140,9 @@ def _decorrelate_one(
                 )
             )
         else:
+            if _reads_subquery(child.this):
+                return False
+            key_filters.append(_has_rows(child.this))
             unapplied = True
     if chain:
         key_select.set("joins", chain)
@@ -1354,7 +1366,8 @@ def decorrelate_aggregate_scalar_subqueries(
     A subquery stays correlated if a filter left out is on a subquery that compares other keys, or
     compares them differently (see ``_needs_filter_copies``), or if an inner join would be left out
     that reads a subquery and may reject rows some other way (see ``_only_sibling_filters``).
-    Every such rewrite removes one correlated subquery and copies none, so the function always finishes.
+    When only an inner join's sibling filters are omitted, ``EXISTS`` excludes all keys if the
+    joined table is empty. Every such rewrite removes one correlated subquery and copies none.
 
     A subquery is rewritten only when it is a plain ``SELECT <aggregate expression> FROM ... WHERE ...``
     (see ``aggregate_correlated_scalar_subqueries`` for non-aggregate values) in a value position,
