@@ -429,6 +429,74 @@ class EqualKeysOnEngine:
 
 
 @requires_engine("duckdb")
+class TestRewriteBudgetOnDuckDB(unittest.TestCase):
+    """Statements too large to copy sibling filters for, over a key only those filters keep out."""
+
+    def assert_same_rows(self, query, correlated):
+        import duckdb
+
+        tree = sqlglot.parse_one(query, read="duckdb")
+        rewritten = decorrelate_aggregate_scalar_subqueries(tree).sql("duckdb")
+        self.assertEqual(rewritten.count("t.k = o.k"), correlated)
+        for optimizer in (True, False):
+            connection = duckdb.connect()
+            connection.execute(
+                "CREATE TABLE o AS SELECT * FROM (VALUES (1, '1', 10, 99), (2, '2', 10, 99),"
+                " (3, 'abc', -5, 99)) AS v(id, k, a, b)"
+            )
+            for i in range(5):
+                connection.execute(
+                    f"CREATE TABLE t{i} AS SELECT * FROM (VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3))"
+                    " AS v(id, k, v)"
+                )
+            if not optimizer:
+                connection.execute("PRAGMA disable_optimizer")
+            try:
+                rows = sorted(connection.execute(query).fetchall())
+            except duckdb.ConversionException:
+                # DuckDB 1.x can compare 'abc' in the original itself, leaving no rows to match.
+                if int(duckdb.__version__.split(".")[0]) >= 2:
+                    raise
+            else:
+                self.assertEqual(rows, [(1,), (2,)])
+                self.assertEqual(sorted(connection.execute(rewritten).fetchall()), rows)
+            connection.close()
+
+    def test_sibling_filter_on_other_keys(self):
+        filters = [f"o.a > (SELECT MIN(t.v) FROM t{i} AS t WHERE t.id = o.id)" for i in range(4)]
+        filters.append("o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k)")
+        self.assert_same_rows(f"SELECT o.id FROM o WHERE {' AND '.join(filters)}", 1)
+
+    def test_sibling_filter_that_is_a_set_operation(self):
+        filters = [
+            f"o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k AND t.v <> {i + 3})"
+            for i in range(5)
+        ]
+        arm = "SELECT MIN(t.v) FROM t1 AS t WHERE t.id = o.id"
+        filters.insert(0, f"o.a > ({arm} UNION {arm})")
+        self.assert_same_rows(f"SELECT o.id FROM o WHERE {' AND '.join(filters)}", 5)
+
+    def test_inner_join_with_a_plain_condition_beside_a_subquery(self):
+        filters = [
+            f"o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k AND t.v <> {i + 3})"
+            for i in range(5)
+        ]
+        self.assert_same_rows(
+            "SELECT o.id FROM o JOIN t0 AS j ON j.id = o.id AND j.v < 3"
+            f" AND o.b >= (SELECT MAX(t.v) FROM t0 AS t WHERE t.k = o.k) WHERE {' AND '.join(filters)}",
+            5,
+        )
+
+    def test_inner_join_that_reads_a_subquery(self):
+        filters = [f"o.b >= (SELECT MAX(t.v) FROM t{i} AS t WHERE t.k = o.k)" for i in range(5)]
+        self.assert_same_rows(
+            "SELECT o.id FROM o JOIN (SELECT t.id FROM t0 AS t WHERE t.id < 3) AS j ON j.id = o.id"
+            f" WHERE {' AND '.join(filters)}",
+            5,
+        )
+
+
+@requires_engine("duckdb")
 class TestEqualKeysOnDuckDB(EqualKeysOnEngine, unittest.TestCase):
     ENGINE = "duckdb"
     DIALECT = "duckdb"
