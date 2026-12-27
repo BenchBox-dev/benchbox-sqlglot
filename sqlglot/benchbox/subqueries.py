@@ -941,6 +941,23 @@ def _needs_filter_copies(expression: exp.Expr) -> set[int]:
     }
 
 
+def _only_sibling_filters(join: exp.Join, reachable: set[str]) -> bool:
+    """Whether the inner ``join`` rejects rows only by filters on correlated scalar subqueries.
+
+    Such a join is as safe to leave out of a key query as those filters in a ``WHERE``. A derived
+    table or a conjunct without a subquery may reject rows by itself.
+    """
+    on = join.args.get("on")
+    return (
+        on is not None
+        and not _reads_subquery(join.this)
+        and all(
+            _reads_subquery(conjunct) and _correlated_scalar_filter(conjunct, reachable, False)
+            for conjunct in _split_and(on)
+        )
+    )
+
+
 def _decorrelate_one(
     subquery: exp.Subquery,
     alias: str,
@@ -953,8 +970,8 @@ def _decorrelate_one(
     The key query normally applies filters and joins that depend on other subqueries, as copies. With
     ``room`` it copies neither: a filter left out counts as one it cannot apply (the caller has to
     rule out the subqueries ``_needs_filter_copies`` names), and the rewrite is declined when an inner
-    join would be left out, or the key query would still copy a correlated subquery or hold more than
-    ``room`` subqueries.
+    join that filters by more than those subqueries would be left out, or the key query would still
+    copy a correlated subquery or hold more than ``room`` subqueries.
     """
     nest_keys = room is None
     if not _candidate_shape(subquery):
@@ -1085,7 +1102,9 @@ def _decorrelate_one(
                 continue
             if not nest_keys and _reads_subquery(join):
                 # An inner join filters rows; the one-row join a hoist added does not.
-                if not _is_result_alias(join.alias_or_name):
+                if not (
+                    _is_result_alias(join.alias_or_name) or _only_sibling_filters(join, reachable)
+                ):
                     return False
                 unapplied = True
                 continue
@@ -1327,8 +1346,8 @@ def decorrelate_aggregate_scalar_subqueries(
     is therefore rewritten again from the original without those copies: each key query then applies only the
     filters that depend on no other subquery, and a filter it leaves out counts as one it cannot apply.
     A subquery stays correlated if a filter left out is on a subquery that compares other keys, or
-    compares them differently (see ``_needs_filter_copies``), or if an inner join that reads a
-    subquery would be left out.
+    compares them differently (see ``_needs_filter_copies``), or if an inner join would be left out
+    that reads a subquery and may reject rows some other way (see ``_only_sibling_filters``).
     Every such rewrite removes one correlated subquery and copies none, so the function always finishes.
 
     A subquery is rewritten only when it is a plain ``SELECT <aggregate expression> FROM ... WHERE ...``
