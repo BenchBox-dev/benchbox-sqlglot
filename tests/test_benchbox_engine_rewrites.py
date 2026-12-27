@@ -20,7 +20,7 @@ from sqlglot.benchbox.engine_rewrites import (
     null_for_single_row_sample_aggregates,
     qualify_order_by_columns,
     range_windows_to_self_join,
-    calendar_range_extremes_to_month_blocks,
+    year_window_extremes_to_month_joins,
     regexp_extract_to_regexp_match,
     try_cast_to_input_check,
     type_placeholders,
@@ -667,14 +667,15 @@ class TestCalendarRangeExtremes(unittest.TestCase):
             "PRECEDING AND CURRENT ROW) FROM t",
             f"SELECT d, ARG_MAX(h, d) {over} FROM t",
             f"SELECT d, ARG_MAX(d, h) {over} FROM t",
+            f"SELECT d, ARG_MAX(d, h * 1000 + DATE_DIFF('day', DATE '1800-01-01', d)) {over} FROM t",
             f"SELECT d, MAX(h) {over} + d FROM t",
             f"SELECT d, MAX(h) {over} FROM t JOIN u ON TRUE",
         ):
             with self.subTest(sql):
                 self.assertEqual(
-                    calendar_range_extremes_to_month_blocks(
-                        parse_one(sql, read="duckdb"), columns
-                    ).sql("duckdb"),
+                    year_window_extremes_to_month_joins(parse_one(sql, read="duckdb"), columns).sql(
+                        "duckdb"
+                    ),
                     parse_one(sql, read="duckdb").sql("duckdb"),
                 )
 

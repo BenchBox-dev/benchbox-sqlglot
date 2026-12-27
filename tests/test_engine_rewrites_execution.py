@@ -8,13 +8,14 @@ and the chDB connection (one statement per call) needs no tables.
 
 import random
 import unittest
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 import sqlglot
 from sqlglot.benchbox.engine_rewrites import (
     add_derived_table_aliases,
     add_query_settings,
-    calendar_range_extremes_to_month_blocks,
+    year_window_extremes_to_month_joins,
     cast_union_null_columns,
     clickhouse_statement_timestamp,
     correlated_exists_to_in,
@@ -585,6 +586,13 @@ class CalendarExtremes:
         ("MID", "2002-02-10", 50, 1),
         ("MID", "2003-01-20", 1, 9),
         ("OLD", "2000-01-02", 4, 2),
+        ("ANCIENT", "1750-01-01", 8, 2),
+        ("ANCIENT", "1750-06-01", 8, 2),
+        ("ANCIENT", "1799-12-31", 6, 1),
+        ("ANCIENT", "1800-01-01", 6, 1),
+    ] + [
+        ("DENSE", str(day), 1 + (day.toordinal() * 7) % 5, 1 + (day.toordinal() * 11) % 3)
+        for day in (date(2007, 1, 1) + timedelta(days=step * 3) for step in range(260))
     ]
     SOURCE = (
         "WITH prices AS ("
@@ -607,7 +615,7 @@ class CalendarExtremes:
 
     def test_month_blocks_return_the_calendar_frame_extremes(self):
         tree = sqlglot.parse_one(self.SOURCE + self.QUERY, read="duckdb")
-        rewritten = calendar_range_extremes_to_month_blocks(tree, {}).sql(self.DIALECT)
+        rewritten = year_window_extremes_to_month_joins(tree, {}).sql(self.DIALECT)
         self.assertNotIn("RANGE", rewritten)
         self.assertNotIn("%", rewritten)
         expected, actual = (
@@ -624,6 +632,11 @@ class CalendarExtremes:
         self.assertEqual(by_row[("LEAP", "2021-02-28")][1], "2020-02-29")
         self.assertEqual(by_row[("EDGE", "2004-01-14")][0], "29.00")
         self.assertEqual(by_row[("MID", "2003-01-20")][0], "50.00")
+        self.assertEqual(
+            by_row[("GAPS", "2002-12-31")], ("3.00", "2002-12-31", "6.00", "2002-12-31")
+        )
+        self.assertEqual(by_row[("ANCIENT", "1750-06-01")][1], "1750-01-01")
+        self.assertEqual(by_row[("ANCIENT", "1800-01-01")][3], "1799-12-31")
 
 
 @requires_engine("duckdb")

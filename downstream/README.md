@@ -244,7 +244,7 @@ takes an expression and options (every name or number it matches is an argument)
   do not turn `Nullable`. Apply it last.
 - `strptime_to_ntz_parse(expression)` writes `strptime` as `TO_TIMESTAMP_NTZ` for Spark, whose `TO_TIMESTAMP` moves a
   wall-clock time that daylight saving skips in the session time zone.
-- `calendar_range_extremes_to_month_blocks(expression, columns, partition_null_safe=True)` computes `MAX`, `MIN`,
+- `year_window_extremes_to_month_joins(expression, columns, partition_null_safe=True)` computes `MAX`, `MIN`,
   `ARG_MAX` and `ARG_MIN` over an "N years minus one day" `RANGE` frame on a `DATE` key from the running extreme of
   the row's month, the whole months between and the rows of the first month, with equality joins only. It replaces
   `range_windows_to_self_join` for that frame where the engine would otherwise join every row to a year of rows.
