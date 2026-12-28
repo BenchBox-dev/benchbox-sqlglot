@@ -946,22 +946,50 @@ class TestPrejoinDistinctRangeLookupsOnDuckDB(unittest.TestCase):
         "AND CAST(t.create_ts AS DATE) < s.hi"
     )
 
-    def test_rows_columns_and_types_match(self):
+    COLUMNS = {
+        "raw": {"id": "INT", "k": "VARCHAR", "st": "VARCHAR", "ts": "TIMESTAMP"},
+        "security": {
+            "sk": "INT",
+            "company": "INT",
+            "symbol": "VARCHAR",
+            "lo": "DATE",
+            "hi": "DATE",
+        },
+    }
+
+    def rewrite(self, query):
         rewritten = prejoin_distinct_range_lookups(
-            sqlglot.parse_one(self.QUERY, read="duckdb"), ["security"]
+            sqlglot.parse_one(query, read="duckdb"), {"security": "trades"}, self.COLUMNS
         ).sql("duckdb")
         self.assertIn("__bb_lookup", rewritten)
+        return rewritten
+
+    def test_rows_columns_and_types_match(self):
         with engines.connect("duckdb") as duck:
             for statement in self.SETUP:
                 duck.execute(statement)
-            expected = sorted(duck.execute(self.QUERY), key=sort_key)
-            self.assertEqual(sorted(duck.execute(rewritten), key=sort_key), expected)
-            self.assertEqual(
-                duck.execute(f"DESCRIBE {rewritten}"), duck.execute(f"DESCRIBE {self.QUERY}")
-            )
+            for query in (self.QUERY, self.QUERY + " WHERE t.id < 3"):
+                rewritten = self.rewrite(query)
+                expected = sorted(duck.execute(query), key=sort_key)
+                self.assertEqual(sorted(duck.execute(rewritten), key=sort_key), expected)
+                self.assertEqual(
+                    duck.execute(f"DESCRIBE {rewritten}"), duck.execute(f"DESCRIBE {query}")
+                )
+            expected = duck.execute(self.QUERY)
         self.assertEqual(sum(row[0] == 1 for row in expected), 3)
         self.assertEqual(sum(row[0] == 2 for row in expected), 6)
         self.assertEqual({row[0] for row in expected}, {1, 2, 3})
+
+    def test_a_conversion_error_inside_the_source_is_still_raised(self):
+        query = self.QUERY.replace(
+            "trades AS (SELECT t.*,", "trades AS (SELECT CAST(t.k AS INT) AS n, t.*,"
+        )
+        with engines.connect("duckdb") as duck:
+            for statement in self.SETUP:
+                duck.execute(statement)
+            for sql in (query, self.rewrite(query)):
+                with self.assertRaisesRegex(Exception, "Conversion"):
+                    duck.execute(sql.replace("SELECT t.id,", "SELECT t.n, t.id,"))
 
 
 @requires_engine("chdb")

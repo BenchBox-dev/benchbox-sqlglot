@@ -3904,25 +3904,78 @@ _UNREPEATABLE_NODES = (
 
 
 def _is_repeatable_source(
-    table: exp.Table, ctes: t.Mapping[str, exp.CTE], seen: frozenset[str] = frozenset()
+    name: str,
+    ctes: t.Mapping[str, exp.CTE],
+    declared: t.Mapping[str, t.Mapping[str, exp.DataType]],
+    seen: frozenset[str] = frozenset(),
 ) -> bool:
-    """Whether reading ``table`` twice in one statement must give the same rows."""
-    name = table.name.lower()
-    cte = ctes.get(name) if not table.db else None
-    if cte is None:
-        return not isinstance(table.this, exp.Func)
+    """Whether reading the ``WITH`` entry ``name`` twice in one statement must give the same rows."""
     if name in seen:
         return False
-    for node in cte.this.walk():
+    for node in ctes[name].this.walk():
         if isinstance(node, _UNREPEATABLE_NODES):
             return False
         if isinstance(node, exp.Func) and not isinstance(node, _REPEATABLE_FUNCTIONS):
             return False
         if isinstance(node, exp.Distinct) and node.args.get("on"):
             return False
-        if isinstance(node, exp.Table) and not _is_repeatable_source(node, ctes, seen | {name}):
-            return False
+        if isinstance(node, exp.Table):
+            source = node.name.lower()
+            if node.db or (source not in ctes and source not in declared):
+                return False
+            if source in ctes and not _is_repeatable_source(source, ctes, declared, seen | {name}):
+                return False
     return True
+
+
+def _traced_type(
+    source: str,
+    column: str,
+    ctes: t.Mapping[str, exp.CTE],
+    declared: t.Mapping[str, t.Mapping[str, exp.DataType]],
+    seen: frozenset[str] = frozenset(),
+) -> exp.DataType | None:
+    """The type of ``column`` of a table or ``WITH`` entry, or ``None`` when in doubt.
+
+    Follows columns passed through by name, alias, ``MIN``, ``MAX`` or a ``*`` over a declared table.
+    """
+    cte = ctes.get(source)
+    if cte is None:
+        return declared.get(source, {}).get(column)
+    select = cte.this
+    if source in seen or cte.args["alias"].columns or not isinstance(select, exp.Select):
+        return None
+    from_ = select.args.get("from_")
+    nodes = [from_.this] if from_ else []
+    nodes += [join.this for join in select.args.get("joins") or []]
+    if not all(isinstance(node, exp.Table) for node in nodes):
+        return None
+    sources = {node.alias_or_name.lower(): node.name.lower() for node in nodes}
+    found: list[exp.DataType | None] = []
+    for projection in select.expressions:
+        value = projection.unalias()
+        if projection.is_star:
+            qualifier = value.table.lower() if isinstance(value, exp.Column) else ""
+            for alias, name in sources.items():
+                if qualifier in ("", alias):
+                    if name in ctes or name not in declared:
+                        return None
+                    if column in declared[name]:
+                        found.append(declared[name][column])
+        elif projection.alias_or_name.lower() == column:
+            if isinstance(value, (exp.Min, exp.Max)) and not value.expressions:
+                value = value.this
+            if not isinstance(value, exp.Column):
+                return None
+            qualifier = value.table.lower() or (next(iter(sources)) if len(sources) == 1 else "")
+            if qualifier not in sources:
+                return None
+            found.append(
+                _traced_type(
+                    sources[qualifier], value.name.lower(), ctes, declared, seen | {source}
+                )
+            )
+    return found[0] if len(found) == 1 else None
 
 
 def _is_plain_table(node: exp.Expr | None) -> t.TypeGuard[exp.Table]:
@@ -3944,17 +3997,16 @@ def _column_of(node: exp.Expr, alias: str) -> t.TypeGuard[exp.Column]:
 
 
 def _range_lookup_keys(
-    join: exp.Join, probe: str, dimension: str
+    join: exp.Join,
+    probe: str,
+    dimension: str,
+    probe_type: t.Callable[[str], exp.DataType | None],
+    dimension_types: t.Mapping[str, exp.DataType],
 ) -> tuple[list[exp.Expr], list[tuple[exp.Expr, str, int]]] | None:
-    """The probe expressions, and each condition with its probe operand and that operand's index, of a ``[lower, upper)`` lookup join, or ``None``."""
+    """The probe expressions of a typed ``[lower, upper)`` lookup join, and each condition with the
+    name and index of its probe operand; ``None`` for any other join."""
     on = join.args.get("on")
-    if (
-        on is None
-        or join.args.get("using")
-        or join.args.get("method")
-        or join.side
-        or join.kind not in ("", "INNER")
-    ):
+    if on is None or join.side or join.kind not in ("", "INNER"):
         return None
     keys: list[exp.Expr] = []
     conditions: list[tuple[exp.Expr, str, int]] = []
@@ -3970,14 +4022,28 @@ def _range_lookup_keys(
             mine, other, operator, side = other, mine, mirrored[operator], "expression"
         if not _column_of(other, dimension):
             return None
-        date = (
-            type(mine) is exp.Cast
+        theirs = dimension_types.get(other.name.lower())
+        if theirs is None:
+            return None
+        if operator is exp.EQ and _column_of(mine, probe):
+            ours = probe_type(mine.name.lower())
+            if ours is None or not any(
+                ours.this in family and theirs.this in family
+                for family in (exp.DataType.TEXT_TYPES, exp.DataType.INTEGER_TYPES)
+            ):
+                return None
+            equalities += 1
+        elif (
+            operator in (exp.GTE, exp.LT)
+            and operator not in bounds
+            and theirs.this == exp.DType.DATE
+            and type(mine) is exp.Cast
             and mine.to.this == exp.DType.DATE
             and _column_of(mine.this, probe)
-        )
-        if operator is exp.EQ and (date or _column_of(mine, probe)):
-            equalities += 1
-        elif operator in (exp.GTE, exp.LT) and date and operator not in bounds:
+        ):
+            ours = probe_type(mine.this.name.lower())
+            if ours is None or not (ours.this == exp.DType.DATE or _is_naive_timestamp(ours)):
+                return None
             bounds[operator] = mine
         else:
             return None
@@ -4027,99 +4093,136 @@ def _unused_name(stem: str, used: set[str]) -> str:
     return name
 
 
-def prejoin_distinct_range_lookups(expression: E, tables: t.Iterable[str], copy: bool = True) -> E:
+def prejoin_distinct_range_lookups(
+    expression: E,
+    lookups: t.Mapping[str, str],
+    columns: t.Mapping[str, t.Mapping[str, str]],
+    copy: bool = True,
+) -> E:
     """Resolve a date-range dimension join once per distinct probe key instead of once per row.
 
-    For a join of a dimension named in ``tables`` on equalities and ``[lower, upper)`` date bounds::
+    For a join of a dimension in ``lookups`` to its named ``WITH`` entry ``p``::
 
         FROM p JOIN dim AS d ON d.k = p.k AND CAST(p.ts AS DATE) >= d.lo AND CAST(p.ts AS DATE) < d.hi
 
-    a ``WITH`` entry joins the distinct ``(p.k, CAST(p.ts AS DATE))`` pairs of ``p`` to ``dim`` on
-    the same conditions, and the query joins that entry back under the alias ``d`` on equality of
+    a new ``WITH`` entry joins the distinct ``(p.k, CAST(p.ts AS DATE))`` pairs of ``p`` to ``dim``
+    on the same conditions, and the query joins that entry back under the alias ``d`` on equality of
     the pair. Each row of ``p`` still gets one row per matching version, overlapping and duplicate
     versions included, and a NULL or unmatched key drops the row as before. It helps when many rows
-    share a pair; with mostly unique pairs it only adds work, so the caller names the tables.
+    share a pair; with mostly unique pairs it only adds work, so the caller names each join.
 
-    The rewrite applies to the query of a ``SELECT``, ``INSERT`` or ``CREATE`` statement when all of
-    these hold, and leaves every other join as it is:
+    A join is rewritten only when all of these hold; otherwise it is left as it is:
 
-    * The join is inner, and its conditions are only equalities and exactly one ``>=`` and one ``<``
-      on the same ``CAST(p.col AS DATE)``, each against a column of the dimension. ``p`` is the
-      ``FROM`` table.
-    * ``p`` is read twice, so it must be a table, or a ``WITH`` entry built only from tables and
-      other such entries with no window, ``LIMIT``, sample or function beyond ``MIN``, ``MAX``,
-      ``COUNT``, ``CASE``, ``CAST``, ``COALESCE``, the logical operators and the plain string
-      functions. A table that is not a ``WITH`` entry is taken to be stored data; do not apply the
-      rewrite when it is a view over volatile functions.
-    * Every column of the query is qualified, and it has no ``*`` and no subquery outside ``FROM``,
-      so the dimension columns it reads are known without a schema.
+    * The statement is a ``SELECT`` or ``INSERT ... SELECT`` whose ``WITH`` is on that query. It has
+      no quoted identifier, no ``USING``, ``NATURAL`` or ``ASOF`` join and no ``COLUMNS(...)``.
+    * The ``FROM`` source is the ``WITH`` entry that ``lookups`` names for the dimension, and the
+      dimension is a table of ``columns``, not a ``WITH`` entry.
+    * The join is inner. Its conditions are equalities of a ``p`` column with a dimension column,
+      both text or both integer, and exactly one ``>=`` and one ``<`` of ``CAST(p.ts AS DATE)``
+      against ``DATE`` dimension columns, where ``p.ts`` is a ``DATE`` or a timestamp without time
+      zone. So the added evaluation over every probe row cannot raise a conversion error.
+    * ``p`` is read twice. It and the entries it reads use only tables of ``columns``, with no
+      window, ``LIMIT``, sample or function beyond ``MIN``, ``MAX``, ``COUNT``, ``CASE``, ``CAST``,
+      ``COALESCE``, the logical operators and the plain string functions. The key types are followed
+      through columns passed on by name, alias, ``MIN``, ``MAX`` or ``*`` over a table.
+    * Every column of the query is qualified, and it has no ``*`` and no subquery outside ``FROM``.
+
+    ``columns`` is taken as true: a listed table must be stored data with those column types, not
+    a view over volatile functions.
 
     Args:
         expression: the statement to rewrite.
-        tables: names (case-insensitive) of the dimension tables to factor. An empty collection
-            changes nothing.
+        lookups: dimension table name to the name of the ``WITH`` entry it may be prejoined from.
+        columns: table name to its column types, for the dimensions and every table the entries read.
         copy: rewrite a copy instead of mutating ``expression``.
 
     Returns:
         The rewritten statement.
     """
-    named = {name.lower() for name in tables}
     if copy:
         expression = expression.copy()
-    query = (
-        expression.expression if isinstance(expression, (exp.Insert, exp.Create)) else expression
-    )
-    from_ = query.args.get("from_") if isinstance(query, exp.Select) else None
-    if not named or from_ is None or query.args.get("laterals"):
+    query = expression.expression if isinstance(expression, exp.Insert) else expression
+    if not isinstance(query, exp.Select):
         return expression
-    assert isinstance(query, exp.Select)
+    with_ = query.args.get("with_")
+    from_ = query.args.get("from_")
+    if (
+        with_ is None
+        or from_ is None
+        or with_.args.get("recursive")
+        or (query is not expression and expression.args.get("with_"))
+        or query.args.get("laterals")
+        or expression.find(exp.Columns)
+        or any(node.quoted for node in expression.find_all(exp.Identifier))
+        or any(
+            join.args.get("using") or join.args.get("method")
+            for join in expression.find_all(exp.Join)
+        )
+    ):
+        return expression
+    ctes = {cte.alias.lower(): cte for cte in with_.expressions}
+    declared = {
+        table.lower(): {
+            name.lower(): exp.DataType.build(value, udt=True) for name, value in spec.items()
+        }
+        for table, spec in columns.items()
+    }
     source = from_.this
     joins = query.args.get("joins") or []
     aliases = [node.alias_or_name.lower() for node in (source, *(join.this for join in joins))]
-    if not _is_plain_table(source) or len(set(aliases)) != len(aliases) or "" in aliases:
-        return expression
-    ctes: dict[str, exp.CTE] = {}
-    for owner in (expression, query) if query is not expression else (query,):
-        with_ = owner.args.get("with_")
-        if with_ is not None:
-            if with_.args.get("recursive"):
-                return expression
-            ctes.update((cte.alias.lower(), cte) for cte in with_.expressions)
-    if not _is_repeatable_source(source, ctes):
+    if (
+        len(ctes) != len(with_.expressions)
+        or not _is_plain_table(source)
+        or source.db
+        or source.name.lower() not in ctes
+        or len(set(aliases)) != len(aliases)
+        or "" in aliases
+        or not _is_repeatable_source(source.name.lower(), ctes, declared)
+    ):
         return expression
 
-    probe = aliases[0]
-    holder: exp.Select | exp.Insert = query
-    if isinstance(expression, exp.Insert) and expression.args.get("with_"):
-        holder = query if query.args.get("with_") else expression
+    wanted = {dimension.lower(): probe.lower() for dimension, probe in lookups.items()}
+    probe, probe_source = aliases[0], source.name.lower()
+    probe_alias = source.args["alias"].this if source.args.get("alias") else source.this
     used = {node.name.lower() for node in expression.find_all(exp.Identifier)}
     for join, dimension in zip(joins, aliases[1:]):
         table = join.this
-        if not _is_plain_table(table) or table.name.lower() not in named:
+        if (
+            not _is_plain_table(table)
+            or table.db
+            or wanted.get(table.name.lower()) != probe_source
+            or table.name.lower() in ctes
+            or table.name.lower() not in declared
+        ):
             continue
-        match = _range_lookup_keys(join, probe, dimension)
-        columns = _lookup_columns(query, join, dimension) if match else None
-        if match is None or columns is None:
+        match = _range_lookup_keys(
+            join,
+            probe,
+            dimension,
+            lambda column: _traced_type(probe_source, column, ctes, declared),
+            declared[table.name.lower()],
+        )
+        read = _lookup_columns(query, join, dimension) if match else None
+        if match is None or read is None:
             continue
         keys, conditions = match
         names = [_unused_name(f"__bb_k{index}", used) for index in range(len(keys))]
         lookup = _unused_name("__bb_lookup", used)
-        probe_alias = exp.TableAlias(this=exp.to_identifier(source.alias_or_name))
         distinct = exp.Select(
             distinct=exp.Distinct(),
             expressions=[exp.alias_(key.copy(), name) for key, name in zip(keys, names)],
             from_=exp.From(this=source.copy()),
         )
         for condition, side, index in conditions:
-            condition.set(side, exp.column(names[index], source.alias_or_name))
-        alias = table.args.get("alias")
-        qualifier = alias.this if alias else table.this
+            condition.set(side, exp.column(names[index], probe_alias.copy()))
         body = exp.Select(
             expressions=[
-                *(exp.column(name, source.alias_or_name) for name in names),
-                *(column.copy() for column in columns),
+                *(exp.column(name, probe_alias.copy()) for name in names),
+                *(column.copy() for column in read),
             ],
-            from_=exp.From(this=exp.Subquery(this=distinct, alias=probe_alias)),
+            from_=exp.From(
+                this=exp.Subquery(this=distinct, alias=exp.TableAlias(this=probe_alias.copy()))
+            ),
             joins=[
                 exp.Join(
                     this=table.copy(),
@@ -4127,7 +4230,8 @@ def prejoin_distinct_range_lookups(expression: E, tables: t.Iterable[str], copy:
                 )
             ],
         )
-        holder.with_(lookup, as_=body, copy=False)
+        query.with_(lookup, as_=body, copy=False)
+        qualifier = table.args["alias"].this if table.args.get("alias") else table.this
         join.set("this", exp.table_(lookup, alias=qualifier.copy()))
         join.set(
             "on",
