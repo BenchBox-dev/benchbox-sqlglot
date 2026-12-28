@@ -610,14 +610,13 @@ def exact_sales_totals(expression: E, copy: bool = True) -> E:
                 group.args.get(key) for key in ("rollup", "cube", "grouping_sets", "totals")
             )
         ):
-            projection.set(
-                "this",
-                exp.Div(
-                    this=exp.Sum(this=term.this),
-                    expression=exp.Nullif(this=divisor, expression=exp.Literal.number(0)),
-                    typed=True,
-                ),
+            quotient = exp.Div(
+                this=exp.Sum(this=term.this),
+                expression=exp.Nullif(this=divisor, expression=exp.Literal.number(0)),
+                typed=True,
             )
+            quotient.meta.update(term.meta)
+            projection.set("this", quotient)
     return expression
 
 
