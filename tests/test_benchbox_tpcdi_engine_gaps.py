@@ -2424,6 +2424,44 @@ class TestPrejoinDistinctRangeLookups(unittest.TestCase):
             with self.subTest(body):
                 self.assert_unchanged(f"WITH t AS ({body}) SELECT t.id, d.sk " + self.JOIN)
 
+    def test_a_source_whose_columns_cannot_be_proven_is_unchanged(self):
+        for body in (
+            "SELECT x.id, x.k, x.ts FROM b AS x(id, raw, ts, k)",
+            "SELECT x.id, x.k, x.ts FROM b AS x JOIN b AS x ON x.id = x.id",
+            "SELECT x.* EXCLUDE (raw) FROM b AS x",
+            "SELECT x.* REPLACE (x.raw AS ts) FROM b AS x",
+            "SELECT x.* RENAME (raw AS ts) FROM b AS x",
+            "SELECT b.id, b.k, b.ts, seq.NEXTVAL AS n FROM b",
+            "SELECT b.id, b.k, b.ts, CURRENT_USER AS n FROM b",
+            "SELECT b.id, b.k, b.ts, b.unlisted FROM b",
+            "SELECT b.id, b.k, b.ts FROM b WHERE b.id IN (SELECT c.id FROM b AS c WHERE c.k = b.k)",
+            "SELECT b.id, b.k, b.ts FROM b UNION ALL SELECT b.id, b.k, b.ts FROM b",
+        ):
+            with self.subTest(body):
+                self.assert_unchanged(f"WITH t AS ({body}) SELECT t.id, d.sk " + self.JOIN)
+        # `b` here is the table: the later entry of that name is not visible to `t`
+        self.assert_unchanged(
+            "WITH t AS (SELECT b.id, b.k, b.ts FROM b), b AS (SELECT t.id FROM t) SELECT t.id, d.sk "
+            + self.JOIN
+        )
+        self.assert_unchanged(self.CTE + "SELECT t.id, d.sk, seq.NEXTVAL " + self.JOIN)
+        self.assert_unchanged(self.CTE + "SELECT t.id, d.unlisted " + self.JOIN)
+
+    def test_without_a_candidate_nothing_is_copied_or_parsed(self):
+        columns = {**self.COLUMNS, "b": {**self.COLUMNS["b"], "unused": "not a type ("}}
+        for sql, lookups in (
+            (self.QUERY, {}),
+            (self.QUERY, {"d": "other"}),
+            (self.QUERY, {"other": "t"}),
+            ("SELECT 1", {"d": "t"}),
+        ):
+            tree = parse_one(sql, read="duckdb")
+            self.assertIs(prejoin_distinct_range_lookups(tree, lookups, columns), tree)
+        tree = parse_one(self.QUERY, read="duckdb")
+        rewritten = prejoin_distinct_range_lookups(tree, {"d": "t"}, columns)
+        self.assertIsNot(rewritten, tree)
+        self.assertEqual(tree, parse_one(self.QUERY, read="duckdb"))
+
 
 if __name__ == "__main__":
     unittest.main()
