@@ -309,6 +309,12 @@ takes an expression and options (every name or number it matches is an argument)
 - `drop_temporary_view(expression, temporary_views, dialect="spark")` writes `DROP TABLE v` as `DROP VIEW v` for a name created as a
   temporary view (the Spark generator writes `CREATE TEMPORARY TABLE` as `CREATE TEMPORARY VIEW`); `temporary_view_names(statements)`
   collects those names from a script.
+- `prejoin_distinct_range_lookups(expression, tables)` is opt-in: for an inner join of a dimension named in `tables` on equalities
+  and `CAST(p.ts AS DATE) >= d.lo AND CAST(p.ts AS DATE) < d.hi`, it joins the dimension to the distinct `(key, date)` pairs of
+  the `FROM` source `p` in a `WITH` entry and joins that entry back under the alias `d`. Multiplicity, overlapping versions and
+  NULL or missing matches are unchanged. It applies only when `p` can be read twice with the same rows (no window, `LIMIT`,
+  sample or function outside a short list in its `WITH` entries) and every column of the query is qualified, with no `*` or
+  subquery outside `FROM`. Name only dimensions whose probe pairs repeat often; with mostly unique pairs it adds work.
 - The intervals `range_windows_to_self_join` writes are quoted (`INTERVAL '1' YEAR`), the only form Trino and Presto accept.
 
 StarRocks and Doris need no generator change: both already quote the reserved words that fail as aliases

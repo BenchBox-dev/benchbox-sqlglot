@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import uuid
 
-from sqlglot import exp, parse_one
+from sqlglot import ErrorLevel, exp, parse_one
 from sqlglot.benchbox.compat import filtered_aggregates_to_conditional, inline_select_aliases
 from sqlglot.benchbox.engine_rewrites import (
     cast_concat_operands_to_text,
@@ -17,6 +17,7 @@ from sqlglot.benchbox.engine_rewrites import (
     ignore_nulls_to_running_group_max,
     insert_cte_inside_query,
     insert_select_cast_to_target,
+    prejoin_distinct_range_lookups,
     interval_range_frames_to_day_offsets,
     lowercase_identifiers,
     materialize_filtered_source,
@@ -2282,6 +2283,95 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
             self.assertEqual(rows("SELECT v FROM t ORDER BY id"), ["a", "b"])
         finally:
             chdb.cleanup()
+
+
+class TestPrejoinDistinctRangeLookups(unittest.TestCase):
+    BOUNDS = "CAST(t.ts AS DATE) >= d.lo AND CAST(t.ts AS DATE) < d.hi"
+    QUERY = "SELECT t.id, d.sk FROM t JOIN d ON d.k = t.k AND " + BOUNDS
+
+    def rewrite(self, sql, tables=("D",)):
+        return prejoin_distinct_range_lookups(parse_one(sql, read="duckdb"), tables).sql(
+            "snowflake", unsupported_level=ErrorLevel.RAISE
+        )
+
+    def assert_unchanged(self, sql, tables=("d",)):
+        self.assertEqual(self.rewrite(sql, tables), parse_one(sql, read="duckdb").sql("snowflake"))
+
+    def test_named_dimension_is_joined_to_distinct_keys(self):
+        self.assertEqual(
+            self.rewrite(self.QUERY),
+            "WITH __bb_lookup AS (SELECT t.__bb_k0, t.__bb_k1, d.sk FROM (SELECT DISTINCT t.k AS __bb_k0, "
+            "CAST(t.ts AS DATE) AS __bb_k1 FROM t) AS t JOIN d ON d.k = t.__bb_k0 AND "
+            "t.__bb_k1 >= d.lo AND t.__bb_k1 < d.hi) SELECT t.id, d.sk FROM t JOIN __bb_lookup AS d "
+            "ON d.__bb_k0 = t.k AND d.__bb_k1 = CAST(t.ts AS DATE)",
+        )
+
+    def test_insert_keeps_its_with_clause_and_names_do_not_collide(self):
+        sql = (
+            "WITH __bb_lookup AS (SELECT b.id, b.k, b.ts, b.k AS __bb_k0 FROM b) "
+            "INSERT INTO out SELECT t.id, d.sk FROM __bb_lookup AS t JOIN d ON d.k = t.k AND "
+            + self.BOUNDS
+        )
+        rewritten = self.rewrite(sql)
+        self.assertEqual(rewritten.count("WITH "), 1)
+        self.assertIn("__bb_lookup_2 AS (SELECT t.__bb_k0_2, t.__bb_k1, d.sk", rewritten)
+
+    def test_rewrite_is_idempotent_and_needs_the_table_named(self):
+        once = prejoin_distinct_range_lookups(parse_one(self.QUERY, read="duckdb"), ["d"])
+        self.assertEqual(prejoin_distinct_range_lookups(once, ["d"]), once)
+        self.assert_unchanged(self.QUERY, tables=())
+        self.assert_unchanged(self.QUERY, tables=("other",))
+
+    def test_other_join_shapes_are_unchanged(self):
+        head = "SELECT t.id, d.sk FROM t JOIN d ON d.k = t.k AND "
+        for sql in (
+            "SELECT t.id, d.sk FROM t LEFT JOIN d ON d.k = t.k AND " + self.BOUNDS,
+            "SELECT t.id, d.sk FROM t JOIN d ON d.k = t.k AND d.is_current",
+            head + "CAST(t.ts AS DATE) >= d.lo",
+            head + "CAST(t.ts AS DATE) >= d.lo AND CAST(t.ts AS DATE) <= d.hi",
+            head + "CAST(t.ts AS DATE) >= d.lo AND CAST(t.other AS DATE) < d.hi",
+            head + "t.ts >= d.lo AND t.ts < d.hi",
+            head + self.BOUNDS + " AND d.flag = 1",
+            head + "(" + self.BOUNDS + " OR t.id = 1)",
+            "SELECT t.id, d.sk FROM t JOIN d ON " + self.BOUNDS,
+            "SELECT t.id, d.sk FROM t JOIN u ON u.id = t.id JOIN d ON d.k = u.k AND " + self.BOUNDS,
+        ):
+            with self.subTest(sql):
+                self.assert_unchanged(sql)
+
+    def test_unknowable_dimension_columns_are_unchanged(self):
+        tail = " FROM t JOIN d ON d.k = t.k AND " + self.BOUNDS
+        for sql in (
+            "SELECT *" + tail,
+            "SELECT d.*" + tail,
+            "SELECT t.id, sk" + tail,
+            "SELECT t.id, d.sk" + tail + " ORDER BY id",
+            "SELECT t.id, (SELECT MAX(x.v) FROM x WHERE x.k = d.sk)" + tail,
+            "SELECT t.id" + tail + " WHERE EXISTS (SELECT 1 FROM x WHERE x.k = d.sk)",
+        ):
+            with self.subTest(sql):
+                self.assert_unchanged(sql)
+
+    def test_a_source_that_may_not_repeat_is_unchanged(self):
+        for body in (
+            "SELECT b.id, b.k, RANDOM() AS ts FROM b",
+            "SELECT b.id, b.k, CURRENT_TIMESTAMP AS ts FROM b",
+            "SELECT b.id, b.k, b.ts FROM b LIMIT 10",
+            "SELECT b.id, b.k, b.ts FROM b QUALIFY ROW_NUMBER() OVER (PARTITION BY b.id ORDER BY b.ts) = 1",
+            "SELECT b.id, ARG_MAX(b.k, b.ts) AS k, MAX(b.ts) AS ts FROM b GROUP BY b.id",
+            "SELECT b.id, my_udf(b.k) AS k, b.ts FROM b",
+            "SELECT DISTINCT ON (b.id) b.id, b.k, b.ts FROM b",
+            "SELECT b.id, b.k, b.ts FROM b USING SAMPLE 10",
+        ):
+            with self.subTest(body):
+                self.assert_unchanged(f"WITH t AS ({body}) " + self.QUERY)
+        self.assert_unchanged(
+            "WITH a AS (SELECT b.id, RANDOM() AS k, b.ts FROM b), t AS (SELECT a.* FROM a) "
+            + self.QUERY
+        )
+        self.assert_unchanged(
+            "SELECT t.id, d.sk FROM (SELECT 1) AS t JOIN d ON d.k = t.k AND " + self.BOUNDS
+        )
 
 
 if __name__ == "__main__":

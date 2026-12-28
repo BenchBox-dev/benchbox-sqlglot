@@ -22,6 +22,7 @@ from sqlglot.benchbox.engine_rewrites import (
     ignore_nulls_to_array_agg,
     ignore_nulls_to_running_group_max,
     lowercase_identifiers,
+    prejoin_distinct_range_lookups,
     range_windows_to_self_join,
     strftime_to_date_parts,
     to_timestamp_text_to_cast,
@@ -918,6 +919,49 @@ class TestPostgresTpcdiRewritesOnDuckDB(unittest.TestCase):
             "SELECT * EXCLUDE (s, k), t.* EXCLUDE (g, h, x) FROM t",
             lambda tree: expand_star_exclude(tree, {"t": ["g", "h", "x", "s", "k"]}),
         )
+
+
+@requires_engine("duckdb")
+class TestPrejoinDistinctRangeLookupsOnDuckDB(unittest.TestCase):
+    SETUP = (
+        "CREATE TABLE raw (id INT, k VARCHAR, st VARCHAR, ts TIMESTAMP)",
+        "INSERT INTO raw VALUES (1, 'a', 'x', '2020-01-01 00:00'), (2, 'a', 'x', '2020-01-01 23:59'), "
+        "(2, 'a', 'x', '2020-01-01 23:59'), (3, 'a', 'x', '2020-02-01 12:00'), (4, 'b', 'x', '2020-01-15 00:00'), "
+        "(5, NULL, 'x', '2020-01-15 00:00'), (6, 'a', 'x', NULL), (7, 'none', 'x', '2020-01-15 00:00'), "
+        "(8, 'a', 'missing', '2020-01-15 00:00'), (9, 'a', 'x', '2019-12-31 00:00')",
+        "CREATE TABLE status (id VARCHAR, name VARCHAR)",
+        "INSERT INTO status VALUES ('x', 'Done')",
+        "CREATE TABLE security (sk INT, company INT, symbol VARCHAR, lo DATE, hi DATE)",
+        "INSERT INTO security VALUES (1, 10, 'a', '2020-01-01', '2020-02-01'), "
+        "(2, 20, 'a', '2020-02-01', '9999-12-31'), (3, 30, 'a', '2020-01-01', '2020-03-01'), "
+        "(3, 30, 'a', '2020-01-01', '2020-03-01'), (4, 40, 'b', NULL, '9999-12-31'), "
+        "(5, 50, 'b', '2020-01-01', NULL), (6, 60, NULL, '2000-01-01', '9999-12-31')",
+    )
+    QUERY = (
+        "WITH history AS (SELECT id, min(ts) AS create_ts FROM raw GROUP BY id), "
+        "trades AS (SELECT t.*, h.create_ts FROM raw AS t JOIN history AS h ON h.id = t.id) "
+        "SELECT t.id, st.name, s.sk, s.company, s.symbol FROM trades AS t "
+        "JOIN status AS st ON st.id = t.st "
+        "JOIN security AS s ON s.symbol = t.k AND CAST(t.create_ts AS DATE) >= s.lo "
+        "AND CAST(t.create_ts AS DATE) < s.hi"
+    )
+
+    def test_rows_columns_and_types_match(self):
+        rewritten = prejoin_distinct_range_lookups(
+            sqlglot.parse_one(self.QUERY, read="duckdb"), ["security"]
+        ).sql("duckdb")
+        self.assertIn("__bb_lookup", rewritten)
+        with engines.connect("duckdb") as duck:
+            for statement in self.SETUP:
+                duck.execute(statement)
+            expected = sorted(duck.execute(self.QUERY), key=sort_key)
+            self.assertEqual(sorted(duck.execute(rewritten), key=sort_key), expected)
+            self.assertEqual(
+                duck.execute(f"DESCRIBE {rewritten}"), duck.execute(f"DESCRIBE {self.QUERY}")
+            )
+        self.assertEqual(sum(row[0] == 1 for row in expected), 3)
+        self.assertEqual(sum(row[0] == 2 for row in expected), 6)
+        self.assertEqual({row[0] for row in expected}, {1, 2, 3})
 
 
 @requires_engine("chdb")
