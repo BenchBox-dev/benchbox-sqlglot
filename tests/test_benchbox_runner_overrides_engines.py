@@ -17,6 +17,7 @@ import sqlglot
 from sqlglot.benchbox.compat import inline_order_by_aliases
 from sqlglot.benchbox.engine_rewrites import (
     alias_qualified_projections,
+    datafusion_refund_ranks,
     decimal_division_to_double,
     decimal_zero_literals,
     exact_sales_totals,
@@ -260,6 +261,33 @@ class TestQ90OnDuckDB(unittest.TestCase):
                     engines.execute("duckdb", with_data(prefix, q90_rewritten("duckdb")))
                 )
                 self.assertEqual(rows, expected)
+
+
+@requires_engine("datafusion")
+class TestRefundRanksOnDataFusion(unittest.TestCase):
+    def test_adjacent_refund_rates_and_ties(self):
+        for alias, high, low in (
+            ("return_ratio", "99999999999", "99999999998"),
+            ("currency_ratio", "99999999999.99", "99999999999.98"),
+        ):
+            with self.subTest(alias=alias):
+                step = "1" if alias == "return_ratio" else "0.01"
+                query = sqlglot.parse_one(
+                    f"""
+                    WITH facts(item, paid) AS (
+                        VALUES (1, '{high}'), (2, '{low}'), (3, '{low}')
+                    ), ratios AS (
+                        SELECT item,
+                            CAST(SUM(CAST(paid AS DECIMAL(15, 2)) - CAST('{step}' AS DECIMAL(3, 2))) AS DECIMAL(15, 4))
+                            / CAST(SUM(CAST(paid AS DECIMAL(15, 2))) AS DECIMAL(15, 4)) AS {alias}
+                        FROM facts GROUP BY item
+                    )
+                    SELECT item, RANK() OVER (ORDER BY {alias}) FROM ratios ORDER BY item
+                    """,
+                    read="datafusion",
+                )
+                sql = datafusion_refund_ranks(query).sql("datafusion")
+                self.assertEqual(engines.execute("datafusion", sql), [(1, 3), (2, 1), (3, 1)])
 
 
 def months(first_sk, *year_month):
