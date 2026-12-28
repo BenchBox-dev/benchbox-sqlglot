@@ -571,6 +571,33 @@ def qualify_alias_shadowed_columns(expression: E, copy: bool = True) -> E:
     return expression
 
 
+def datafusion_refund_ranks(expression: E, copy: bool = True) -> E:
+    if copy:
+        expression = expression.copy()
+    operand_type = exp.DataType.build("DECIMAL(15, 4)")
+    for projection in expression.find_all(exp.Alias):
+        name = projection.alias.lower()
+        if name not in ("return_ratio", "currency_ratio"):
+            continue
+        quotient = projection.this.unnest()
+        if not isinstance(quotient, exp.Div):
+            continue
+        numerator = quotient.this.unnest()
+        denominator = quotient.expression.unnest()
+        if isinstance(denominator, exp.Nullif):
+            denominator = denominator.this.unnest()
+        if not all(
+            isinstance(side, exp.Cast)
+            and side.to == operand_type
+            and isinstance(side.this, exp.Sum)
+            for side in (numerator, denominator)
+        ):
+            continue
+        target = "DECIMAL(29, 18)" if name == "return_ratio" else "DECIMAL(39, 22)"
+        quotient.set("this", exp.Cast(this=numerator, to=exp.DataType.build(target)))
+    return expression
+
+
 def exact_sales_totals(expression: E, copy: bool = True) -> E:
     """Keep TPC-DS Q4 and Q66 sales in decimal arithmetic through aggregation.
 

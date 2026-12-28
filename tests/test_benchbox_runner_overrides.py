@@ -11,6 +11,7 @@ from sqlglot import exp
 from sqlglot.benchbox.compat import inline_order_by_aliases
 from sqlglot.benchbox.engine_rewrites import (
     alias_qualified_projections,
+    datafusion_refund_ranks,
     decimal_division_to_double,
     decimal_zero_literals,
     exact_sales_totals,
@@ -23,6 +24,32 @@ from tests.tpcds_queries import Q36, Q47, Q57, Q66, Q70, Q86, Q90
 
 def parse(sql, dialect="netezza"):
     return sqlglot.parse_one(sql, read=dialect)
+
+
+class TestDataFusionRefundRanks(unittest.TestCase):
+    def test_widen_only_after_the_original_cast_and_preserve_the_divisor(self):
+        numerator = "CAST(SUM(COALESCE(returned, 0)) AS DECIMAL(15, 4))"
+        denominator = "CAST(SUM(COALESCE(sold, 0)) AS DECIMAL(15, 4))"
+        for alias, target in (
+            ("return_ratio", "DECIMAL(29, 18)"),
+            ("currency_ratio", "DECIMAL(39, 22)"),
+        ):
+            for divisor in (denominator, f"NULLIF({denominator}, 0)"):
+                query = parse(f"SELECT ({numerator} / {divisor}) AS {alias} FROM t", "datafusion")
+                widened = datafusion_refund_ranks(query)
+                division = widened.find(exp.Div)
+                self.assertEqual(division.this.to, exp.DataType.build(target))
+                self.assertEqual(division.this.this, query.find(exp.Div).this)
+                self.assertEqual(division.expression, query.find(exp.Div).expression)
+                self.assertEqual(widened, datafusion_refund_ranks(widened))
+
+    def test_do_not_retype_unrelated_arithmetic(self):
+        query = parse(
+            "SELECT CAST(SUM(a) AS DECIMAL(15, 4)) / CAST(SUM(b) AS DECIMAL(15, 4)) AS other, "
+            "a / b AS return_ratio, "
+            "CAST(SUM(a) AS DECIMAL(16, 4)) / CAST(SUM(b) AS DECIMAL(15, 4)) AS currency_ratio FROM t"
+        )
+        self.assertEqual(query, datafusion_refund_ranks(query))
 
 
 class TestExactSalesTotals(unittest.TestCase):
