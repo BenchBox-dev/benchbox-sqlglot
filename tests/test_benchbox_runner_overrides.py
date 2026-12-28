@@ -46,18 +46,22 @@ class TestExactSalesTotals(unittest.TestCase):
             self.assertIsInstance(result.find(exp.Div).expression, exp.Nullif)
             self.assertIsNone(decimal_division_to_double(result).find(exp.Sum).find(exp.Cast))
 
-    def test_netezza_marks_the_final_ratio_for_typed_division(self):
-        query = exact_sales_totals(
-            parse(
-                "SELECT SUM(x.jan_sales / w_warehouse_sq_ft) AS jan_sales_per_sq_foot "
-                "FROM x GROUP BY w_warehouse_sq_ft"
-            )
+    def test_final_ratio_preserves_source_division_semantics(self):
+        sql = (
+            "SELECT SUM(x.jan_sales / w_warehouse_sq_ft) AS jan_sales_per_sq_foot "
+            "FROM x GROUP BY w_warehouse_sq_ft"
         )
-        for dialect, dtype in (("trino", "DOUBLE"), ("postgres", "DECIMAL")):
-            with self.subTest(dialect=dialect):
+        for source, target, dtype in (
+            ("netezza", "trino", "DOUBLE"),
+            ("netezza", "postgres", "DECIMAL"),
+            ("duckdb", "trino", "DOUBLE"),
+            ("duckdb", "postgres", "DOUBLE PRECISION"),
+        ):
+            with self.subTest(source=source, target=target):
+                query = exact_sales_totals(parse(sql, source))
                 self.assertIn(
                     f"CAST(SUM(x.jan_sales) AS {dtype}) / NULLIF(w_warehouse_sq_ft, 0)",
-                    query.sql(dialect),
+                    query.sql(target),
                 )
 
     def test_decimal_promotion_is_preserved_inside_the_total(self):

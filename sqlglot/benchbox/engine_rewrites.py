@@ -613,7 +613,7 @@ def exact_sales_totals(expression: E, copy: bool = True) -> E:
             quotient = exp.Div(
                 this=exp.Sum(this=term.this),
                 expression=exp.Nullif(this=divisor, expression=exp.Literal.number(0)),
-                typed=True,
+                typed=term.args.get("typed"),
             )
             quotient.meta.update(term.meta)
             projection.set("this", quotient)
