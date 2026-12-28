@@ -571,6 +571,45 @@ def qualify_alias_shadowed_columns(expression: E, copy: bool = True) -> E:
     return expression
 
 
+def exact_sales_totals(expression: E, copy: bool = True) -> E:
+    if copy:
+        expression = expression.copy()
+    for projection in expression.find_all(exp.Alias):
+        total = projection.this
+        if not isinstance(total, exp.Sum):
+            continue
+        term = total.this.unnest()
+        if not isinstance(term, exp.Div):
+            continue
+        divisor = term.expression.unnest()
+        name = projection.alias.lower()
+        if name == "year_total" and divisor == exp.Literal.number(2):
+            half = exp.cast(exp.Literal.string("0.5"), "DECIMAL(2, 1)")
+            term.replace(exp.Mul(this=term.this, expression=half))
+            continue
+        sales = term.this
+        if isinstance(sales, exp.Cast) and sales.to.this == exp.DType.DECIMAL:
+            sales = sales.this
+        if (
+            isinstance(sales, exp.Column)
+            and name == f"{sales.name.lower()}_per_sq_foot"
+            and isinstance(divisor, exp.Column)
+            and divisor.name.lower() in ("w_warehouse_sq_ft", "warehouse_w_warehouse_sq_ft")
+            and isinstance(projection.parent, exp.Select)
+            and (group := projection.parent.args.get("group"))
+            and divisor in group.expressions
+        ):
+            projection.set(
+                "this",
+                exp.Div(
+                    this=exp.Sum(this=term.this),
+                    expression=exp.Nullif(this=divisor, expression=exp.Literal.number(0)),
+                    typed=True,
+                ),
+            )
+    return expression
+
+
 def decimal_division_to_double(expression: E, copy: bool = True) -> E:
     """Divide as ``DOUBLE`` so ClickHouse keeps the fractional digits of a decimal quotient.
 
