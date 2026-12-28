@@ -13,6 +13,7 @@ from sqlglot.benchbox.engine_rewrites import (
     alias_qualified_projections,
     decimal_division_to_double,
     decimal_zero_literals,
+    exact_sales_totals,
     qualify_alias_shadowed_columns,
     use_nulls_for_rollups,
 )
@@ -22,6 +23,76 @@ from tests.tpcds_queries import Q36, Q47, Q57, Q66, Q70, Q86, Q90
 
 def parse(sql, dialect="netezza"):
     return sqlglot.parse_one(sql, read=dialect)
+
+
+class TestExactSalesTotals(unittest.TestCase):
+    def test_half_cents_do_not_pass_through_floating_point(self):
+        query = parse("SELECT SUM((((a - b) + c) / 2)) AS year_total FROM sales")
+        result = decimal_division_to_double(exact_sales_totals(query))
+        self.assertIsNotNone(query.find(exp.Div))
+        self.assertIsNone(result.find(exp.Div))
+        self.assertEqual(result.find(exp.Cast).to, exp.DataType.build("DECIMAL(2, 1)"))
+        self.assertIsInstance(result.find(exp.Mul).this.unnest(), exp.Add)
+
+    def test_area_is_constant_within_each_sales_total(self):
+        for area in ("w_warehouse_sq_ft", "warehouse_w_warehouse_sq_ft"):
+            sql = f"SELECT SUM(x.jan_sales / {area}) AS jan_sales_per_sq_foot FROM x"
+            original = parse(sql)
+            self.assertEqual(exact_sales_totals(original), original)
+            query = parse(f"{sql} GROUP BY {area}")
+            result = exact_sales_totals(query)
+            self.assertEqual(result, exact_sales_totals(result))
+            self.assertIsInstance(result.find(exp.Div).this, exp.Sum)
+            self.assertIsInstance(result.find(exp.Div).expression, exp.Nullif)
+            self.assertIsNone(decimal_division_to_double(result).find(exp.Sum).find(exp.Cast))
+
+    def test_final_ratio_preserves_source_division_semantics(self):
+        sql = (
+            "SELECT SUM(x.jan_sales / w_warehouse_sq_ft) AS jan_sales_per_sq_foot "
+            "FROM x GROUP BY w_warehouse_sq_ft"
+        )
+        for source, target, dtype in (
+            ("netezza", "trino", "DOUBLE"),
+            ("netezza", "postgres", "DECIMAL"),
+            ("duckdb", "trino", "DOUBLE"),
+            ("duckdb", "postgres", "DOUBLE PRECISION"),
+        ):
+            with self.subTest(source=source, target=target):
+                query = exact_sales_totals(parse(sql, source))
+                self.assertIn(
+                    f"CAST(SUM(x.jan_sales) AS {dtype}) / NULLIF(w_warehouse_sq_ft, 0)",
+                    query.sql(target),
+                )
+
+    def test_decimal_promotion_is_preserved_inside_the_total(self):
+        tree = parse(
+            "SELECT SUM(CAST(jan_sales AS DECIMAL) / w_warehouse_sq_ft) AS jan_sales_per_sq_foot "
+            "FROM x GROUP BY w_warehouse_sq_ft",
+            "postgres",
+        )
+        total = decimal_division_to_double(exact_sales_totals(tree)).find(exp.Sum)
+        self.assertIsInstance(total.this, exp.Cast)
+        self.assertEqual(total.this.to.this, exp.DType.DECIMAL)
+
+    def test_explicit_float_and_rollup_are_not_decimal_sales_groups(self):
+        for sql in (
+            "SELECT SUM(CAST(a AS DOUBLE) / 2) AS year_total FROM x",
+            "SELECT SUM((a + CAST(b AS FLOAT)) / 2) AS year_total FROM x",
+            (
+                "SELECT SUM(jan_sales / w_warehouse_sq_ft) AS jan_sales_per_sq_foot "
+                "FROM x GROUP BY w_warehouse_sq_ft WITH ROLLUP"
+            ),
+        ):
+            with self.subTest(sql=sql):
+                tree = parse(sql, "mysql")
+                self.assertEqual(exact_sales_totals(tree), tree)
+
+    def test_other_quotients_keep_their_meaning(self):
+        query = parse(
+            "SELECT SUM(a / 2), SUM(a / b) AS year_total, SUM(a) / SUM(b), "
+            "SUM(a / b) AS a_per_sq_foot FROM x GROUP BY b"
+        )
+        self.assertEqual(exact_sales_totals(query), query)
 
 
 class TestNullifZeroDivisors(unittest.TestCase):

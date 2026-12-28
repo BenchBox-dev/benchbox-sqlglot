@@ -19,6 +19,7 @@ from sqlglot.benchbox.engine_rewrites import (
     alias_qualified_projections,
     decimal_division_to_double,
     decimal_zero_literals,
+    exact_sales_totals,
     qualify_alias_shadowed_columns,
     use_nulls_for_rollups,
 )
@@ -426,6 +427,25 @@ class TestWarehouseMonthlyQueryOnClickHouse(unittest.TestCase):
         self.assertEqual(
             comparable(engines.execute("chdb", with_data(prefix, rewritten))), reference
         )
+        exact = clickhouse_form(
+            Q66, exact_sales_totals, qualify_alias_shadowed_columns, decimal_division_to_double
+        )
+        self.assertEqual(comparable(engines.execute("chdb", with_data(prefix, exact))), reference)
+
+    def test_sales_cancellation_before_division(self):
+        query = (
+            "SELECT SUM(jan_sales / 2) AS year_total, "
+            "SUM(jan_sales / w_warehouse_sq_ft) AS jan_sales_per_sq_foot "
+            "FROM sales GROUP BY w_warehouse_sq_ft"
+        )
+        prefix = data(
+            sales="SELECT CAST('90071992547409.93' AS DECIMAL(16, 2)) AS jan_sales, "
+            "3 AS w_warehouse_sq_ft UNION ALL SELECT CAST('-90071992547409.92' AS DECIMAL(16, 2)), 3"
+        )
+        sql = clickhouse_form(query, exact_sales_totals, decimal_division_to_double)
+        ((half, ratio),) = engines.execute("chdb", with_data(prefix, sql))
+        self.assertEqual(Decimal(half), Decimal("0.005"))
+        self.assertAlmostEqual(float(ratio), 0.01 / 3)
 
 
 @requires_engine("duckdb")

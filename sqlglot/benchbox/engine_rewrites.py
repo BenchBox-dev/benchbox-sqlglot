@@ -571,6 +571,55 @@ def qualify_alias_shadowed_columns(expression: E, copy: bool = True) -> E:
     return expression
 
 
+def exact_sales_totals(expression: E, copy: bool = True) -> E:
+    """Keep TPC-DS Q4 and Q66 sales in decimal arithmetic through aggregation.
+
+    Opt in only for the standard and one-big-table queries with decimal sales. Q4
+    halves each amount exactly. Q66 divides once per warehouse area, returning
+    NULL for zero area. A final ratio may still use floating point.
+    """
+    if copy:
+        expression = expression.copy()
+    for projection in expression.find_all(exp.Alias):
+        total = projection.this
+        if not isinstance(total, exp.Sum):
+            continue
+        term = total.this.unnest()
+        if not isinstance(term, exp.Div):
+            continue
+        divisor = term.expression.unnest()
+        name = projection.alias.lower()
+        if name == "year_total" and divisor.is_int and divisor.this == "2":
+            if any(cast.to.this in _REAL_TYPES for cast in term.this.find_all(exp.Cast)):
+                continue
+            half = exp.cast(exp.Literal.string("0.5"), "DECIMAL(2, 1)")
+            term.replace(exp.Mul(this=term.this, expression=half))
+            continue
+        sales = term.this
+        if isinstance(sales, exp.Cast) and sales.to.this == exp.DType.DECIMAL:
+            sales = sales.this
+        if (
+            isinstance(sales, exp.Column)
+            and name == f"{sales.name.lower()}_per_sq_foot"
+            and isinstance(divisor, exp.Column)
+            and divisor.name.lower() in ("w_warehouse_sq_ft", "warehouse_w_warehouse_sq_ft")
+            and isinstance(projection.parent, exp.Select)
+            and (group := projection.parent.args.get("group"))
+            and divisor in group.expressions
+            and not any(
+                group.args.get(key) for key in ("rollup", "cube", "grouping_sets", "totals")
+            )
+        ):
+            quotient = exp.Div(
+                this=exp.Sum(this=term.this),
+                expression=exp.Nullif(this=divisor, expression=exp.Literal.number(0)),
+                typed=term.args.get("typed"),
+            )
+            quotient.meta.update(term.meta)
+            projection.set("this", quotient)
+    return expression
+
+
 def decimal_division_to_double(expression: E, copy: bool = True) -> E:
     """Divide as ``DOUBLE`` so ClickHouse keeps the fractional digits of a decimal quotient.
 
