@@ -572,6 +572,13 @@ def qualify_alias_shadowed_columns(expression: E, copy: bool = True) -> E:
 
 
 def datafusion_refund_ranks(expression: E, copy: bool = True) -> E:
+    """Preserve distinct TPC-DS Q49 ranks on DataFusion, including the one-big-table form.
+
+    Keep both original casts and their overflow checks. DECIMAL(15,4) admits
+    denominators below 10^11 units or 10^13 cents. Distinct ratios therefore
+    differ by more than 10^-22 or 10^-26 respectively. DataFusion adds four
+    fractional digits to the dividend's scale when dividing these decimals.
+    """
     if copy:
         expression = expression.copy()
     operand_type = exp.DataType.build("DECIMAL(15, 4)")
