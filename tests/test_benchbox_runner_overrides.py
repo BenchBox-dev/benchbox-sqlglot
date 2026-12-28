@@ -56,6 +56,19 @@ class TestExactSalesTotals(unittest.TestCase):
         self.assertIsInstance(total.this, exp.Cast)
         self.assertEqual(total.this.to.this, exp.DType.DECIMAL)
 
+    def test_explicit_float_and_rollup_are_not_decimal_sales_groups(self):
+        for sql in (
+            "SELECT SUM(CAST(a AS DOUBLE) / 2) AS year_total FROM x",
+            "SELECT SUM((a + CAST(b AS FLOAT)) / 2) AS year_total FROM x",
+            (
+                "SELECT SUM(jan_sales / w_warehouse_sq_ft) AS jan_sales_per_sq_foot "
+                "FROM x GROUP BY w_warehouse_sq_ft WITH ROLLUP"
+            ),
+        ):
+            with self.subTest(sql=sql):
+                tree = parse(sql, "mysql")
+                self.assertEqual(exact_sales_totals(tree), tree)
+
     def test_other_quotients_keep_their_meaning(self):
         query = parse(
             "SELECT SUM(a / 2), SUM(a / b) AS year_total, SUM(a) / SUM(b), "

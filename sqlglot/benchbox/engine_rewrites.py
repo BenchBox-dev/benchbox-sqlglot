@@ -572,6 +572,12 @@ def qualify_alias_shadowed_columns(expression: E, copy: bool = True) -> E:
 
 
 def exact_sales_totals(expression: E, copy: bool = True) -> E:
+    """Keep TPC-DS Q4 and Q66 sales in decimal arithmetic through aggregation.
+
+    Opt in only for the standard and one-big-table queries with decimal sales. Q4
+    halves each amount exactly. Q66 divides once per warehouse area, returning
+    NULL for zero area. A final ratio may still use floating point.
+    """
     if copy:
         expression = expression.copy()
     for projection in expression.find_all(exp.Alias):
@@ -583,7 +589,9 @@ def exact_sales_totals(expression: E, copy: bool = True) -> E:
             continue
         divisor = term.expression.unnest()
         name = projection.alias.lower()
-        if name == "year_total" and divisor == exp.Literal.number(2):
+        if name == "year_total" and divisor.is_int and divisor.this == "2":
+            if any(cast.to.this in _REAL_TYPES for cast in term.this.find_all(exp.Cast)):
+                continue
             half = exp.cast(exp.Literal.string("0.5"), "DECIMAL(2, 1)")
             term.replace(exp.Mul(this=term.this, expression=half))
             continue
@@ -598,6 +606,9 @@ def exact_sales_totals(expression: E, copy: bool = True) -> E:
             and isinstance(projection.parent, exp.Select)
             and (group := projection.parent.args.get("group"))
             and divisor in group.expressions
+            and not any(
+                group.args.get(key) for key in ("rollup", "cube", "grouping_sets", "totals")
+            )
         ):
             projection.set(
                 "this",
