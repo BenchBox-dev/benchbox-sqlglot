@@ -106,6 +106,15 @@ class TestDecimalOperations(QuestDBExecutionCase):
         sql = questdb_decimal_division(tree, lambda x: x.name == "price").sql("questdb")
         self.assertEqual(self.rows(sql), [(3,), (None,)])
 
+    def test_divide_by_a_fractional_literal_and_a_nested_real(self):
+        tree = sqlglot.parse_one(
+            "SELECT CAST(CAST(SUM(price) / 8.0 AS DECIMAL(15, 2)) AS VARCHAR), "
+            "MAX(price / (CAST(price AS DOUBLE) / 4)) FROM qx_money WHERE id = 4",
+            read="postgres",
+        )
+        sql = questdb_decimal_division(tree, lambda x: x.name == "price").sql("questdb")
+        self.assertEqual(self.rows(sql), [("0.25", 4.0)])
+
     def test_average_of_wide_products_and_statistical_inputs(self):
         tree = sqlglot.parse_one(
             "SELECT CAST(AVG(price * price) AS VARCHAR), STDDEV_SAMP(price), "
@@ -119,17 +128,16 @@ class TestDecimalOperations(QuestDBExecutionCase):
 
     def test_round_both_signs_and_reject_overflow(self):
         def update(factor):
-            tree = sqlglot.parse_one("UPDATE qx_money SET price = price * 1")
-            tree.find(exp.Mul).set("expression", exp.Literal.number(factor))
+            tree = sqlglot.parse_one(f"UPDATE qx_money SET price = price * {factor}")
             columns = {"qx_money": {"price": "DECIMAL(15, 2)"}}
             return questdb_decimal_assignments(tree, columns).sql("questdb")
 
-        self.rows(update("1.1m"))
+        self.rows(update("1.1"))
         self.assertEqual(
             self.rows("SELECT CAST(price AS VARCHAR) FROM qx_money ORDER BY id"),
             [("1.16",), ("-1.16",), (None,), ("2.20",)],
         )
-        self.assertIsNotNone(rejected(self.connection, update("10000000000000m")))
+        self.assertIsNotNone(rejected(self.connection, update("10000000000000.0")))
 
 
 class TestCommaJoins(QuestDBExecutionCase):

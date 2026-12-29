@@ -439,6 +439,38 @@ class TestQuestDBDecimalRewrites(unittest.TestCase):
             "CAST(price AS DOUBLE) / CAST(total AS DOUBLE), CAST(a AS DOUBLE) / b FROM t",
         )
 
+    def test_division_never_pairs_a_decimal_with_a_double(self):
+        for sql, expected in (
+            ("SUM(price) / 7.0", "CAST(SUM(price) AS DECIMAL(76, 18)) / 7.0m"),
+            ("1.5 / price", "CAST(1.5m AS DECIMAL(76, 18)) / price"),
+            ("price / (2.5 * 2)", "CAST(price AS DECIMAL(76, 18)) / (2.5m * 2)"),
+            ("price / 1e3", "CAST(price AS DOUBLE) / 1e3"),
+            ("price / STDDEV_SAMP(price)", "CAST(price AS DOUBLE) / STDDEV_SAMP(price)"),
+            (
+                "price / APPROX_PERCENTILE(rate, 0.5, 5)",
+                "CAST(price AS DOUBLE) / APPROX_PERCENTILE(rate, 0.5, 5)",
+            ),
+            ("price / rate", "CAST(price AS DOUBLE) / rate"),
+            ("rate / price", "rate / CAST(price AS DOUBLE)"),
+            ("price / (rate * 1.5)", "CAST(price AS DOUBLE) / (rate * 1.5)"),
+            (
+                "price / (CAST(total AS DOUBLE) / 3)",
+                "CAST(price AS DOUBLE) / (CAST(total AS DOUBLE) / 3)",
+            ),
+            (
+                "price / CASE WHEN rate > 1.5 THEN 2.5 ELSE total END",
+                "CAST(price AS DECIMAL(76, 18)) / CASE WHEN rate > 1.5 THEN 2.5m ELSE total END",
+            ),
+            ("rate / 7.0", "rate / 7.0"),
+        ):
+            with self.subTest(sql=sql):
+                result = questdb_decimal_division(
+                    parse_one(sql, read="postgres"),
+                    lambda x: x.name in {"price", "total"},
+                    is_double=lambda x: x.name == "rate",
+                )
+                self.assertEqual(result.sql("questdb"), expected)
+
     def test_only_double_statistics_convert_decimal_values_to_double(self):
         tree = parse_one(
             "SELECT AVG(total), SUM(total), STDDEV_SAMP(total), CORR(total, price), "
@@ -453,6 +485,31 @@ class TestQuestDBDecimalRewrites(unittest.TestCase):
             "APPROX_PERCENTILE(CAST(price AS DOUBLE), 0.5, 5), "
             "REGR_SLOPE(CAST(price AS DOUBLE), t), AVG(t) FROM sales",
         )
+
+    def test_fractional_literals_stay_decimal_in_aggregates_and_assignments(self):
+        aggregates = parse_one("SELECT AVG(price * 1.1), STDDEV_SAMP(price * 1.1)", read="questdb")
+        self.assertEqual(
+            questdb_decimal_aggregates(aggregates, lambda x: "price" in x.sql()).sql("questdb"),
+            "SELECT AVG(CAST(price * 1.1m AS DECIMAL(76, 18))), "
+            "STDDEV_SAMP(CAST(price * 1.1m AS DOUBLE))",
+        )
+        columns = {"t": {"price": "DECIMAL(15, 2)", "rate": "DOUBLE"}}
+        for value, expected in (
+            ("price * 1.1", "price * 1.1m"),
+            ("price * rate * 1.1", "price * rate * 1.1"),
+            (
+                "CASE WHEN rate > 1.5 THEN price * 1.1 ELSE price END",
+                "CASE WHEN rate > 1.5 THEN price * 1.1m ELSE price END",
+            ),
+        ):
+            with self.subTest(value=value):
+                result = questdb_decimal_assignments(
+                    parse_one(f"UPDATE t SET price = {value}"), columns
+                )
+                self.assertEqual(
+                    result.sql("questdb"),
+                    f"UPDATE t SET price = CAST(ROUND({expected}, 2) AS DECIMAL(15, 2))",
+                )
 
     def test_assignment_rounds_once_at_target_scale(self):
         tree = parse_one("UPDATE orders SET p = p * 2 + p / 3, q = q * 2 WHERE p = 1")
