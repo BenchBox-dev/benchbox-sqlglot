@@ -1,0 +1,125 @@
+diff --git a/sqlglot/parsers/athena.py b/sqlglot/parsers/athena.py
+index ba1a848c8..250d00ccd 100644
+--- a/sqlglot/parsers/athena.py
++++ b/sqlglot/parsers/athena.py
+@@ -16,6 +16,7 @@ if t.TYPE_CHECKING:
+ 
+ class AthenaTrinoParser(TrinoParser):
+     SUPPORTS_GROUP_BY_AUTO = False
++    DECIMAL_LITERAL_SETS_TYPE = False
+ 
+     STATEMENT_PARSERS = {
+         **TrinoParser.STATEMENT_PARSERS,
+diff --git a/sqlglot/parsers/dune.py b/sqlglot/parsers/dune.py
+index 62dada81f..608066947 100644
+--- a/sqlglot/parsers/dune.py
++++ b/sqlglot/parsers/dune.py
+@@ -4,4 +4,4 @@ from sqlglot.parsers.trino import TrinoParser
+ 
+ 
+ class DuneParser(TrinoParser):
+-    pass
++    DECIMAL_LITERAL_SETS_TYPE = False
+diff --git a/sqlglot/parsers/presto.py b/sqlglot/parsers/presto.py
+index f0599b6c9..4f6921f31 100644
+--- a/sqlglot/parsers/presto.py
++++ b/sqlglot/parsers/presto.py
+@@ -60,6 +60,7 @@ JODA_FIELD_RE = re.compile(r"ss\.SSS|([A-Za-z])\1*")
+ 
+ # A plain signed decimal, e.g. 6, -1.5 or +.5
+ INTERVAL_DECIMAL_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
++DECIMAL_LITERAL_RE = re.compile(r"[+-]?0*([0-9]*)(?:\.([0-9]*))?")
+ 
+ 
+ def _build_format_datetime(args: list) -> exp.Expr:
+@@ -104,6 +105,14 @@ class PrestoParser(parser.Parser):
+     ZONE_AWARE_TIMESTAMP_CONSTRUCTOR = True
+     AT_TIME_ZONE_READS_SESSION_ZONE = True
+ 
++    # Whether DECIMAL '1.10' takes its precision and scale from the text, i.e. DECIMAL(3, 2)
++    DECIMAL_LITERAL_SETS_TYPE = True
++
++    TYPE_LITERAL_PARSERS: t.ClassVar = {
++        **parser.Parser.TYPE_LITERAL_PARSERS,
++        exp.DType.DECIMAL: lambda self, this, to: self._parse_decimal_literal(this, to),
++    }
++
+     NO_PAREN_FUNCTIONS = {
+         **parser.Parser.NO_PAREN_FUNCTIONS,
+         TokenType.LOCALTIME: exp.Localtime,
+@@ -274,3 +283,25 @@ class PrestoParser(parser.Parser):
+             interval.set("this", literal)
+ 
+         return interval
++
++    def _parse_decimal_literal(self, this: exp.Expr, data_type: exp.DataType) -> exp.Cast:
++        if (
++            self.DECIMAL_LITERAL_SETS_TYPE
++            and not data_type.expressions
++            and isinstance(this, exp.Literal)
++            and this.is_string
++            and any(char.isdigit() for char in this.name)
++        ):
++            match = DECIMAL_LITERAL_RE.fullmatch(this.name)
++            if match:
++                scale = len(match.group(2) or "")
++                precision = max(len(match.group(1)) + scale, 1)
++                data_type.set(
++                    "expressions",
++                    [
++                        exp.DataTypeParam(this=exp.Literal.number(precision)),
++                        exp.DataTypeParam(this=exp.Literal.number(scale)),
++                    ],
++                )
++
++        return self.expression(exp.Cast(this=this, to=data_type))
+diff --git a/tests/dialects/test_presto.py b/tests/dialects/test_presto.py
+index ce85d1d9a..d722f4d64 100644
+--- a/tests/dialects/test_presto.py
++++ b/tests/dialects/test_presto.py
+@@ -18,6 +18,45 @@ class TestPresto(Validator):
+             write={"bigquery": "APPROX_QUANTILES(x, 2)[1]"},
+         )
+ 
++    def test_decimal_literal_type(self):
++        for literal, expected in (
++            ("1.1", "DECIMAL(2, 1)"),
++            ("1.10", "DECIMAL(3, 2)"),
++            ("-1.25", "DECIMAL(3, 2)"),
++            ("+7", "DECIMAL(1, 0)"),
++            ("0", "DECIMAL(1, 0)"),
++            ("000", "DECIMAL(1, 0)"),
++            ("0.05", "DECIMAL(2, 2)"),
++            ("007.50", "DECIMAL(3, 2)"),
++            (".5", "DECIMAL(1, 1)"),
++            ("5.", "DECIMAL(1, 0)"),
++            ("90071992547409.91", "DECIMAL(16, 2)"),
++            ("9" * 38, "DECIMAL(38, 0)"),
++            ("." + "9" * 38, "DECIMAL(38, 38)"),
++            # Not a plain decimal, so the engine decides
++            ("1_000.5", "DECIMAL"),
++            ("1e3", "DECIMAL"),
++            (".", "DECIMAL"),
++        ):
++            for dialect in ("presto", "trino"):
++                with self.subTest(f"{dialect}: {literal}"):
++                    self.assertEqual(
++                        parse_one(f"SELECT DECIMAL '{literal}'", read=dialect).sql(dialect),
++                        f"SELECT CAST('{literal}' AS {expected})",
++                    )
++
++            for dialect in ("athena", "dune"):
++                with self.subTest(f"{dialect}: {literal}"):
++                    self.assertEqual(
++                        parse_one(f"SELECT DECIMAL '{literal}'", read=dialect).sql(dialect),
++                        f"SELECT CAST('{literal}' AS DECIMAL)",
++                    )
++
++        # An explicit cast keeps its declared type, including the default scale of zero
++        self.validate_identity("CAST('1.1' AS DECIMAL)")
++        self.validate_identity("CAST('1.1' AS DECIMAL(10, 2))")
++        self.validate_identity("CAST(x AS DECIMAL)")
++
+     def test_temporal_precision(self):
+         message = "Presto only supports millisecond precision for temporal types"
+         for kind, value in (("TIMESTAMP", "2020-01-01 00:00:00"), ("TIME", "12:00:00")):
