@@ -11,6 +11,12 @@ import unittest
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.benchbox.engine_rewrites import (
+    questdb_decimal_aggregates,
+    questdb_decimal_assignments,
+    questdb_decimal_division,
+    questdb_decimal_in_filters,
+)
 from tests import engines
 from tests.engines import requires_engine
 
@@ -72,6 +78,58 @@ class QuestDBExecutionCase(unittest.TestCase):
         """Generate QuestDB SQL from PostgreSQL ``sql``, run it and return (sql, rows)."""
         generated = questdb_sql(sql, **kwargs)
         return generated, self.rows(generated)
+
+
+class TestDecimalOperations(QuestDBExecutionCase):
+    TABLES = {"qx_money": "(id INT, price DECIMAL(15,2))"}
+    ROWS = {"qx_money": "(1, 1.05m), (2, -1.05m), (3, NULL), (4, 2.00m)"}
+
+    def test_nullable_membership(self):
+        for condition, expected in (
+            ("price IN (1.05, NULL)", [(1,)]),
+            ("price NOT IN (1.05, NULL)", []),
+            ("price NOT IN (1.05, 2)", [(2,)]),
+            ("price IN (2, 2) OR price IN (NULL)", [(4,)]),
+            ("price IN (2) AND price IN (1, 2)", [(4,)]),
+        ):
+            with self.subTest(condition=condition):
+                tree = sqlglot.parse_one(f"SELECT id FROM qx_money WHERE {condition} ORDER BY id")
+                sql = questdb_decimal_in_filters(tree, {"price"}).sql("questdb")
+                self.assertEqual(self.rows(sql), expected)
+
+    def test_nested_ratio_does_not_round_through_double(self):
+        tree = sqlglot.parse_one(
+            "SELECT CAST(price / (price / 3) AS DECIMAL(15, 2)) FROM qx_money "
+            "WHERE id IN (1, 3) ORDER BY id",
+            read="duckdb",
+        )
+        sql = questdb_decimal_division(tree, lambda x: x.name == "price").sql("questdb")
+        self.assertEqual(self.rows(sql), [(3,), (None,)])
+
+    def test_average_of_wide_products_and_statistical_inputs(self):
+        tree = sqlglot.parse_one(
+            "SELECT CAST(AVG(price * price) AS VARCHAR), STDDEV_SAMP(price), "
+            "CORR(price, price), APPROX_PERCENTILE(price, 0.5, 5) FROM qx_money WHERE id > 2",
+            read="questdb",
+        )
+        sql = questdb_decimal_aggregates(
+            tree, lambda x: x.name == "price" or isinstance(x, exp.Mul)
+        ).sql("questdb")
+        self.assertEqual(self.rows(sql), [("4.000000000000000000", None, None, 2.0)])
+
+    def test_round_both_signs_and_reject_overflow(self):
+        def update(factor):
+            tree = sqlglot.parse_one("UPDATE qx_money SET price = price * 1")
+            tree.find(exp.Mul).set("expression", exp.Literal.number(factor))
+            columns = {"qx_money": {"price": "DECIMAL(15, 2)"}}
+            return questdb_decimal_assignments(tree, columns).sql("questdb")
+
+        self.rows(update("1.1m"))
+        self.assertEqual(
+            self.rows("SELECT CAST(price AS VARCHAR) FROM qx_money ORDER BY id"),
+            [("1.16",), ("-1.16",), (None,), ("2.20",)],
+        )
+        self.assertIsNotNone(rejected(self.connection, update("10000000000000m")))
 
 
 class TestCommaJoins(QuestDBExecutionCase):

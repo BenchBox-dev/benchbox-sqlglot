@@ -316,6 +316,7 @@ class QuestDBGenerator(DateLiteralPadding, PostgresGenerator):
     EXACT_DIVISION_TYPE = exp.DType.DOUBLE
     NULL_ORDERING_SUPPORTED: bool | None = None
     SUPPORTS_NULL_SORT_KEY_IN_WINDOW = False
+    TYPE_MAPPING = {**PostgresGenerator.TYPE_MAPPING, exp.DType.DOUBLE: "DOUBLE"}
 
     TRANSFORMS = {
         **PostgresGenerator.TRANSFORMS,

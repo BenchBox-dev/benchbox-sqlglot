@@ -715,6 +715,136 @@ def _decimal_scale(data_type: exp.DataType) -> int | None:
     return int(values[1].name)
 
 
+def questdb_decimal_in_filters(
+    expression: E, decimal_columns: t.Collection[str], copy: bool = True
+) -> E:
+    tree = expression.copy() if copy else expression
+    names = {name.lower() for name in decimal_columns}
+    for node in list(tree.find_all(exp.In)):
+        column = node.this
+        if not isinstance(column, exp.Column) or column.name.lower() not in names:
+            continue
+        if not node.expressions or not all(
+            value.is_number or isinstance(value, exp.Null) for value in node.expressions
+        ):
+            continue
+        target: exp.Expr = node
+        while isinstance(target.parent, exp.Paren):
+            target = target.parent
+        if isinstance(target.parent, exp.Not):
+            target = target.parent
+        negative = isinstance(target, exp.Not)
+        parent = target.parent
+        while isinstance(parent, (exp.Paren, exp.And, exp.Or)):
+            parent = parent.parent
+        if not isinstance(parent, exp.Where):
+            continue
+
+        numbers = [value for value in node.expressions if not isinstance(value, exp.Null)]
+        if not numbers or (negative and len(numbers) != len(node.expressions)):
+            target.replace(exp.false())
+            continue
+        comparisons = []
+        for value in numbers:
+            number = value.this if isinstance(value, exp.Neg) else value
+            if "." in number.name and not number.name.endswith("m"):
+                number.set("this", f"{number.name}m")
+            comparisons.append(exp.EQ(this=column.copy(), expression=value))
+        matches = exp.or_(*comparisons, copy=False)
+        if negative:
+            matches = exp.and_(
+                exp.not_(exp.Is(this=column.copy(), expression=exp.Null()), copy=False),
+                exp.not_(matches, copy=False),
+                copy=False,
+            )
+        target.replace(exp.Paren(this=matches))
+    return tree
+
+
+def questdb_decimal_division(
+    expression: E, is_decimal: t.Callable[[exp.Expr], bool], copy: bool = True
+) -> E:
+    tree = expression.copy() if copy else expression
+    for node in reversed(list(tree.find_all(exp.Div))):
+        left, right = node.this, node.expression
+        if not (is_decimal(left) or is_decimal(right)):
+            continue
+        if any(
+            isinstance(term.unnest(), exp.Cast) and term.unnest().to.this in _REAL_TYPES
+            for term in (left, right)
+        ):
+            for key, value in (("this", left), ("expression", right)):
+                if is_decimal(value):
+                    node.set(key, exp.cast(value, exp.DType.DOUBLE, copy=False))
+        elif not (isinstance(left, exp.Cast) and _decimal_scale(left.to) == 18):
+            node.set("this", exp.Cast(this=left, to=exp.DataType.build("DECIMAL(76, 18)")))
+        node.set("typed", True)
+    return tree
+
+
+_QUESTDB_DOUBLE_STATISTICS = (
+    exp.Stddev,
+    exp.StddevPop,
+    exp.StddevSamp,
+    exp.Variance,
+    exp.VariancePop,
+    exp.Corr,
+    exp.CovarPop,
+    exp.CovarSamp,
+    exp.RegrIntercept,
+    exp.RegrR2,
+    exp.RegrSlope,
+)
+
+
+def questdb_decimal_aggregates(
+    expression: E, is_decimal: t.Callable[[exp.Expr], bool], copy: bool = True
+) -> E:
+    tree = expression.copy() if copy else expression
+    for node in tree.find_all(exp.AggFunc, exp.Anonymous):
+        if isinstance(node, exp.Avg):
+            value = node.this
+            if is_decimal(value) and not (
+                isinstance(value, exp.Cast) and _decimal_scale(value.to) == 18
+            ):
+                node.set("this", exp.Cast(this=value, to=exp.DataType.build("DECIMAL(76, 18)")))
+        elif isinstance(node, _QUESTDB_DOUBLE_STATISTICS):
+            for key in ("this", "expression"):
+                arg = node.args.get(key)
+                if arg is not None and is_decimal(arg):
+                    node.set(key, exp.cast(arg, exp.DType.DOUBLE, copy=False))
+        elif isinstance(node, exp.Anonymous) and node.name.upper() == "APPROX_PERCENTILE":
+            if node.expressions and is_decimal(node.expressions[0]):
+                first = node.expressions[0]
+                node.set("expressions", exp.cast(first, exp.DType.DOUBLE, copy=False), index=0)
+    return tree
+
+
+def questdb_decimal_assignments(
+    expression: E, columns: t.Mapping[str, t.Mapping[str, str]], copy: bool = True
+) -> E:
+    tree = expression.copy() if copy else expression
+    if not isinstance(tree, exp.Update) or not isinstance(tree.this, exp.Table):
+        return tree
+    targets = columns.get(tree.this.name.lower())
+    if not targets:
+        return tree
+    for assignment in tree.expressions:
+        if not isinstance(assignment, exp.EQ) or not isinstance(assignment.this, exp.Column):
+            continue
+        name = assignment.this.name.lower()
+        if name not in targets:
+            continue
+        dtype = exp.DataType.build(targets[name])
+        scale = _decimal_scale(dtype)
+        value = assignment.expression
+        if scale is None or not isinstance(value.unnest(), (exp.Binary, exp.Case)):
+            continue
+        rounded = exp.Round(this=value, decimals=exp.Literal.number(scale))
+        assignment.set("expression", exp.Cast(this=rounded, to=dtype))
+    return tree
+
+
 def _scaled_integer(operand: exp.Expr, operand_scale: int, integer_type: exp.DataType) -> exp.Expr:
     if not isinstance(operand, (exp.Literal, exp.Column, exp.Paren, exp.Func)):
         operand = exp.paren(operand, copy=False)
