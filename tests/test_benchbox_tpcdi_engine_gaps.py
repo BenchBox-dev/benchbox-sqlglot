@@ -299,6 +299,28 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
             finally:
                 conn.execute(f"DROP TABLE {table}")
 
+    @engines.requires_engine("trino")
+    def test_decimal_string_literals_keep_their_type_on_trino(self):
+        literals = (
+            "1.1", "1.2", "1.10", "-1.25", "+7", "0", "000", "0.05", "007.50", ".5", "5.",
+            "90071992547409.91", "9" * 38, "." + "9" * 38,
+        )  # fmt: skip
+        values = "(VALUES (DECIMAL '1.1'), (DECIMAL '1.2'), (DECIMAL '1.1')) AS s(a)"
+        queries = [f"SELECT DECIMAL '{x}', TYPEOF(DECIMAL '{x}')" for x in literals]
+        queries += [
+            f"SELECT a, COUNT(*) FROM {values} GROUP BY a ORDER BY a",
+            f"SELECT DISTINCT a FROM {values} ORDER BY a",
+            "SELECT DECIMAL '1.1' AS a UNION SELECT DECIMAL '1.2' ORDER BY a",
+            "SELECT SUM(a) FROM (VALUES (DECIMAL '90071992547409.91'), (DECIMAL '0.02')) AS s(a)",
+            "SELECT CAST('1.6' AS DECIMAL), CAST('1.66' AS DECIMAL(10, 1))",
+        ]
+        with engines.connect("trino") as conn:
+            for query in queries:
+                with self.subTest(query):
+                    rendered = parse_one(query, read="trino").sql("trino")
+                    source = [tuple(row) for row in conn.execute(query)]
+                    self.assertEqual([tuple(row) for row in conn.execute(rendered)], source)
+
     def test_temporary_table_becomes_a_table(self):
         for dialect in ("trino", "presto"):
             with self.subTest(dialect):
