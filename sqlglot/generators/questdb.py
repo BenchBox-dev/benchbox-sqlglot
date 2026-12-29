@@ -320,6 +320,7 @@ class QuestDBGenerator(DateLiteralPadding, PostgresGenerator):
 
     TRANSFORMS = {
         **PostgresGenerator.TRANSFORMS,
+        exp.Round: lambda self, e: self.func("ROUND", e.this, e.args.get("decimals")),
         exp.Select: transforms.preprocess(
             [
                 transforms.eliminate_semi_and_anti_joins,

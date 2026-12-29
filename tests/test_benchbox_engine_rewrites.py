@@ -1,7 +1,7 @@
 import unittest
 
 import sqlglot
-from sqlglot import parse_one
+from sqlglot import exp, parse_one
 from sqlglot.benchbox.engine_rewrites import (
     add_derived_table_aliases,
     add_query_settings,
@@ -471,6 +471,27 @@ class TestQuestDBDecimalRewrites(unittest.TestCase):
                 )
                 self.assertEqual(result.sql("questdb"), expected)
 
+    def test_nested_quotients_keep_one_type_when_the_source_division_is_untyped(self):
+        for sql, expected in (
+            (
+                "rate / (price / total)",
+                "rate / CAST((CAST(price AS DECIMAL(76, 18)) / total) AS DOUBLE)",
+            ),
+            (
+                "1e0 / (price / 2.5)",
+                "1e0 / CAST((CAST(price AS DECIMAL(76, 18)) / 2.5m) AS DOUBLE)",
+            ),
+            ("price / (a / b)", "CAST(price AS DOUBLE) / (CAST(a AS DOUBLE) / b)"),
+            ("price / (a / 2.5)", "CAST(price AS DOUBLE) / (CAST(a AS DOUBLE) / 2.5)"),
+        ):
+            with self.subTest(sql=sql):
+                result = questdb_decimal_division(
+                    parse_one(sql, read="duckdb"),
+                    lambda x: isinstance(x, exp.Column) and x.name in {"price", "total"},
+                    is_double=lambda x: x.name == "rate",
+                )
+                self.assertEqual(result.sql("questdb"), expected)
+
     def test_only_double_statistics_convert_decimal_values_to_double(self):
         tree = parse_one(
             "SELECT AVG(total), SUM(total), STDDEV_SAMP(total), CORR(total, price), "
@@ -493,9 +514,18 @@ class TestQuestDBDecimalRewrites(unittest.TestCase):
             "SELECT AVG(CAST(price * 1.1m AS DECIMAL(76, 18))), "
             "STDDEV_SAMP(CAST(price * 1.1m AS DOUBLE))",
         )
+        quotients = parse_one("SELECT AVG(price / 2.5), STDDEV_SAMP(price / 2.5), AVG(price / 1e0)")
+        self.assertEqual(
+            questdb_decimal_aggregates(quotients, lambda x: "price" in x.sql()).sql("questdb"),
+            "SELECT AVG(CAST(CAST(price AS DECIMAL(76, 18)) / 2.5m AS DECIMAL(76, 18))), "
+            "STDDEV_SAMP(CAST(CAST(price AS DECIMAL(76, 18)) / 2.5m AS DOUBLE)), "
+            "AVG(CAST(price AS DOUBLE) / 1e0)",
+        )
         columns = {"t": {"price": "DECIMAL(15, 2)", "rate": "DOUBLE"}}
         for value, expected in (
             ("price * 1.1", "price * 1.1m"),
+            ("price / 2.5", "CAST(price AS DECIMAL(76, 18)) / 2.5m"),
+            ("price / rate", "CAST(price AS DOUBLE) / rate"),
             ("price * rate * 1.1", "price * rate * 1.1"),
             (
                 "CASE WHEN rate > 1.5 THEN price * 1.1 ELSE price END",
@@ -517,7 +547,8 @@ class TestQuestDBDecimalRewrites(unittest.TestCase):
         result = questdb_decimal_assignments(tree, columns)
         self.assertEqual(
             result.sql(),
-            "UPDATE orders SET p = CAST(ROUND(p * 2 + p / 3, 2) AS DECIMAL(15, 2)), q = q * 2 WHERE p = 1",
+            "UPDATE orders SET p = CAST(ROUND(p * 2 + CAST(p AS DECIMAL(76, 18)) / 3, 2) "
+            "AS DECIMAL(15, 2)), q = q * 2 WHERE p = 1",
         )
         self.assertEqual(questdb_decimal_assignments(result, columns), result)
         self.assertEqual(questdb_decimal_assignments(tree, {"other": columns["orders"]}), tree)

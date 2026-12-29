@@ -115,6 +115,26 @@ class TestDecimalOperations(QuestDBExecutionCase):
         sql = questdb_decimal_division(tree, lambda x: x.name == "price").sql("questdb")
         self.assertEqual(self.rows(sql), [("0.25", 4.0)])
 
+    def test_untyped_nested_quotients_run_with_one_type(self):
+        tree = sqlglot.parse_one(
+            "SELECT 1e0 / (price / 2.5), price / (id / 2) FROM qx_money WHERE id = 4",
+            read="duckdb",
+        )
+        sql = questdb_decimal_division(tree, lambda x: x.name == "price").sql("questdb")
+        self.assertEqual(self.rows(sql), [(1.25, 1.0)])
+
+    def test_round_a_double_once(self):
+        tree = sqlglot.parse_one("SELECT ROUND(CAST(1.0046 AS DOUBLE), 2)", read="postgres")
+        self.assertEqual(self.rows(tree.sql("questdb")), [(1.0,)])
+
+    def test_assign_an_untyped_quotient_by_a_fractional_literal(self):
+        tree = sqlglot.parse_one("UPDATE qx_money SET price = price / 2.5 WHERE id = 4")
+        columns = {"qx_money": {"price": "DECIMAL(15, 2)"}}
+        self.rows(questdb_decimal_assignments(tree, columns).sql("questdb"))
+        self.assertEqual(
+            self.rows("SELECT CAST(price AS VARCHAR) FROM qx_money WHERE id = 4"), [("0.80",)]
+        )
+
     def test_average_of_wide_products_and_statistical_inputs(self):
         tree = sqlglot.parse_one(
             "SELECT CAST(AVG(price * price) AS VARCHAR), STDDEV_SAMP(price), "
