@@ -461,6 +461,15 @@ class TestQuestDBDecimalRewrites(unittest.TestCase):
                 "price / CASE WHEN rate > 1.5 THEN 2.5 ELSE total END",
                 "CAST(price AS DECIMAL(76, 18)) / CASE WHEN rate > 1.5 THEN 2.5m ELSE total END",
             ),
+            (
+                "price / (a / 2.5)",
+                "CAST(price AS DECIMAL(76, 18)) / (CAST(a AS DECIMAL(76, 18)) / 2.5m)",
+            ),
+            (
+                "price / (1.0 / 3)",
+                "CAST(price AS DECIMAL(76, 18)) / (CAST(1.0m AS DECIMAL(76, 18)) / 3)",
+            ),
+            ("price / (a / 2)", "CAST(price AS DECIMAL(76, 18)) / (a / 2)"),
             ("rate / 7.0", "rate / 7.0"),
         ):
             with self.subTest(sql=sql):
@@ -540,6 +549,13 @@ class TestQuestDBDecimalRewrites(unittest.TestCase):
                     result.sql("questdb"),
                     f"UPDATE t SET price = CAST(ROUND({expected}, 2) AS DECIMAL(15, 2))",
                 )
+
+        typed = parse_one("UPDATE t SET price = price * (1.0 / 3)", read="postgres")
+        self.assertEqual(
+            questdb_decimal_assignments(typed, columns).sql("questdb"),
+            "UPDATE t SET price = CAST(ROUND(price * (CAST(1.0m AS DECIMAL(76, 18)) / 3), 2) "
+            "AS DECIMAL(15, 2))",
+        )
 
     def test_assignment_rounds_once_at_target_scale(self):
         tree = parse_one("UPDATE orders SET p = p * 2 + p / 3, q = q * 2 WHERE p = 1")

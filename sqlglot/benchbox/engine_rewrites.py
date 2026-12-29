@@ -779,16 +779,14 @@ _ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod)
 _SAME_TYPE_AS_INPUT = (exp.Abs, exp.Avg, exp.Max, exp.Min, exp.Neg, exp.Round, exp.Sum, exp.Window)
 
 
-def _arithmetic_values(node: exp.Expr) -> t.Iterator[exp.Expr]:
-    """Yield the values that decide the numeric type of ``node``, skipping conditions.
+def _arithmetic_inputs(node: exp.Expr) -> list[exp.Expr]:
+    """Return the operands that decide the numeric type of ``node``, skipping conditions.
 
-    An untyped quotient is a value of its own, because the generator makes its dividend ``DOUBLE``.
+    An untyped quotient has none, because the generator makes its dividend ``DOUBLE``.
     """
-    node = node.unnest()
     values: list[exp.Expr | None]
     if isinstance(node, exp.Div) and not node.args.get("typed"):
-        yield node
-        return
+        return []
     if isinstance(node, (*_ARITHMETIC, exp.Nullif)):
         values = [node.this, node.expression]
     elif isinstance(node, _SAME_TYPE_AS_INPUT):
@@ -803,11 +801,18 @@ def _arithmetic_values(node: exp.Expr) -> t.Iterator[exp.Expr]:
     elif isinstance(node, exp.If):
         values = [node.args.get("true"), node.args.get("false")]
     else:
+        return []
+    return [value.unnest() for value in values if value is not None]
+
+
+def _arithmetic_values(node: exp.Expr) -> t.Iterator[exp.Expr]:
+    """Yield the values at the bottom of the arithmetic in ``node``."""
+    node = node.unnest()
+    inputs = _arithmetic_inputs(node)
+    if not inputs:
         yield node
-        return
-    for value in values:
-        if value is not None:
-            yield from _arithmetic_values(value)
+    for value in inputs:
+        yield from _arithmetic_values(value)
 
 
 def _is_approx_percentile(node: exp.Expr) -> bool:
@@ -838,13 +843,37 @@ def _has_decimal_value(node: exp.Expr, is_decimal: t.Callable[[exp.Expr], bool])
     )
 
 
+def _is_fractional_literal(node: exp.Expr) -> bool:
+    return (
+        isinstance(node, exp.Literal)
+        and node.is_number
+        and "." in node.name
+        and "e" not in node.name.lower()
+    )
+
+
+def _widen_dividend(node: exp.Div) -> None:
+    left = node.this
+    if not (isinstance(left, exp.Cast) and _decimal_scale(left.to) == 18):
+        node.set("this", exp.Cast(this=left, to=exp.DataType.build("DECIMAL(76, 18)")))
+
+
 def _mark_decimal_literals(node: exp.Expr) -> None:
-    """Add QuestDB's ``m`` suffix, without which a fractional literal is a ``DOUBLE``."""
-    for value in _arithmetic_values(node):
-        if isinstance(value, exp.Literal) and value.is_number:
-            name = value.name
-            if "." in name and "e" not in name.lower() and not name.endswith("m"):
-                value.set("this", f"{name}m")
+    """Add QuestDB's ``m`` suffix, without which a fractional literal is a ``DOUBLE``.
+
+    A quotient that becomes decimal this way needs a wide dividend, or it keeps only the few
+    decimal places of its operands. A quotient of integers is left to truncate.
+    """
+    node = node.unnest()
+    inputs = _arithmetic_inputs(node)
+    if isinstance(node, exp.Div) and any(
+        _is_fractional_literal(value) for value in _arithmetic_values(node) if inputs
+    ):
+        _widen_dividend(node)
+    for value in inputs:
+        _mark_decimal_literals(value)
+    if _is_fractional_literal(node) and not node.name.endswith("m"):
+        node.set("this", f"{node.name}m")
 
 
 def questdb_decimal_division(
@@ -879,8 +908,7 @@ def questdb_decimal_division(
         else:
             _mark_decimal_literals(left)
             _mark_decimal_literals(right)
-            if not (isinstance(left, exp.Cast) and _decimal_scale(left.to) == 18):
-                node.set("this", exp.Cast(this=left, to=exp.DataType.build("DECIMAL(76, 18)")))
+            _widen_dividend(node)
         node.set("typed", True)
     return tree
 

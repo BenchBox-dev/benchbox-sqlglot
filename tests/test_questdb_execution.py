@@ -135,6 +135,24 @@ class TestDecimalOperations(QuestDBExecutionCase):
             self.rows("SELECT CAST(price AS VARCHAR) FROM qx_money WHERE id = 4"), [("0.80",)]
         )
 
+    def test_literal_quotients_inside_decimal_arithmetic_keep_their_precision(self):
+        ratio = sqlglot.parse_one(
+            "SELECT CAST(CAST(price / (id / 2.5) AS DECIMAL(15, 2)) AS VARCHAR) "
+            "FROM qx_money WHERE id = 4",
+            read="postgres",
+        )
+        sql = questdb_decimal_division(ratio, lambda x: x.name == "price").sql("questdb")
+        self.assertEqual(self.rows(sql), [("1.25",)])
+
+        update = sqlglot.parse_one(
+            "UPDATE qx_money SET price = price * (1.0 / 3) WHERE id = 4", read="postgres"
+        )
+        columns = {"qx_money": {"price": "DECIMAL(15, 2)"}}
+        self.rows(questdb_decimal_assignments(update, columns).sql("questdb"))
+        self.assertEqual(
+            self.rows("SELECT CAST(price AS VARCHAR) FROM qx_money WHERE id = 4"), [("0.67",)]
+        )
+
     def test_average_of_wide_products_and_statistical_inputs(self):
         tree = sqlglot.parse_one(
             "SELECT CAST(AVG(price * price) AS VARCHAR), STDDEV_SAMP(price), "
