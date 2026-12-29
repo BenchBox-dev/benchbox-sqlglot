@@ -34,6 +34,16 @@ class TestQuestDB(Validator):
             },
         )
 
+    def test_round_does_not_pass_through_the_three_place_default_decimal(self):
+        self.validate_all(
+            "SELECT ROUND(CAST(x AS DOUBLE), 2), ROUND(x) FROM t",
+            read={"postgres": "SELECT ROUND(CAST(x AS DOUBLE PRECISION), 2), ROUND(x) FROM t"},
+            write={
+                "postgres": "SELECT ROUND(CAST(CAST(x AS DOUBLE PRECISION) AS DECIMAL), 2), "
+                "ROUND(x) FROM t",
+            },
+        )
+
     def test_dialect_is_registered(self):
         dialect = Dialect.get_or_raise("questdb")
         self.assertEqual(type(dialect).__name__, "QuestDB")
