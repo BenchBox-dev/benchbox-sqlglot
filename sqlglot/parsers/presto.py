@@ -60,6 +60,7 @@ JODA_FIELD_RE = re.compile(r"ss\.SSS|([A-Za-z])\1*")
 
 # A plain signed decimal, e.g. 6, -1.5 or +.5
 INTERVAL_DECIMAL_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+DECIMAL_LITERAL_RE = re.compile(r"[+-]?0*([0-9]*)(?:\.([0-9]*))?")
 
 
 def _build_format_datetime(args: list) -> exp.Expr:
@@ -103,6 +104,14 @@ class PrestoParser(parser.Parser):
     VALUES_FOLLOWED_BY_PAREN = False
     ZONE_AWARE_TIMESTAMP_CONSTRUCTOR = True
     AT_TIME_ZONE_READS_SESSION_ZONE = True
+
+    # Whether DECIMAL '1.10' takes its precision and scale from the text, i.e. DECIMAL(3, 2)
+    DECIMAL_LITERAL_SETS_TYPE = True
+
+    TYPE_LITERAL_PARSERS: t.ClassVar = {
+        **parser.Parser.TYPE_LITERAL_PARSERS,
+        exp.DType.DECIMAL: lambda self, this, to: self._parse_decimal_literal(this, to),
+    }
 
     NO_PAREN_FUNCTIONS = {
         **parser.Parser.NO_PAREN_FUNCTIONS,
@@ -274,3 +283,25 @@ class PrestoParser(parser.Parser):
             interval.set("this", literal)
 
         return interval
+
+    def _parse_decimal_literal(self, this: exp.Expr, data_type: exp.DataType) -> exp.Cast:
+        if (
+            self.DECIMAL_LITERAL_SETS_TYPE
+            and not data_type.expressions
+            and isinstance(this, exp.Literal)
+            and this.is_string
+            and any(char.isdigit() for char in this.name)
+        ):
+            match = DECIMAL_LITERAL_RE.fullmatch(this.name)
+            if match:
+                scale = len(match.group(2) or "")
+                precision = max(len(match.group(1)) + scale, 1)
+                data_type.set(
+                    "expressions",
+                    [
+                        exp.DataTypeParam(this=exp.Literal.number(precision)),
+                        exp.DataTypeParam(this=exp.Literal.number(scale)),
+                    ],
+                )
+
+        return self.expression(exp.Cast(this=this, to=data_type))

@@ -16,6 +16,7 @@ if t.TYPE_CHECKING:
 
 class AthenaTrinoParser(TrinoParser):
     SUPPORTS_GROUP_BY_AUTO = False
+    DECIMAL_LITERAL_SETS_TYPE = False
 
     STATEMENT_PARSERS = {
         **TrinoParser.STATEMENT_PARSERS,

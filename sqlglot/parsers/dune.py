@@ -4,4 +4,4 @@ from sqlglot.parsers.trino import TrinoParser
 
 
 class DuneParser(TrinoParser):
-    pass
+    DECIMAL_LITERAL_SETS_TYPE = False

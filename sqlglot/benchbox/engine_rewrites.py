@@ -571,6 +571,89 @@ def qualify_alias_shadowed_columns(expression: E, copy: bool = True) -> E:
     return expression
 
 
+def datafusion_refund_ranks(expression: E, copy: bool = True) -> E:
+    """Preserve distinct TPC-DS Q49 ranks on DataFusion, including the one-big-table form.
+
+    Keep both original casts and their overflow checks. DECIMAL(15,4) admits
+    denominators below 10^11 units or 10^13 cents. Distinct ratios therefore
+    differ by more than 10^-22 or 10^-26 respectively. DataFusion adds four
+    fractional digits to the dividend's scale when dividing these decimals.
+    """
+    if copy:
+        expression = expression.copy()
+    operand_type = exp.DataType.build("DECIMAL(15, 4)")
+    for projection in expression.find_all(exp.Alias):
+        name = projection.alias.lower()
+        if name not in ("return_ratio", "currency_ratio"):
+            continue
+        quotient = projection.this.unnest()
+        if not isinstance(quotient, exp.Div):
+            continue
+        numerator = quotient.this.unnest()
+        denominator = quotient.expression.unnest()
+        if isinstance(denominator, exp.Nullif):
+            denominator = denominator.this.unnest()
+        if not all(
+            isinstance(side, exp.Cast)
+            and side.to == operand_type
+            and isinstance(side.this, exp.Sum)
+            for side in (numerator, denominator)
+        ):
+            continue
+        target = "DECIMAL(29, 18)" if name == "return_ratio" else "DECIMAL(39, 22)"
+        quotient.set("this", exp.Cast(this=numerator, to=exp.DataType.build(target)))
+    return expression
+
+
+def exact_sales_totals(expression: E, copy: bool = True) -> E:
+    """Keep TPC-DS Q4 and Q66 sales in decimal arithmetic through aggregation.
+
+    Opt in only for the standard and one-big-table queries with decimal sales. Q4
+    halves each amount exactly. Q66 divides once per warehouse area, returning
+    NULL for zero area. A final ratio may still use floating point.
+    """
+    if copy:
+        expression = expression.copy()
+    for projection in expression.find_all(exp.Alias):
+        total = projection.this
+        if not isinstance(total, exp.Sum):
+            continue
+        term = total.this.unnest()
+        if not isinstance(term, exp.Div):
+            continue
+        divisor = term.expression.unnest()
+        name = projection.alias.lower()
+        if name == "year_total" and divisor.is_int and divisor.this == "2":
+            if any(cast.to.this in _REAL_TYPES for cast in term.this.find_all(exp.Cast)):
+                continue
+            half = exp.cast(exp.Literal.string("0.5"), "DECIMAL(2, 1)")
+            term.replace(exp.Mul(this=term.this, expression=half))
+            continue
+        sales = term.this
+        if isinstance(sales, exp.Cast) and sales.to.this == exp.DType.DECIMAL:
+            sales = sales.this
+        if (
+            isinstance(sales, exp.Column)
+            and name == f"{sales.name.lower()}_per_sq_foot"
+            and isinstance(divisor, exp.Column)
+            and divisor.name.lower() in ("w_warehouse_sq_ft", "warehouse_w_warehouse_sq_ft")
+            and isinstance(projection.parent, exp.Select)
+            and (group := projection.parent.args.get("group"))
+            and divisor in group.expressions
+            and not any(
+                group.args.get(key) for key in ("rollup", "cube", "grouping_sets", "totals")
+            )
+        ):
+            quotient = exp.Div(
+                this=exp.Sum(this=term.this),
+                expression=exp.Nullif(this=divisor, expression=exp.Literal.number(0)),
+                typed=term.args.get("typed"),
+            )
+            quotient.meta.update(term.meta)
+            projection.set("this", quotient)
+    return expression
+
+
 def decimal_division_to_double(expression: E, copy: bool = True) -> E:
     """Divide as ``DOUBLE`` so ClickHouse keeps the fractional digits of a decimal quotient.
 
@@ -630,6 +713,281 @@ def _decimal_scale(data_type: exp.DataType) -> int | None:
     if len(values) != 2 or not all(isinstance(v, exp.Literal) and v.is_int for v in values):
         return None
     return int(values[1].name)
+
+
+def questdb_decimal_in_filters(
+    expression: E, decimal_columns: t.Collection[str], copy: bool = True
+) -> E:
+    tree = expression.copy() if copy else expression
+    names = {name.lower() for name in decimal_columns}
+    for node in list(tree.find_all(exp.In)):
+        column = node.this
+        if not isinstance(column, exp.Column) or column.name.lower() not in names:
+            continue
+        if not node.expressions or not all(
+            value.is_number or isinstance(value, exp.Null) for value in node.expressions
+        ):
+            continue
+        target: exp.Expr = node
+        while isinstance(target.parent, exp.Paren):
+            target = target.parent
+        if isinstance(target.parent, exp.Not):
+            target = target.parent
+        negative = isinstance(target, exp.Not)
+        parent = target.parent
+        while isinstance(parent, (exp.Paren, exp.And, exp.Or)):
+            parent = parent.parent
+        if not isinstance(parent, exp.Where):
+            continue
+
+        numbers = [value for value in node.expressions if not isinstance(value, exp.Null)]
+        if not numbers or (negative and len(numbers) != len(node.expressions)):
+            target.replace(exp.false())
+            continue
+        comparisons = []
+        for value in numbers:
+            number = value.this if isinstance(value, exp.Neg) else value
+            if "." in number.name and not number.name.endswith("m"):
+                number.set("this", f"{number.name}m")
+            comparisons.append(exp.EQ(this=column.copy(), expression=value))
+        matches = exp.or_(*comparisons, copy=False)
+        if negative:
+            matches = exp.and_(
+                exp.not_(exp.Is(this=column.copy(), expression=exp.Null()), copy=False),
+                exp.not_(matches, copy=False),
+                copy=False,
+            )
+        target.replace(exp.Paren(this=matches))
+    return tree
+
+
+_QUESTDB_DOUBLE_STATISTICS = (
+    exp.Stddev,
+    exp.StddevPop,
+    exp.StddevSamp,
+    exp.Variance,
+    exp.VariancePop,
+    exp.Corr,
+    exp.CovarPop,
+    exp.CovarSamp,
+    exp.RegrIntercept,
+    exp.RegrR2,
+    exp.RegrSlope,
+)
+_QUESTDB_DOUBLE_FUNCTIONS = (*_QUESTDB_DOUBLE_STATISTICS, exp.Exp, exp.Ln, exp.Pow, exp.Sqrt)
+_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod)
+_SAME_TYPE_AS_INPUT = (exp.Abs, exp.Avg, exp.Max, exp.Min, exp.Neg, exp.Round, exp.Sum, exp.Window)
+
+
+def _arithmetic_inputs(node: exp.Expr) -> list[exp.Expr]:
+    """Return the operands that decide the numeric type of ``node``, skipping conditions.
+
+    An untyped quotient has none, because the generator makes its dividend ``DOUBLE``.
+    """
+    values: list[exp.Expr | None]
+    if isinstance(node, exp.Div) and not node.args.get("typed"):
+        return []
+    if isinstance(node, (*_ARITHMETIC, exp.Nullif)):
+        values = [node.this, node.expression]
+    elif isinstance(node, _SAME_TYPE_AS_INPUT):
+        values = [node.this]
+    elif isinstance(node, exp.Coalesce):
+        values = [node.this, *node.expressions]
+    elif isinstance(node, exp.Case):
+        values = [
+            *(branch.args.get("true") for branch in node.args["ifs"]),
+            node.args.get("default"),
+        ]
+    elif isinstance(node, exp.If):
+        values = [node.args.get("true"), node.args.get("false")]
+    else:
+        return []
+    return [value.unnest() for value in values if value is not None]
+
+
+def _arithmetic_values(node: exp.Expr) -> t.Iterator[exp.Expr]:
+    """Yield the values at the bottom of the arithmetic in ``node``."""
+    node = node.unnest()
+    inputs = _arithmetic_inputs(node)
+    if not inputs:
+        yield node
+    for value in inputs:
+        yield from _arithmetic_values(value)
+
+
+def _is_approx_percentile(node: exp.Expr) -> bool:
+    return isinstance(node, exp.Anonymous) and node.name.upper() == "APPROX_PERCENTILE"
+
+
+def _is_questdb_double(node: exp.Expr, is_double: t.Callable[[exp.Expr], bool]) -> bool:
+    for value in _arithmetic_values(node):
+        if isinstance(value, exp.Cast):
+            if value.to.this in _REAL_TYPES:
+                return True
+        elif isinstance(value, exp.Literal):
+            if value.is_number and "e" in value.name.lower():
+                return True
+        elif (
+            isinstance(value, (*_QUESTDB_DOUBLE_FUNCTIONS, exp.Div))
+            or _is_approx_percentile(value)
+            or is_double(value)
+        ):
+            return True
+    return False
+
+
+def _has_decimal_value(node: exp.Expr, is_decimal: t.Callable[[exp.Expr], bool]) -> bool:
+    return is_decimal(node) or any(
+        is_decimal(value) or (isinstance(value, exp.Cast) and value.to.this == exp.DType.DECIMAL)
+        for value in _arithmetic_values(node)
+    )
+
+
+def _is_fractional_literal(node: exp.Expr) -> bool:
+    return (
+        isinstance(node, exp.Literal)
+        and node.is_number
+        and "." in node.name
+        and "e" not in node.name.lower()
+    )
+
+
+def _widen_dividend(node: exp.Div) -> None:
+    left = node.this
+    if not (isinstance(left, exp.Cast) and _decimal_scale(left.to) == 18):
+        node.set("this", exp.Cast(this=left, to=exp.DataType.build("DECIMAL(76, 18)")))
+
+
+def _mark_decimal_literals(node: exp.Expr) -> None:
+    """Add QuestDB's ``m`` suffix, without which a fractional literal is a ``DOUBLE``.
+
+    A quotient that becomes decimal this way needs a wide dividend, or it keeps only the few
+    decimal places of its operands. A quotient of integers is left to truncate.
+    """
+    node = node.unnest()
+    inputs = _arithmetic_inputs(node)
+    if isinstance(node, exp.Div) and any(
+        _is_fractional_literal(value) for value in _arithmetic_values(node) if inputs
+    ):
+        _widen_dividend(node)
+    for value in inputs:
+        _mark_decimal_literals(value)
+    if _is_fractional_literal(node) and not node.name.endswith("m"):
+        node.set("this", f"{node.name}m")
+
+
+def questdb_decimal_division(
+    expression: E,
+    is_decimal: t.Callable[[exp.Expr], bool],
+    copy: bool = True,
+    *,
+    is_double: t.Callable[[exp.Expr], bool] = lambda node: False,
+) -> E:
+    """Give both operands of a QuestDB decimal division one numeric type.
+
+    A quotient with a floating operand converts its decimal side to ``DOUBLE``. Any other quotient
+    stays decimal, so its fractional literals become decimal literals. A cast, a function that
+    returns ``DOUBLE``, an exponent literal and an untyped quotient without a decimal operand are
+    recognized as floating inside nested arithmetic. A column is floating only when ``is_double``
+    says so.
+    """
+    tree = expression.copy() if copy else expression
+    for node in reversed(list(tree.find_all(exp.Div))):
+        left, right = node.this, node.expression
+        floating = [_is_questdb_double(term, is_double) for term in (left, right)]
+        decimal = [
+            not real and _has_decimal_value(term, is_decimal)
+            for term, real in zip((left, right), floating)
+        ]
+        if not any(decimal):
+            continue
+        if any(floating):
+            for key, value, convert in zip(("this", "expression"), (left, right), decimal):
+                if convert:
+                    node.set(key, exp.cast(value, exp.DType.DOUBLE, copy=False))
+        else:
+            _mark_decimal_literals(left)
+            _mark_decimal_literals(right)
+            _widen_dividend(node)
+        node.set("typed", True)
+    return tree
+
+
+def _settle_decimal_arithmetic(
+    node: exp.Expr,
+    is_decimal: t.Callable[[exp.Expr], bool],
+    is_double: t.Callable[[exp.Expr], bool],
+) -> bool:
+    """Give the quotients and literals in ``node`` one type. Return whether it is a ``DOUBLE``."""
+    questdb_decimal_division(node, is_decimal, copy=False, is_double=is_double)
+    if _is_questdb_double(node, is_double):
+        return True
+    _mark_decimal_literals(node)
+    return False
+
+
+def questdb_decimal_aggregates(
+    expression: E,
+    is_decimal: t.Callable[[exp.Expr], bool],
+    copy: bool = True,
+    *,
+    is_double: t.Callable[[exp.Expr], bool] = lambda node: False,
+) -> E:
+    tree = expression.copy() if copy else expression
+    for node in tree.find_all(exp.AggFunc, exp.Anonymous):
+        if isinstance(node, exp.Avg):
+            value = node.this
+            if is_decimal(value) and not (
+                isinstance(value, exp.Cast) and _decimal_scale(value.to) == 18
+            ):
+                if not _settle_decimal_arithmetic(value, is_decimal, is_double):
+                    node.set("this", exp.Cast(this=value, to=exp.DataType.build("DECIMAL(76, 18)")))
+        elif isinstance(node, _QUESTDB_DOUBLE_STATISTICS):
+            for key in ("this", "expression"):
+                arg = node.args.get(key)
+                if arg is not None and is_decimal(arg):
+                    _settle_decimal_arithmetic(arg, is_decimal, is_double)
+                    node.set(key, exp.cast(arg, exp.DType.DOUBLE, copy=False))
+        elif _is_approx_percentile(node):
+            if node.expressions and is_decimal(node.expressions[0]):
+                first = node.expressions[0]
+                _settle_decimal_arithmetic(first, is_decimal, is_double)
+                node.set("expressions", exp.cast(first, exp.DType.DOUBLE, copy=False), index=0)
+    return tree
+
+
+def questdb_decimal_assignments(
+    expression: E, columns: t.Mapping[str, t.Mapping[str, str]], copy: bool = True
+) -> E:
+    tree = expression.copy() if copy else expression
+    if not isinstance(tree, exp.Update) or not isinstance(tree.this, exp.Table):
+        return tree
+    targets = columns.get(tree.this.name.lower())
+    if not targets:
+        return tree
+    types = {name: exp.DataType.build(kind).this for name, kind in targets.items()}
+
+    def is_decimal(node: exp.Expr) -> bool:
+        return isinstance(node, exp.Column) and types.get(node.name.lower()) == exp.DType.DECIMAL
+
+    def is_double(node: exp.Expr) -> bool:
+        return isinstance(node, exp.Column) and types.get(node.name.lower()) in _REAL_TYPES
+
+    for assignment in tree.expressions:
+        if not isinstance(assignment, exp.EQ) or not isinstance(assignment.this, exp.Column):
+            continue
+        name = assignment.this.name.lower()
+        if name not in targets:
+            continue
+        dtype = exp.DataType.build(targets[name])
+        scale = _decimal_scale(dtype)
+        value = assignment.expression
+        if scale is None or not isinstance(value.unnest(), (exp.Binary, exp.Case)):
+            continue
+        _settle_decimal_arithmetic(value, is_decimal, is_double)
+        rounded = exp.Round(this=value, decimals=exp.Literal.number(scale))
+        assignment.set("expression", exp.Cast(this=rounded, to=dtype))
+    return tree
 
 
 def _scaled_integer(operand: exp.Expr, operand_scale: int, integer_type: exp.DataType) -> exp.Expr:

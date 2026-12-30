@@ -51,7 +51,7 @@ class TestNetezza(Validator):
             "risingwave": "DECIMAL",
             "redshift": "DOUBLE PRECISION",
             "datafusion": "DOUBLE PRECISION",
-            "questdb": "DOUBLE PRECISION",
+            "questdb": "DOUBLE",
             "teradata": "DOUBLE PRECISION",
             "tsql": "FLOAT",
             "fabric": "FLOAT",
