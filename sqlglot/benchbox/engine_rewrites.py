@@ -19,6 +19,9 @@ from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import ErrorLevel
 from sqlglot.optimizer.scope import traverse_scope
 
+if t.TYPE_CHECKING:
+    from typing_extensions import TypeGuard
+
 E = t.TypeVar("E", bound=exp.Expr)
 
 
@@ -4261,7 +4264,7 @@ _UNREPEATABLE_NODES = (
 )
 
 
-def _is_plain_table(node: exp.Expr | None) -> t.TypeGuard[exp.Table]:
+def _is_plain_table(node: exp.Expr | None) -> TypeGuard[exp.Table]:
     if not isinstance(node, exp.Table) or not isinstance(node.this, exp.Identifier):
         return False
     alias = node.args.get("alias")
@@ -4393,7 +4396,7 @@ def _traced_type(
     return found[0] if len(found) == 1 else None
 
 
-def _column_of(node: exp.Expr, alias: str) -> t.TypeGuard[exp.Column]:
+def _column_of(node: exp.Expr, alias: str) -> TypeGuard[exp.Column]:
     return (
         isinstance(node, exp.Column)
         and isinstance(node.this, exp.Identifier)
@@ -4418,7 +4421,13 @@ def _range_lookup_keys(
     conditions: list[tuple[exp.Expr, str, int]] = []
     bounds: dict[type[exp.Expr], exp.Expr] = {}
     equalities = 0
-    mirrored = {exp.EQ: exp.EQ, exp.GTE: exp.LTE, exp.LT: exp.GT, exp.LTE: exp.GTE, exp.GT: exp.LT}
+    mirrored: dict[type[exp.Expr], type[exp.Expr]] = {
+        exp.EQ: exp.EQ,
+        exp.GTE: exp.LTE,
+        exp.LT: exp.GT,
+        exp.LTE: exp.GTE,
+        exp.GT: exp.LT,
+    }
     for conjunct in _conjuncts(on):
         operator = type(conjunct)
         if operator not in mirrored:
