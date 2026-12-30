@@ -558,9 +558,9 @@ def prices_source(prices):
     return (
         "WITH prices AS ("
         + " UNION ALL ".join(
-            f"SELECT CAST({literal(s)} AS VARCHAR(10)) AS s, CAST('{d}' AS DATE) AS d, "
+            f"SELECT CAST({literal(s)} AS VARCHAR(10)) AS s, CAST({literal(d)} AS DATE) AS d, "
             f"CAST({literal(h)} AS DECIMAL(8, 2)) AS h, CAST({literal(low)} AS DECIMAL(8, 2)) AS l, "
-            f"{int(s == 'NEW' or d >= '2004')} AS batch"
+            f"{int(s == 'NEW' or (d or '') >= '2004')} AS batch"
             for s, d, h, low in prices
         )
         + "), combined AS (SELECT s, d, h, l FROM prices WHERE batch = 1 "
@@ -662,6 +662,7 @@ class TestCalendarExtremesOnDuckDB(CalendarExtremes, unittest.TestCase):
                 for _ in range(90)
             ]
             prices += rng.sample(prices, 15)
+            prices += [(s, None, high, low) for s, _, high, low in rng.sample(prices, 15)]
             sql = prices_source(prices) + self.QUERY
             tree = sqlglot.parse_one(sql, read="duckdb")
             rewritten = year_window_extremes_to_month_joins(tree, {}).sql("duckdb")
@@ -671,7 +672,7 @@ class TestCalendarExtremesOnDuckDB(CalendarExtremes, unittest.TestCase):
                     sorted(tuple(map(str, row)) for row in engines.execute("duckdb", query))
                     for query in (sql, rewritten)
                 )
-                self.assertEqual(len(expected), 105)
+                self.assertEqual(len(expected), 120)
                 self.assertEqual(actual, expected)
 
     def test_quoted_names_survive_the_rewrite(self):
