@@ -18,6 +18,45 @@ class TestPresto(Validator):
             write={"bigquery": "APPROX_QUANTILES(x, 2)[1]"},
         )
 
+    def test_decimal_literal_type(self):
+        for literal, expected in (
+            ("1.1", "DECIMAL(2, 1)"),
+            ("1.10", "DECIMAL(3, 2)"),
+            ("-1.25", "DECIMAL(3, 2)"),
+            ("+7", "DECIMAL(1, 0)"),
+            ("0", "DECIMAL(1, 0)"),
+            ("000", "DECIMAL(1, 0)"),
+            ("0.05", "DECIMAL(2, 2)"),
+            ("007.50", "DECIMAL(3, 2)"),
+            (".5", "DECIMAL(1, 1)"),
+            ("5.", "DECIMAL(1, 0)"),
+            ("90071992547409.91", "DECIMAL(16, 2)"),
+            ("9" * 38, "DECIMAL(38, 0)"),
+            ("." + "9" * 38, "DECIMAL(38, 38)"),
+            # Not a plain decimal, so the engine decides
+            ("1_000.5", "DECIMAL"),
+            ("1e3", "DECIMAL"),
+            (".", "DECIMAL"),
+        ):
+            for dialect in ("presto", "trino"):
+                with self.subTest(f"{dialect}: {literal}"):
+                    self.assertEqual(
+                        parse_one(f"SELECT DECIMAL '{literal}'", read=dialect).sql(dialect),
+                        f"SELECT CAST('{literal}' AS {expected})",
+                    )
+
+            for dialect in ("athena", "dune"):
+                with self.subTest(f"{dialect}: {literal}"):
+                    self.assertEqual(
+                        parse_one(f"SELECT DECIMAL '{literal}'", read=dialect).sql(dialect),
+                        f"SELECT CAST('{literal}' AS DECIMAL)",
+                    )
+
+        # An explicit cast keeps its declared type, including the default scale of zero
+        self.validate_identity("CAST('1.1' AS DECIMAL)")
+        self.validate_identity("CAST('1.1' AS DECIMAL(10, 2))")
+        self.validate_identity("CAST(x AS DECIMAL)")
+
     def test_temporal_precision(self):
         message = "Presto only supports millisecond precision for temporal types"
         for kind, value in (("TIMESTAMP", "2020-01-01 00:00:00"), ("TIME", "12:00:00")):
