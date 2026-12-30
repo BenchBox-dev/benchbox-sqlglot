@@ -19,6 +19,7 @@ from sqlglot.benchbox.engine_rewrites import (
     cast_union_null_columns,
     clickhouse_statement_timestamp,
     correlated_exists_to_in,
+    databend_functions,
     decimal_zero_literals,
     distinct_driver_to_derived_table,
     exact_decimal_quotients,
@@ -617,9 +618,12 @@ class CalendarExtremes:
         "INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW)"
     )
 
+    def render(self, tree):
+        return tree.sql(self.DIALECT)
+
     def test_month_blocks_return_the_calendar_frame_extremes(self):
         tree = sqlglot.parse_one(self.SOURCE + self.QUERY, read="duckdb")
-        rewritten = year_window_extremes_to_month_joins(tree, {}).sql(self.DIALECT)
+        rewritten = self.render(year_window_extremes_to_month_joins(tree, {}))
         self.assertNotIn("RANGE", rewritten)
         self.assertNotIn("%", rewritten)
         expected, actual = (
@@ -706,6 +710,14 @@ class TestCalendarExtremesOnStarRocks(CalendarExtremes, unittest.TestCase):
 @requires_engine("doris")
 class TestCalendarExtremesOnDoris(CalendarExtremes, unittest.TestCase):
     ENGINE = DIALECT = "doris"
+
+
+@requires_engine("databend")
+class TestCalendarExtremesOnDatabend(CalendarExtremes, unittest.TestCase):
+    ENGINE = "databend"
+
+    def render(self, tree):
+        return databend_functions(tree).sql("snowflake")
 
 
 if __name__ == "__main__":
