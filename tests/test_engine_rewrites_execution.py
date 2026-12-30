@@ -554,6 +554,20 @@ def _key(column, sign):
     return f"CAST({column} * 100 AS BIGINT) * 100000000 {sign} DATE_DIFF('day', DATE '1800-01-01', CAST(d AS DATE))"
 
 
+def prices_source(prices):
+    return (
+        "WITH prices AS ("
+        + " UNION ALL ".join(
+            f"SELECT CAST({literal(s)} AS VARCHAR(10)) AS s, CAST('{d}' AS DATE) AS d, "
+            f"CAST({literal(h)} AS DECIMAL(8, 2)) AS h, CAST({literal(low)} AS DECIMAL(8, 2)) AS l, "
+            f"{int(s == 'NEW' or d >= '2004')} AS batch"
+            for s, d, h, low in prices
+        )
+        + "), combined AS (SELECT s, d, h, l FROM prices WHERE batch = 1 "
+        "UNION ALL SELECT s, d, h, l FROM prices WHERE batch = 0) "
+    )
+
+
 class CalendarExtremes:
     ENGINE = "duckdb"
     DIALECT = "duckdb"
@@ -594,17 +608,7 @@ class CalendarExtremes:
         ("DENSE", str(day), 1 + (day.toordinal() * 7) % 5, 1 + (day.toordinal() * 11) % 3)
         for day in (date(2007, 1, 1) + timedelta(days=step * 3) for step in range(260))
     ]
-    SOURCE = (
-        "WITH prices AS ("
-        + " UNION ALL ".join(
-            f"SELECT '{s}' AS s, CAST('{d}' AS DATE) AS d, "
-            f"CAST({literal(h)} AS DECIMAL(8, 2)) AS h, CAST({literal(low)} AS DECIMAL(8, 2)) AS l, "
-            f"{int(s == 'NEW' or d >= '2004')} AS batch"
-            for s, d, h, low in PRICES
-        )
-        + "), combined AS (SELECT s, d, h, l FROM prices WHERE batch = 1 "
-        "UNION ALL SELECT s, d, h, l FROM prices WHERE batch = 0) "
-    )
+    SOURCE = prices_source(PRICES)
     QUERY = (
         "SELECT s, d, MAX(h) OVER w AS hi, "
         f"ARG_MAX(CAST(d AS DATE), {_key('h', '-')}) OVER w AS hi_date, MIN(l) OVER w AS lo, "
@@ -641,6 +645,35 @@ class CalendarExtremes:
 
 @requires_engine("duckdb")
 class TestCalendarExtremesOnDuckDB(CalendarExtremes, unittest.TestCase):
+    def test_random_prices_with_nulls_ties_and_duplicate_days_match(self):
+        for seed in range(25):
+            rng = random.Random(seed)
+            prices = [
+                (
+                    rng.choice(["A", "B", None]),
+                    str(
+                        date(2003, 1, 1)
+                        + timedelta(days=rng.choice([0, 30, 58, 59, 365, 424]))
+                        + timedelta(days=rng.randrange(-3, 400))
+                    ),
+                    rng.choice([None, 1, 2, 3]),
+                    rng.choice([None, 1, 2, 3]),
+                )
+                for _ in range(90)
+            ]
+            prices += rng.sample(prices, 15)
+            sql = prices_source(prices) + self.QUERY
+            tree = sqlglot.parse_one(sql, read="duckdb")
+            rewritten = year_window_extremes_to_month_joins(tree, {}).sql("duckdb")
+            with self.subTest(seed=seed):
+                self.assertNotIn("RANGE", rewritten)
+                expected, actual = (
+                    sorted(tuple(map(str, row)) for row in engines.execute("duckdb", query))
+                    for query in (sql, rewritten)
+                )
+                self.assertEqual(len(expected), 105)
+                self.assertEqual(actual, expected)
+
     def test_quoted_names_survive_the_rewrite(self):
         sql = (
             self.SOURCE + 'SELECT s AS "order", d AS "Trade Date", MAX(h) OVER w AS "High Price" '
