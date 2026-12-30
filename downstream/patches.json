@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.41.0.9",
+  "version": "30.41.0.14",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.41.0",
@@ -1457,6 +1457,25 @@
       ],
       "reason": "Parser._parse_group stops after GROUP BY ALL at any key of QUERY_MODIFIER_PARSERS, so ClickHouse's SETTINGS and FORMAT end the clause instead of being read as grouping columns (`GROUP BY ALL SETTINGS x = 0` failed to parse). Without ALL, only QUERY_MODIFIER_TOKENS stop the list, so `GROUP BY settings` still groups by a column named settings. Recomputing QUERY_MODIFIER_TOKENS on the ClickHouse parser would have broken that. Tests round-trip GROUP BY ALL with SETTINGS, FORMAT, WITH TOTALS and LIMIT in ClickHouse, keep `settings` a column, and leave GROUP BY ALL unchanged in the default, DuckDB and PostgreSQL dialects.",
       "patch": "downstream/patches/clickhouse-group-by-all-modifiers.patch"
+    },
+    {
+      "id": "presto-decimal-literal-scale",
+      "source": "3ef2b888026e21a32085398664c773882a153264",
+      "status": "carried",
+      "upstream_state": "not_offered",
+      "upstream_reason": "Upstream renders DECIMAL '1.1' from Presto and Trino as CAST('1.1' AS DECIMAL), which has scale 0 there. No upstream issue exists yet, and the fix has not been reproduced on upstream's own parse, qualify and annotate path.",
+      "depends": [],
+      "paths": [
+        "sqlglot/parsers/athena.py",
+        "sqlglot/parsers/dune.py",
+        "sqlglot/parsers/presto.py",
+        "tests/dialects/test_presto.py"
+      ],
+      "tests": [
+        "tests.dialects.test_presto"
+      ],
+      "reason": "Presto and Trino take the precision and scale of DECIMAL '1.10' from its text: leading zeros do not count and trailing zeros do. The parser dropped both, so DECIMAL '1.1' and DECIMAL '1.2' became the same whole number in GROUP BY, DISTINCT, UNION and SUM. PrestoParser now writes them into the cast type through TYPE_LITERAL_PARSERS, which Trino inherits. Athena and Dune also inherit from Trino but opt out with DECIMAL_LITERAL_SETS_TYPE, because neither was run on a real engine. Explicit casts and text that is not a plain decimal keep their type. Tests cover signs, leading and trailing zeros, precision and scale 38, and the unchanged dialects.",
+      "patch": "downstream/patches/presto-decimal-literal-scale.patch"
     }
   ]
 }

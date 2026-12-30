@@ -1208,11 +1208,10 @@ class TestDecorrelationOnThreeEngines(unittest.TestCase):
         ):
             query = f"SELECT COALESCE(o.k, -1), o.v FROM o {join}WHERE o.f = 1 AND {' AND '.join(filters)}"
             results, rewritten = self.run_all(data, query, decorrelate_aggregate_scalar_subqueries)
-            # One key query per subquery, each with only the plain filter.
-            self.assertEqual(
-                rewritten.sql("postgres").count("(SELECT DISTINCT o.k AS k0 FROM o WHERE o.f = 1)"),
-                6 if join else 5,
-            )
+            # Each key query must retain the plain filter and account for an empty join.
+            guard = " AND EXISTS(SELECT 1 FROM t AS p)" if join else ""
+            keys = f"(SELECT DISTINCT o.k AS k0 FROM o WHERE o.f = 1{guard})"
+            self.assertEqual(rewritten.sql("postgres").count(keys), 6 if join else 5)
             self.assertNotIsInstance(results["original"], Exception)
             for name in ("duckdb", "datafusion", "chdb"):
                 with self.subTest(engine=name, join=bool(join)):

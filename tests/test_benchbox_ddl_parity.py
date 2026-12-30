@@ -140,7 +140,7 @@ class TestArraySizes(unittest.TestCase):
             ("athena", "ARRAY<DOUBLE>"),
             ("trino", "ARRAY(DOUBLE)"),
             ("bigquery", "ARRAY<FLOAT64>"),
-            ("questdb", "DOUBLE PRECISION[]"),
+            ("questdb", "DOUBLE[]"),
         ):
             with self.subTest(write=write):
                 self.assertEqual(

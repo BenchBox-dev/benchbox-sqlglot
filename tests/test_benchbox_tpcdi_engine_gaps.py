@@ -18,6 +18,7 @@ from sqlglot.benchbox.engine_rewrites import (
     insert_cte_inside_query,
     insert_select_cast_to_target,
     interval_range_frames_to_day_offsets,
+    lowercase_identifiers,
     materialize_filtered_source,
     range_windows_to_self_join,
     rebuild_table_keeping_definition,
@@ -35,7 +36,8 @@ from sqlglot.benchbox.engine_rewrites import (
     update_alias_removal,
     year_range_frames_to_numeric_key,
 )
-from sqlglot.benchbox.rewrites import update_to_rebuild
+from sqlglot.benchbox.rewrites import TABLE_COLUMN_ORDER, update_to_rebuild
+from sqlglot.errors import UnsupportedError
 from tests import engines
 
 AUDIT_COLUMNS = {
@@ -296,6 +298,28 @@ class TestTrinoAndPrestoRewrites(unittest.TestCase):
                         )
             finally:
                 conn.execute(f"DROP TABLE {table}")
+
+    @engines.requires_engine("trino")
+    def test_decimal_string_literals_keep_their_type_on_trino(self):
+        literals = (
+            "1.1", "1.2", "1.10", "-1.25", "+7", "0", "000", "0.05", "007.50", ".5", "5.",
+            "90071992547409.91", "9" * 38, "." + "9" * 38,
+        )  # fmt: skip
+        values = "(VALUES (DECIMAL '1.1'), (DECIMAL '1.2'), (DECIMAL '1.1')) AS s(a)"
+        queries = [f"SELECT DECIMAL '{x}', TYPEOF(DECIMAL '{x}')" for x in literals]
+        queries += [
+            f"SELECT a, COUNT(*) FROM {values} GROUP BY a ORDER BY a",
+            f"SELECT DISTINCT a FROM {values} ORDER BY a",
+            "SELECT DECIMAL '1.1' AS a UNION SELECT DECIMAL '1.2' ORDER BY a",
+            "SELECT SUM(a) FROM (VALUES (DECIMAL '90071992547409.91'), (DECIMAL '0.02')) AS s(a)",
+            "SELECT CAST('1.6' AS DECIMAL), CAST('1.66' AS DECIMAL(10, 1))",
+        ]
+        with engines.connect("trino") as conn:
+            for query in queries:
+                with self.subTest(query):
+                    rendered = parse_one(query, read="trino").sql("trino")
+                    source = [tuple(row) for row in conn.execute(query)]
+                    self.assertEqual([tuple(row) for row in conn.execute(rendered)], source)
 
     def test_temporary_table_becomes_a_table(self):
         for dialect in ("trino", "presto"):
@@ -2114,9 +2138,74 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
         self.assertEqual(exchange, "EXCHANGE TABLES t AND t__rebuilt")
         self.assertEqual(cleanup, "DROP TABLE t__rebuilt")
 
+    def test_a_with_before_the_create_moves_into_the_query(self):
+        insert = self.rewritten_create(
+            "WITH c AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS SELECT * FROM c"
+        )[2]
+        self.assertTrue(
+            insert.startswith("INSERT INTO t__rebuilt WITH c AS (SELECT * FROM t) SELECT"), insert
+        )
+        insert = self.rewritten_create(
+            "WITH RECURSIVE a AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS "
+            "WITH b AS (SELECT * FROM a) SELECT * FROM b"
+        )[2]
+        self.assertIn("WITH RECURSIVE a AS", insert)
+        self.assertIn(", b AS (SELECT * FROM a)", insert)
+        with self.assertRaisesRegex(ValueError, "both WITH clauses: a"):
+            self.rewritten_create(
+                "WITH a AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS "
+                "WITH a AS (SELECT * FROM t) SELECT * FROM a"
+            )
+
+    @staticmethod
+    def ordered(sql):
+        """A hand-written rebuild, marked as returning the table's columns in order."""
+        tree = parse_one(sql, read="duckdb")
+        tree.meta[TABLE_COLUMN_ORDER] = True
+        return tree
+
+    def rewritten_create(self, sql):
+        tree = self.ordered(sql)
+        return rebuild_table_keeping_definition(tree).sql("clickhouse").split("; ")
+
+    def test_a_self_read_of_unknown_column_order_is_refused(self):
+        for sql in (
+            "CREATE OR REPLACE TABLE t AS SELECT b, a FROM t",
+            "CREATE OR REPLACE TABLE t AS SELECT t.a, t.b FROM t",
+            "WITH c AS (SELECT * FROM t) CREATE OR REPLACE TABLE t AS SELECT * FROM c",
+        ):
+            with self.subTest(sql):
+                tree = parse_one(sql, read="duckdb")
+                before = tree.sql("duckdb")
+                with self.assertRaisesRegex(ValueError, "column order is unknown"):
+                    rebuild_table_keeping_definition(tree, copy=False)
+                self.assertEqual(tree.sql("duckdb"), before)
+
+    def test_the_mark_survives_a_copying_rewrite_in_between(self):
+        rebuilt = update_to_rebuild(parse_one(self.UPDATE, read="duckdb"), columns=self.COLUMNS)
+        renamed = lowercase_identifiers(rebuilt, patterns=[r"^.*$"])
+        self.assertIsNot(renamed, rebuilt)
+        statements = rebuild_table_keeping_definition(renamed).sql("clickhouse")
+        self.assertIn("EXCHANGE TABLES t AND t__rebuilt", statements)
+
+    def test_sql_clickhouse_cannot_express_is_an_error(self):
+        with self.assertRaisesRegex(UnsupportedError, "FOR UPDATE"):
+            self.rewritten_create("CREATE OR REPLACE TABLE t AS SELECT * FROM t FOR UPDATE")
+
+    def test_the_insert_follows_the_table_column_order(self):
+        rebuilt = update_to_rebuild(
+            parse_one("UPDATE t SET a = 'x' WHERE b = 'y'", read="duckdb"),
+            columns={"t": ["b", "id", "a"]},
+        )
+        self.assertEqual(rebuilt.expression.named_selects, ["b", "id", "a"])
+
     def test_other_statements_and_dialects_are_left_alone(self):
         for sql in (
             "CREATE OR REPLACE TABLE t AS SELECT 1 AS a",
+            "CREATE OR REPLACE TABLE t AS SELECT * FROM staging.t",
+            "CREATE OR REPLACE TABLE d.t AS SELECT * FROM t",
+            "CREATE OR REPLACE TABLE t AS WITH t AS (SELECT * FROM u) SELECT * FROM t",
+            "WITH t AS (SELECT * FROM u) CREATE OR REPLACE TABLE t AS SELECT * FROM t",
             "CREATE TABLE t AS SELECT * FROM t",
             "CREATE OR REPLACE TEMPORARY TABLE t AS SELECT * FROM t",
         ):
@@ -2125,6 +2214,67 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
                 self.assertIs(rebuild_table_keeping_definition(tree), tree)
         tree = parse_one("CREATE OR REPLACE TABLE t AS SELECT * FROM t", read="duckdb")
         self.assertIs(rebuild_table_keeping_definition(tree, dialect="duckdb"), tree)
+
+    @engines.requires_engine("chdb")
+    def test_a_moved_with_runs_on_chdb(self):
+        from chdb import session
+
+        chdb = session.Session()
+        try:
+
+            def rows(sql):
+                return str(chdb.query(sql, "TabSeparated")).strip().splitlines()
+
+            chdb.query("CREATE DATABASE w ENGINE = Atomic")
+            chdb.query("USE w")
+            chdb.query("CREATE TABLE t (id Int32) ENGINE = MergeTree ORDER BY id")
+            chdb.query("INSERT INTO t VALUES (1)")
+            definition = rows("SHOW CREATE TABLE t")
+            for sql, expected in (
+                (
+                    "WITH a AS (SELECT id FROM t) CREATE OR REPLACE TABLE t AS "
+                    "WITH b AS (SELECT id + 1 AS id FROM a) SELECT id FROM b",
+                    ["2"],
+                ),
+                (
+                    "WITH RECURSIVE r AS (SELECT id FROM t UNION ALL "
+                    "SELECT id + 1 FROM r WHERE id < 4) "
+                    "CREATE OR REPLACE TABLE t AS SELECT id FROM r",
+                    ["2", "3", "4"],
+                ),
+            ):
+                for statement in self.rewritten_create(sql):
+                    chdb.query(statement)
+                self.assertEqual(rows("SELECT id FROM t ORDER BY id"), expected)
+                self.assertEqual(rows("SHOW CREATE TABLE t"), definition)
+                self.assertEqual(rows("SHOW TABLES"), ["t"])
+        finally:
+            chdb.cleanup()
+
+    @engines.requires_engine("chdb")
+    def test_columns_of_one_type_keep_their_places_on_chdb(self):
+        from chdb import session
+
+        chdb = session.Session()
+        try:
+            chdb.query("CREATE DATABASE o ENGINE = Atomic")
+            chdb.query("USE o")
+            chdb.query(
+                "CREATE TABLE t (b String, id Int32, a String) ENGINE = MergeTree ORDER BY id"
+            )
+            chdb.query("INSERT INTO t VALUES ('y', 1, 'p'), ('z', 2, 'q')")
+            rebuilt = update_to_rebuild(
+                parse_one("UPDATE t SET a = 'x' WHERE b = 'y'", read="duckdb"),
+                columns={"t": ["b", "id", "a"]},
+            )
+            for statement in (
+                rebuild_table_keeping_definition(rebuilt).sql("clickhouse").split("; ")
+            ):
+                chdb.query(statement)
+            rows = str(chdb.query("SELECT b, id, a FROM t ORDER BY id", "TabSeparated"))
+            self.assertEqual(rows.strip().splitlines(), ["y\t1\tx", "z\t2\tq"])
+        finally:
+            chdb.cleanup()
 
     @engines.requires_engine("chdb")
     def test_column_types_survive_on_chdb(self):
