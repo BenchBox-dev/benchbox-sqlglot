@@ -679,6 +679,22 @@ class TestCalendarExtremesOnDuckDB(CalendarExtremes, unittest.TestCase):
                 self.assertEqual(len(expected), 120)
                 self.assertEqual(actual, expected)
 
+    def test_a_recursive_source_stays_recursive(self):
+        sql = (
+            "WITH RECURSIVE spine(d) AS (SELECT DATE '2001-01-31' UNION ALL "
+            "SELECT CAST(d + INTERVAL '10 days' AS DATE) FROM spine WHERE d < DATE '2003-12-31'), "
+            "combined AS (SELECT 'A' AS s, d, (DAYOFYEAR(d) * 7) % 5 AS h, "
+            "(DAYOFYEAR(d) * 11) % 3 AS l FROM spine) " + self.QUERY
+        )
+        rewritten = year_window_extremes_to_month_joins(sqlglot.parse_one(sql, read="duckdb"), {})
+        self.assertNotIn("RANGE", rewritten.sql("duckdb"))
+        expected, actual = (
+            sorted(tuple(map(str, row)) for row in engines.execute("duckdb", query))
+            for query in (sql, rewritten.sql("duckdb"))
+        )
+        self.assertGreater(len(expected), 100)
+        self.assertEqual(actual, expected)
+
     def test_quoted_names_survive_the_rewrite(self):
         sql = (
             self.SOURCE + 'SELECT s AS "order", d AS "Trade Date", MAX(h) OVER w AS "High Price" '

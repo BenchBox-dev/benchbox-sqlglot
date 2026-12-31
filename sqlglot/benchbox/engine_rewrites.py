@@ -1733,7 +1733,8 @@ def _month_join_select(
                         (edge_name, edge),
                     )
                 ),
-            ]
+            ],
+            recursive=with_.args.get("recursive") if with_ else None,
         ),
     )
     for key in list(select.args):
