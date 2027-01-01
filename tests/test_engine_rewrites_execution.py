@@ -8,15 +8,18 @@ and the chDB connection (one statement per call) needs no tables.
 
 import random
 import unittest
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 import sqlglot
 from sqlglot.benchbox.engine_rewrites import (
     add_derived_table_aliases,
     add_query_settings,
+    year_window_extremes_to_month_joins,
     cast_union_null_columns,
     clickhouse_statement_timestamp,
     correlated_exists_to_in,
+    databend_functions,
     decimal_zero_literals,
     distinct_driver_to_derived_table,
     exact_decimal_quotients,
@@ -546,6 +549,191 @@ class TestPostgresAuditRewritesKeepResults(unittest.TestCase):
         rewritten = cast_union_null_columns(sqlglot.parse_one(sql, read="duckdb"), {"b": "INT"})
         self.assertEqual(self.rows(rewritten.sql("duckdb")), self.rows(sql))
         self.assertEqual(self.rows(sql), [("a", None), ("b", None), ("c", 1)])
+
+
+def _key(column, sign):
+    return f"CAST({column} * 100 AS BIGINT) * 100000000 {sign} DATE_DIFF('day', DATE '1800-01-01', CAST(d AS DATE))"
+
+
+def prices_source(prices):
+    return (
+        "WITH prices AS ("
+        + " UNION ALL ".join(
+            f"SELECT CAST({literal(s)} AS VARCHAR(10)) AS s, CAST({literal(d)} AS DATE) AS d, "
+            f"CAST({literal(h)} AS DECIMAL(8, 2)) AS h, CAST({literal(low)} AS DECIMAL(8, 2)) AS l, "
+            f"{int(s == 'NEW' or (d or '') >= '2004')} AS batch"
+            for s, d, h, low in prices
+        )
+        + "), combined AS (SELECT s, d, h, l FROM prices WHERE batch = 1 "
+        "UNION ALL SELECT s, d, h, l FROM prices WHERE batch = 0) "
+    )
+
+
+class CalendarExtremes:
+    ENGINE = "duckdb"
+    DIALECT = "duckdb"
+
+    PRICES = [
+        ("TIE", "2001-01-05", 12, 2),
+        ("TIE", "2001-03-05", 12, 2),
+        ("TIE", "2001-06-05", 11, 3),
+        ("TIE", "2002-01-05", 10, 3),
+        ("TIE", "2002-01-06", 10, 3),
+        ("LEAP", "2019-02-28", 20, 1),
+        ("LEAP", "2019-03-01", 19, 2),
+        ("LEAP", "2020-02-28", 15, 5),
+        ("LEAP", "2020-02-29", 14, 6),
+        ("LEAP", "2021-02-28", 13, 7),
+        ("LEAP", "2021-03-01", 12, 8),
+        ("EDGE", "2003-01-14", 30, 1),
+        ("EDGE", "2003-01-15", 29, 2),
+        ("EDGE", "2003-01-31", 28, 3),
+        ("EDGE", "2004-01-14", 10, 9),
+        ("SHORT", "2005-03-01", 7, 4),
+        ("SHORT", "2005-03-02", 8, 5),
+        ("NULLS", "2000-05-01", None, None),
+        ("NULLS", "2000-05-02", 5, None),
+        ("NULLS", "2000-06-02", None, 4),
+        ("NULLS", "2002-07-01", None, None),
+        ("GAPS", "2000-01-31", 9, 1),
+        ("GAPS", "2002-12-31", 3, 6),
+        ("NEW", "2006-01-02", 4, 2),
+        ("MID", "2002-02-10", 50, 1),
+        ("MID", "2003-01-20", 1, 9),
+        ("OLD", "2000-01-02", 4, 2),
+        ("ANCIENT", "1750-01-01", 8, 2),
+        ("ANCIENT", "1750-06-01", 8, 2),
+        ("ANCIENT", "1799-12-31", 6, 1),
+        ("ANCIENT", "1800-01-01", 6, 1),
+    ] + [
+        ("DENSE", str(day), 1 + (day.toordinal() * 7) % 5, 1 + (day.toordinal() * 11) % 3)
+        for day in (date(2007, 1, 1) + timedelta(days=step * 3) for step in range(260))
+    ]
+    SOURCE = prices_source(PRICES)
+    QUERY = (
+        "SELECT s, d, MAX(h) OVER w AS hi, "
+        f"ARG_MAX(CAST(d AS DATE), {_key('h', '-')}) OVER w AS hi_date, MIN(l) OVER w AS lo, "
+        f"ARG_MIN(CAST(d AS DATE), {_key('l', '+')}) OVER w AS lo_date FROM combined "
+        "WINDOW w AS (PARTITION BY s ORDER BY CAST(d AS DATE) RANGE BETWEEN "
+        "INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW)"
+    )
+
+    def render(self, tree):
+        return tree.sql(self.DIALECT)
+
+    def test_month_blocks_return_the_calendar_frame_extremes(self):
+        tree = sqlglot.parse_one(self.SOURCE + self.QUERY, read="duckdb")
+        rewritten = self.render(year_window_extremes_to_month_joins(tree, {}))
+        self.assertNotIn("RANGE", rewritten)
+        self.assertNotIn("%", rewritten)
+        expected, actual = (
+            sorted(tuple(str(value) for value in row) for row in engines.execute(engine, sql))
+            for engine, sql in (
+                ("duckdb", self.SOURCE + self.QUERY),
+                (self.ENGINE, rewritten),
+            )
+        )
+        self.assertEqual(actual, expected)
+        by_row = {row[:2]: row[2:] for row in expected}
+        self.assertEqual(by_row[("TIE", "2001-03-05")][1], "2001-01-05")
+        self.assertEqual(by_row[("LEAP", "2020-02-28")][1], "2019-03-01")
+        self.assertEqual(by_row[("LEAP", "2021-02-28")][1], "2020-02-29")
+        self.assertEqual(by_row[("EDGE", "2004-01-14")][0], "29.00")
+        self.assertEqual(by_row[("MID", "2003-01-20")][0], "50.00")
+        self.assertEqual(
+            by_row[("GAPS", "2002-12-31")], ("3.00", "2002-12-31", "6.00", "2002-12-31")
+        )
+        self.assertEqual(by_row[("ANCIENT", "1750-06-01")][1], "1750-01-01")
+        self.assertEqual(by_row[("ANCIENT", "1800-01-01")][3], "1799-12-31")
+
+
+@requires_engine("duckdb")
+class TestCalendarExtremesOnDuckDB(CalendarExtremes, unittest.TestCase):
+    def test_random_prices_with_nulls_ties_and_duplicate_days_match(self):
+        for seed in range(25):
+            rng = random.Random(seed)
+            prices = [
+                (
+                    rng.choice(["A", "B", None]),
+                    str(
+                        date(2003, 1, 1)
+                        + timedelta(days=rng.choice([0, 30, 58, 59, 365, 424]))
+                        + timedelta(days=rng.randrange(-3, 400))
+                    ),
+                    rng.choice([None, 1, 2, 3]),
+                    rng.choice([None, 1, 2, 3]),
+                )
+                for _ in range(90)
+            ]
+            prices += rng.sample(prices, 15)
+            prices += [(s, None, high, low) for s, _, high, low in rng.sample(prices, 15)]
+            sql = prices_source(prices) + self.QUERY
+            tree = sqlglot.parse_one(sql, read="duckdb")
+            rewritten = year_window_extremes_to_month_joins(tree, {}).sql("duckdb")
+            with self.subTest(seed=seed):
+                self.assertNotIn("RANGE", rewritten)
+                expected, actual = (
+                    sorted(tuple(map(str, row)) for row in engines.execute("duckdb", query))
+                    for query in (sql, rewritten)
+                )
+                self.assertEqual(len(expected), 120)
+                self.assertEqual(actual, expected)
+
+    def test_a_recursive_source_stays_recursive(self):
+        sql = (
+            "WITH RECURSIVE spine(d) AS (SELECT DATE '2001-01-31' UNION ALL "
+            "SELECT CAST(d + INTERVAL '10 days' AS DATE) FROM spine WHERE d < DATE '2003-12-31'), "
+            "combined AS (SELECT 'A' AS s, d, (DAYOFYEAR(d) * 7) % 5 AS h, "
+            "(DAYOFYEAR(d) * 11) % 3 AS l FROM spine) " + self.QUERY
+        )
+        rewritten = year_window_extremes_to_month_joins(sqlglot.parse_one(sql, read="duckdb"), {})
+        self.assertNotIn("RANGE", rewritten.sql("duckdb"))
+        expected, actual = (
+            sorted(tuple(map(str, row)) for row in engines.execute("duckdb", query))
+            for query in (sql, rewritten.sql("duckdb"))
+        )
+        self.assertGreater(len(expected), 100)
+        self.assertEqual(actual, expected)
+
+    def test_quoted_names_survive_the_rewrite(self):
+        sql = (
+            self.SOURCE + 'SELECT s AS "order", d AS "Trade Date", MAX(h) OVER w AS "High Price" '
+            "FROM combined WINDOW w AS (PARTITION BY s ORDER BY CAST(d AS DATE) RANGE BETWEEN "
+            "INTERVAL '1 year -1 day' PRECEDING AND CURRENT ROW)"
+        )
+        rewritten = year_window_extremes_to_month_joins(sqlglot.parse_one(sql, read="duckdb"), {})
+        expected, actual = (
+            engines.execute("duckdb", f"DESCRIBE {query}")
+            for query in (sql, rewritten.sql("duckdb"))
+        )
+        self.assertEqual([row[0] for row in actual], [row[0] for row in expected])
+        self.assertEqual(
+            sorted(engines.execute("duckdb", rewritten.sql("duckdb")), key=str),
+            sorted(engines.execute("duckdb", sql), key=str),
+        )
+
+
+@requires_engine("postgres")
+class TestCalendarExtremesOnPostgres(CalendarExtremes, unittest.TestCase):
+    ENGINE = DIALECT = "postgres"
+
+
+@requires_engine("starrocks")
+class TestCalendarExtremesOnStarRocks(CalendarExtremes, unittest.TestCase):
+    ENGINE = DIALECT = "starrocks"
+
+
+@requires_engine("doris")
+class TestCalendarExtremesOnDoris(CalendarExtremes, unittest.TestCase):
+    ENGINE = DIALECT = "doris"
+
+
+@requires_engine("databend")
+class TestCalendarExtremesOnDatabend(CalendarExtremes, unittest.TestCase):
+    ENGINE = "databend"
+
+    def render(self, tree):
+        return databend_functions(tree).sql("snowflake")
 
 
 if __name__ == "__main__":
