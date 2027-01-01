@@ -109,6 +109,12 @@ class TestDecimalLiteralsToNumeric(Case):
             with self.subTest(number=number):
                 self.unchanged(f"SELECT {number}")
 
+    def test_sample_size_is_kept(self):
+        self.check(
+            "SELECT x * 0.5 FROM t TABLESAMPLE SYSTEM (0.1 PERCENT)",
+            "SELECT x * NUMERIC '0.5' FROM t TABLESAMPLE SYSTEM (0.1 PERCENT)",
+        )
+
     def test_approx_quantile_is_still_lowered(self):
         query = parse_one("SELECT APPROX_QUANTILE(x * 0.5, 0.95) FROM t", read="duckdb")
         self.assertEqual(
