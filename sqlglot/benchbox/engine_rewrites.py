@@ -1480,6 +1480,272 @@ def _calendar_preceding_frames(
             yield (spec, order.expressions[0], *parts)
 
 
+def year_window_extremes_to_month_joins(
+    expression: E,
+    columns: t.Mapping[str, t.Mapping[str, str]],
+    copy: bool = True,
+    partition_null_safe: bool = True,
+) -> E:
+    """Compute extremes over an "N years minus one day" ``RANGE`` frame with joins on whole months.
+
+    A ``SELECT`` over one table or CTE whose window functions are ``MAX``, ``MIN``, ``ARG_MAX`` or
+    ``ARG_MIN`` over one such frame, ordered by a ``DATE`` column, becomes a join of each row to
+    three extremes: the running one of the row's month, that of the whole months between and that of
+    the first month from the frame start on. Engines without calendar ``RANGE`` frames run it, and
+    nothing is joined row-to-row across a year as ``range_windows_to_self_join`` does.
+
+    ``ARG_MAX(d, key)`` and ``ARG_MIN(d, key)`` are rewritten only when ``d`` is the frame's order
+    column and ``key`` is ``x * n + DATE_DIFF('day', epoch, d)`` or ``x * n - DATE_DIFF(...)`` with an
+    ``x`` cast to an integer type, a literal date ``epoch`` and an integer ``n`` of at least ten
+    million, which exceeds twice any distance between two dates, so
+    the date is decoded from the extreme of ``key``, before or after ``epoch``. Other shapes are left
+    alone.
+
+    Args:
+        expression: the expression to rewrite.
+        columns: column types by table, used to require a ``DATE`` order key.
+        copy: rewrite a copy instead of mutating ``expression``.
+        partition_null_safe: match partition columns with ``IS NOT DISTINCT FROM``; pass False
+            when they are never NULL.
+
+    Returns:
+        The rewritten expression.
+    """
+    if copy:
+        expression = expression.copy()
+    types = {
+        table.lower(): {name.lower(): value for name, value in spec.items()}
+        for table, spec in columns.items()
+    }
+    years = {
+        id(spec): months // 12
+        for spec, order, months, days in _calendar_preceding_frames(expression)
+        if months > 0 and not months % 12 and days == -1 and _is_date(order.this, types)
+    }
+    selects = [
+        select
+        for select in expression.find_all(exp.Select)
+        if any(window.parent_select is select for window in select.find_all(exp.Window))
+    ]
+    for index, select in enumerate(selects):
+        _month_join_select(select, years, f"__m{index}", partition_null_safe)
+    return expression
+
+
+def _window_extreme(
+    select: exp.Select, window: exp.Window
+) -> tuple[exp.Window, str, exp.Expr, tuple[exp.Expr, str, int] | None] | None:
+    """``(frame definition, MAX or MIN, its argument, date decoding)`` of a rewritable window."""
+    definition = window
+    if window.alias and window.args.get("spec") is None:
+        named = {w.this.name.lower(): w for w in select.args.get("windows") or []}
+        if window.args.get("partition_by") or window.args.get("order"):
+            return None
+        definition = named.get(window.alias.lower(), window)
+    order, function = definition.args.get("order"), window.this
+    if definition.alias or order is None:
+        return None
+    if isinstance(function, (exp.Max, exp.Min)) and not function.expressions:
+        return definition, type(function).__name__.upper(), function.this, None
+    if not isinstance(function, (exp.ArgMax, exp.ArgMin)) or function.args.get("count"):
+        return None
+    date, key = order.expressions[0].this, function.expression
+    if function.this != date or not isinstance(key, (exp.Add, exp.Sub)):
+        return None
+    scaled, days = key.this, key.expression
+    if not (
+        isinstance(scaled, exp.Mul)
+        and isinstance(scaled.this, exp.Cast)
+        and scaled.this.to.this in exp.DataType.INTEGER_TYPES
+        and scaled.expression.is_int
+        and int(scaled.expression.name) >= 10_000_000
+        and isinstance(days, exp.DateDiff)
+        and days.text("unit").upper() == "DAY"
+        and days.this == date
+        and isinstance(days.expression, exp.Cast)
+        and isinstance(days.expression.this, exp.Literal)
+    ):
+        return None
+    sign = "" if isinstance(key, exp.Add) else "-"
+    decode = (days.expression, sign, int(scaled.expression.name))
+    return definition, "MAX" if isinstance(function, exp.ArgMax) else "MIN", key, decode
+
+
+def _decoded_date(key: str, epoch: exp.Expr, sign: str, modulus: int) -> exp.Expr:
+    """The date whose signed day count from ``epoch`` is the remainder of ``key`` nearest zero.
+
+    ``MOD`` is called by name because drivers with ``%s`` placeholders reject the operator.
+    """
+    half, divisor = modulus // 2, exp.Literal.number(modulus)
+
+    def mod(value: str) -> exp.Expr:
+        return exp.Anonymous(this="MOD", expressions=[exp.condition(value), divisor.copy()])
+
+    shifted = mod(f"{sign}({key}) + {half}")
+    days = exp.Sub(
+        this=exp.Anonymous(
+            this="MOD",
+            expressions=[exp.Add(this=shifted, expression=divisor.copy()), divisor.copy()],
+        ),
+        expression=exp.Literal.number(half),
+    )
+    added = exp.DateAdd(this=epoch.copy(), expression=exp.cast(days, "INT"), unit=exp.var("DAY"))
+    return exp.cast(added, "DATE")
+
+
+def _month_join_select(
+    select: exp.Select, years: dict[int, int], prefix: str, partition_null_safe: bool
+) -> None:
+    source = select.args.get("from_")
+    kept = ("expressions", "from_", "where", "windows", "with_")
+    if (
+        source is None
+        or not isinstance(source.this, exp.Table)
+        or any(value for arg, value in select.args.items() if arg not in kept)
+    ):
+        return
+    names: list[exp.Identifier] = []
+    outputs: list[exp.Identifier] = []
+    plain: list[exp.Expr] = []
+    extremes: list[tuple[int, str, exp.Expr, tuple[exp.Expr, str, int] | None]] = []
+    frames: dict[str, exp.Window] = {}
+    for position, item in enumerate(select.expressions):
+        if isinstance(item, exp.Alias):
+            name, body = item.args.get("alias"), item.this
+        else:
+            name, body = item.this if isinstance(item, exp.Column) else None, item
+        if not isinstance(name, exp.Identifier) or item.is_star:
+            return
+        outputs.append(name)
+        if not body.find(exp.Window):
+            names.append(name)
+            plain.append(exp.alias_(body.copy(), name.copy()))
+            continue
+        found = _window_extreme(select, body) if isinstance(body, exp.Window) else None
+        if found is None or id(found[0].args.get("spec")) not in years:
+            return
+        definition, kind, argument, decode = found
+        partition = definition.args.get("partition_by") or []
+        signature = [part.sql() for part in (*partition, definition.args["order"])]
+        frames[repr((signature, definition.args["spec"].sql()))] = definition
+        extremes.append((position, kind, argument, decode))
+    if len(frames) != 1:
+        return
+
+    definition = next(iter(frames.values()))
+    months = years[id(definition.args["spec"])] * 12
+    ordered = definition.args["order"].expressions[0]
+    date = ordered.this
+    partition = definition.args.get("partition_by") or []
+    parts = [f"__p{i}" for i in range(len(partition))]
+    values = [f"__v{i}" for i in range(len(extremes))]
+    start = exp.cast(
+        exp.condition(f"__key - INTERVAL '{months // 12}' YEAR + INTERVAL '1' DAY").transform(
+            lambda node: date.copy() if node.sql() == "__key" else node
+        ),
+        "DATE",
+    )
+
+    def month(value: exp.Expr) -> exp.Expr:
+        template = exp.condition("EXTRACT(YEAR FROM __key) * 12 + EXTRACT(MONTH FROM __key)")
+        return template.transform(lambda node: value.copy() if node.sql() == "__key" else node)
+
+    keyed = exp.select(
+        *plain,
+        *(exp.alias_(part.copy(), alias) for part, alias in zip(partition, parts)),
+        exp.alias_(date.copy(), "__d"),
+        exp.alias_(start.copy(), "__s"),
+        exp.alias_(month(date), "__m"),
+        exp.alias_(month(start), "__sm"),
+        *(
+            exp.alias_(argument.copy(), value)
+            for (_, _, argument, _), value in zip(extremes, values)
+        ),
+    ).from_(source.this.copy())
+    if select.args.get("where"):
+        keyed.set("where", select.args["where"].copy())
+
+    keyed_name, running_name, monthly_name, middle_name, edge_name = (
+        f"{prefix}_{role}" for role in ("keyed", "running", "monthly", "middle", "edge")
+    )
+    same = "IS NOT DISTINCT FROM" if partition_null_safe else "="
+
+    def on(left: str, right: str, *conditions: str) -> str:
+        return " AND ".join([*(f"{left}.{p} {same} {right}.{p}" for p in parts), *conditions])
+
+    def aggregated(table: str) -> list[str]:
+        return [f"{kind}({table}{v}) AS {v}" for (_, kind, _, _), v in zip(extremes, values)]
+
+    order = "DESC" if ordered.args.get("desc") else "ASC"
+    over = f"PARTITION BY {', '.join([*parts, '__m'])} ORDER BY __d {order} NULLS FIRST"
+    running = exp.select(
+        *(exp.column(name.copy()) for name in names),
+        *parts,
+        "__s",
+        "__m",
+        *(f"{kind}({v}) OVER ({over}) AS {v}" for (_, kind, _, _), v in zip(extremes, values)),
+    ).from_(keyed_name)
+    monthly = exp.select(*parts, "__m", *aggregated("")).from_(keyed_name).group_by(*parts, "__m")
+    month_keys = [f"a.{key}" for key in (*parts, "__m")]
+    middle = (
+        exp.select(*month_keys, *aggregated("b."))
+        .from_(f"{monthly_name} AS a")
+        .join(
+            f"{monthly_name} AS b",
+            on=on("b", "a", f"b.__m >= a.__m - {months - 1}", "b.__m < a.__m"),
+            join_type="left",
+        )
+        .group_by(*month_keys)
+    )
+    start_keys = [f"s.{key}" for key in (*parts, "__s")]
+    starts = exp.select(*parts, "__s", "__sm").distinct().from_(keyed_name)
+    edge = (
+        exp.select(*start_keys, *aggregated("p."))
+        .from_(starts.subquery("s"))
+        .join(f"{keyed_name} AS p", on=on("p", "s", "p.__m = s.__sm", "p.__d >= s.__s"))
+        .group_by(*start_keys)
+    )
+
+    items: list[exp.Expr] = [exp.column(name.copy(), table="r") for name in outputs]
+    for (position, kind, _, decode), value in zip(extremes, values):
+        sides = [f"r.{value}", f"m.{value}", f"e.{value}"]
+        rotated = [f"COALESCE({', '.join(sides[i:] + sides[:i])})" for i in range(3)]
+        merged = f"{'GREATEST' if kind == 'MAX' else 'LEAST'}({', '.join(rotated)})"
+        result = exp.condition(merged) if decode is None else _decoded_date(merged, *decode)
+        items[position] = exp.alias_(result, outputs[position].copy())
+
+    rewritten = (
+        exp.select(*items)
+        .from_(f"{running_name} AS r")
+        .join(f"{middle_name} AS m", on=on("m", "r", "m.__m = r.__m"), join_type="left")
+        .join(f"{edge_name} AS e", on=on("e", "r", "e.__s = r.__s"), join_type="left")
+    )
+    with_ = select.args.get("with_")
+    rewritten.set(
+        "with_",
+        exp.With(
+            expressions=[
+                *(with_.expressions if with_ else []),
+                *(
+                    exp.CTE(this=body, alias=exp.TableAlias(this=exp.to_identifier(name)))
+                    for name, body in (
+                        (keyed_name, keyed),
+                        (running_name, running),
+                        (monthly_name, monthly),
+                        (middle_name, middle),
+                        (edge_name, edge),
+                    )
+                ),
+            ],
+            recursive=with_.args.get("recursive") if with_ else None,
+        ),
+    )
+    for key in list(select.args):
+        select.set(key, None)
+    for key, node in list(rewritten.args.items()):
+        select.set(key, node)
+
+
 def range_windows_to_self_join(
     expression: E, copy: bool = True, partition_null_safe: bool = True, dialect: str = ""
 ) -> E:
