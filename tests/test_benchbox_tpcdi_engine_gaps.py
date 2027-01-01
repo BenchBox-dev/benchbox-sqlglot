@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import uuid
 
-from sqlglot import exp, parse_one
+from sqlglot import ErrorLevel, exp, parse_one
 from sqlglot.benchbox.compat import filtered_aggregates_to_conditional, inline_select_aliases
 from sqlglot.benchbox.engine_rewrites import (
     cast_concat_operands_to_text,
@@ -17,6 +17,7 @@ from sqlglot.benchbox.engine_rewrites import (
     ignore_nulls_to_running_group_max,
     insert_cte_inside_query,
     insert_select_cast_to_target,
+    prejoin_distinct_range_lookups,
     interval_range_frames_to_day_offsets,
     lowercase_identifiers,
     materialize_filtered_source,
@@ -2304,6 +2305,184 @@ class TestRebuildKeepingDefinition(unittest.TestCase):
             self.assertEqual(rows("SELECT v FROM t ORDER BY id"), ["a", "b"])
         finally:
             chdb.cleanup()
+
+
+class TestPrejoinDistinctRangeLookups(unittest.TestCase):
+    COLUMNS = {
+        "b": {
+            "id": "INT",
+            "k": "VARCHAR",
+            "ts": "TIMESTAMP",
+            "raw": "VARCHAR",
+            "tz": "TIMESTAMPTZ",
+        },
+        "d": {
+            "sk": "INT",
+            "k": "VARCHAR(15)",
+            "lo": "DATE",
+            "hi": "DATE",
+            "n": "INT",
+            "s": "VARCHAR",
+        },
+    }
+    CTE = "WITH t AS (SELECT b.id, b.k, b.ts FROM b) "
+    BOUNDS = "CAST(t.ts AS DATE) >= d.lo AND CAST(t.ts AS DATE) < d.hi"
+    JOIN = "FROM t JOIN d ON d.k = t.k AND " + BOUNDS
+    QUERY = CTE + "SELECT t.id, d.sk " + JOIN
+
+    def parse_and_rewrite(self, sql, lookups=None):
+        tree = parse_one(sql, read="duckdb")
+        return tree, prejoin_distinct_range_lookups(tree, lookups or {"D": "T"}, self.COLUMNS)
+
+    def assert_unchanged(self, sql, lookups=None):
+        tree, rewritten = self.parse_and_rewrite(sql, lookups)
+        self.assertEqual(rewritten.sql("duckdb"), tree.sql("duckdb"))
+
+    def assert_rewritten(self, sql):
+        tree, rewritten = self.parse_and_rewrite(sql)
+        self.assertNotEqual(rewritten, tree)
+        return rewritten.sql("snowflake", unsupported_level=ErrorLevel.RAISE)
+
+    def test_named_dimension_is_joined_to_distinct_keys(self):
+        self.assertEqual(
+            self.assert_rewritten(self.QUERY),
+            "WITH t AS (SELECT b.id, b.k, b.ts FROM b), __bb_lookup AS (SELECT t.__bb_k0, t.__bb_k1, d.sk "
+            "FROM (SELECT DISTINCT t.k AS __bb_k0, CAST(t.ts AS DATE) AS __bb_k1 FROM t) AS t JOIN d ON "
+            "d.k = t.__bb_k0 AND t.__bb_k1 >= d.lo AND t.__bb_k1 < d.hi) SELECT t.id, d.sk FROM t "
+            "JOIN __bb_lookup AS d ON d.__bb_k0 = t.k AND d.__bb_k1 = CAST(t.ts AS DATE)",
+        )
+
+    def test_types_are_followed_through_star_min_and_insert(self):
+        rewritten = self.assert_rewritten(
+            "INSERT INTO out WITH h AS (SELECT id, MIN(ts) AS first_ts FROM b GROUP BY id), "
+            "t AS (SELECT x.*, h.first_ts FROM b AS x JOIN h ON h.id = x.id) "
+            "SELECT t.id, d.sk FROM t JOIN d ON d.k = t.k AND CAST(t.first_ts AS DATE) >= d.lo "
+            "AND CAST(t.first_ts AS DATE) < d.hi"
+        )
+        self.assertIn("CAST(t.first_ts AS DATE) AS __bb_k1", rewritten)
+
+    def test_the_caller_names_the_dimension_and_its_probe(self):
+        self.assert_unchanged(self.QUERY, {"other": "t"})
+        self.assert_unchanged(self.QUERY, {"d": "other"})
+        once = self.parse_and_rewrite(self.QUERY)[1]
+        self.assertEqual(prejoin_distinct_range_lookups(once, {"d": "t"}, self.COLUMNS), once)
+
+    def test_probe_and_key_types_must_be_known_and_compatible(self):
+        join = "SELECT t.id, d.sk FROM t JOIN d ON d.k = t.k AND CAST(t.ts AS DATE) >= d.lo AND CAST(t.ts AS DATE) < d.hi"
+        for body in (
+            "SELECT b.id, b.k, b.raw AS ts FROM b",
+            "SELECT b.id, b.k, b.tz AS ts FROM b",
+            "SELECT b.id, b.k, CAST(b.raw AS TIMESTAMP) AS ts FROM b",
+            "SELECT b.id, b.id AS k, b.ts FROM b",
+            "SELECT b.id, b.k, b.unlisted AS ts FROM b",
+            "SELECT b.id, b.k, u.ts FROM b JOIN u ON u.id = b.id",
+            "SELECT b.id, b.k, ts FROM b JOIN b AS c ON c.id = b.id",
+        ):
+            with self.subTest(body):
+                self.assert_unchanged(f"WITH t AS ({body}) " + join)
+        for condition in ("d.n = t.k", "d.k = CAST(t.ts AS DATE)", "d.unlisted = t.k"):
+            with self.subTest(condition):
+                self.assert_unchanged(
+                    self.CTE + f"SELECT t.id FROM t JOIN d ON {condition} AND " + self.BOUNDS
+                )
+        self.assert_unchanged(self.QUERY.replace("d.lo", "d.s"))
+
+    def test_other_join_shapes_are_unchanged(self):
+        head = self.CTE + "SELECT t.id, d.sk FROM t JOIN d ON d.k = t.k AND "
+        for sql in (
+            self.CTE + "SELECT t.id, d.sk FROM t LEFT JOIN d ON d.k = t.k AND " + self.BOUNDS,
+            head + "d.n = 1",
+            head + "CAST(t.ts AS DATE) >= d.lo",
+            head + "CAST(t.ts AS DATE) >= d.lo AND CAST(t.ts AS DATE) <= d.hi",
+            head + "t.ts >= d.lo AND t.ts < d.hi",
+            head + self.BOUNDS + " AND d.n = 1",
+            head + "(" + self.BOUNDS + " OR t.id = 1)",
+            self.CTE + "SELECT t.id, d.sk FROM t JOIN d ON " + self.BOUNDS,
+            "SELECT t.id, d.sk " + self.JOIN.replace("FROM t", "FROM b AS t"),
+            self.QUERY + " JOIN u USING (s)",
+            self.QUERY + " NATURAL JOIN u",
+            self.CTE + "SELECT COLUMNS('sk|s') " + self.JOIN,
+        ):
+            with self.subTest(sql):
+                self.assert_unchanged(sql)
+
+    def test_quoted_and_ambiguous_names_are_unchanged(self):
+        for sql in (
+            self.QUERY.replace("t.id", 't."id"'),
+            'WITH "T" AS (SELECT b.id, b.k, RANDOM() AS ts FROM b), t AS (SELECT b.id, b.k, b.ts FROM b) '
+            + "SELECT t.id, d.sk "
+            + self.JOIN.replace("FROM t ", 'FROM "T" AS t '),
+            self.CTE.replace("WITH t", "WITH d AS (SELECT b.id FROM b), t")
+            + "SELECT t.id, d.sk "
+            + self.JOIN,
+            self.CTE + "INSERT INTO out SELECT t.id, d.sk " + self.JOIN,
+        ):
+            with self.subTest(sql):
+                self.assert_unchanged(sql)
+
+    def test_unknowable_dimension_columns_are_unchanged(self):
+        for sql in (
+            "SELECT * " + self.JOIN,
+            "SELECT d.* " + self.JOIN,
+            "SELECT t.id, sk " + self.JOIN,
+            "SELECT t.id, d.sk " + self.JOIN + " ORDER BY id",
+            "SELECT t.id, (SELECT MAX(x.v) FROM x WHERE x.k = d.sk) " + self.JOIN,
+            "SELECT t.id " + self.JOIN + " WHERE EXISTS (SELECT 1 FROM x WHERE x.k = d.sk)",
+        ):
+            with self.subTest(sql):
+                self.assert_unchanged(self.CTE + sql)
+
+    def test_a_source_that_may_not_repeat_is_unchanged(self):
+        for body in (
+            "SELECT b.id, b.k, b.ts FROM b WHERE RANDOM() < 1",
+            "SELECT b.id, b.k, b.ts FROM b WHERE b.ts < CURRENT_TIMESTAMP",
+            "SELECT b.id, b.k, b.ts FROM b LIMIT 10",
+            "SELECT b.id, b.k, b.ts FROM b QUALIFY ROW_NUMBER() OVER (PARTITION BY b.id ORDER BY b.ts) = 1",
+            "SELECT b.id, b.k, b.ts FROM b WHERE MY_UDF(b.k) = 1",
+            "SELECT DISTINCT ON (b.id) b.id, b.k, b.ts FROM b",
+            "SELECT b.id, b.k, b.ts FROM b USING SAMPLE 10",
+            "SELECT b.id, b.k, b.ts FROM b JOIN unlisted AS u ON u.id = b.id",
+        ):
+            with self.subTest(body):
+                self.assert_unchanged(f"WITH t AS ({body}) SELECT t.id, d.sk " + self.JOIN)
+
+    def test_a_source_whose_columns_cannot_be_proven_is_unchanged(self):
+        for body in (
+            "SELECT x.id, x.k, x.ts FROM b AS x(id, raw, ts, k)",
+            "SELECT x.id, x.k, x.ts FROM b AS x JOIN b AS x ON x.id = x.id",
+            "SELECT x.* EXCLUDE (raw) FROM b AS x",
+            "SELECT x.* REPLACE (x.raw AS ts) FROM b AS x",
+            "SELECT x.* RENAME (raw AS ts) FROM b AS x",
+            "SELECT b.id, b.k, b.ts, seq.NEXTVAL AS n FROM b",
+            "SELECT b.id, b.k, b.ts, CURRENT_USER AS n FROM b",
+            "SELECT b.id, b.k, b.ts, b.unlisted FROM b",
+            "SELECT b.id, b.k, b.ts FROM b WHERE b.id IN (SELECT c.id FROM b AS c WHERE c.k = b.k)",
+            "SELECT b.id, b.k, b.ts FROM b UNION ALL SELECT b.id, b.k, b.ts FROM b",
+        ):
+            with self.subTest(body):
+                self.assert_unchanged(f"WITH t AS ({body}) SELECT t.id, d.sk " + self.JOIN)
+        # `b` here is the table: the later entry of that name is not visible to `t`
+        self.assert_unchanged(
+            "WITH t AS (SELECT b.id, b.k, b.ts FROM b), b AS (SELECT t.id FROM t) SELECT t.id, d.sk "
+            + self.JOIN
+        )
+        self.assert_unchanged(self.CTE + "SELECT t.id, d.sk, seq.NEXTVAL " + self.JOIN)
+        self.assert_unchanged(self.CTE + "SELECT t.id, d.unlisted " + self.JOIN)
+
+    def test_without_a_candidate_nothing_is_copied_or_parsed(self):
+        columns = {**self.COLUMNS, "b": {**self.COLUMNS["b"], "unused": "not a type ("}}
+        for sql, lookups in (
+            (self.QUERY, {}),
+            (self.QUERY, {"d": "other"}),
+            (self.QUERY, {"other": "t"}),
+            ("SELECT 1", {"d": "t"}),
+        ):
+            tree = parse_one(sql, read="duckdb")
+            self.assertIs(prejoin_distinct_range_lookups(tree, lookups, columns), tree)
+        tree = parse_one(self.QUERY, read="duckdb")
+        rewritten = prejoin_distinct_range_lookups(tree, {"d": "t"}, columns)
+        self.assertIsNot(rewritten, tree)
+        self.assertEqual(tree, parse_one(self.QUERY, read="duckdb"))
 
 
 if __name__ == "__main__":
