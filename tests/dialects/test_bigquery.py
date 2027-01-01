@@ -3157,6 +3157,34 @@ OPTIONS (
             },
         )
 
+    def test_merge_insert_values_without_column_list(self):
+        for when in (
+            "NOT MATCHED",
+            "NOT MATCHED BY TARGET",
+            "NOT MATCHED AND s.a > 1",
+        ):
+            with self.subTest(when=when):
+                merge = self.parse_one(
+                    f"MERGE INTO t USING s ON t.a = s.a WHEN {when} THEN INSERT VALUES (s.a, s.b)"
+                )
+                insert = merge.args["whens"].expressions[0].args["then"]
+                self.assertIsNone(insert.this)
+                self.assertEqual([e.sql() for e in insert.expression.expressions], ["s.a", "s.b"])
+
+        self.validate_identity(
+            "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN UPDATE SET b = s.b WHEN NOT MATCHED AND s.a > 1 THEN INSERT VALUES (s.a, s.b)"
+        )
+        for insert in (
+            "INSERT ROW",
+            "INSERT (a, b) VALUES (s.a, s.b)",
+            "INSERT (values, b) VALUES (s.a, s.b)",
+        ):
+            with self.subTest(insert=insert):
+                self.validate_identity(
+                    f"MERGE INTO t USING s ON t.a = s.a WHEN NOT MATCHED THEN {insert}"
+                )
+        self.validate_identity("MERGE INTO t USING s ON t.a = s.a WHEN NOT MATCHED THEN INSERT *")
+
     def test_rename_table(self):
         self.validate_all(
             "ALTER TABLE db.t1 RENAME TO db.t2",
