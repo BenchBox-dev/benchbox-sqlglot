@@ -10469,10 +10469,14 @@ class Parser:
                 if this:
                     then: exp.Expr | None = self.expression(exp.Insert(this=this))
                 else:
+                    # A dialect where VALUES is not a keyword, such as BigQuery, would read
+                    # `INSERT VALUES (...)` without a column list as a call to VALUES.
                     then = self.expression(
                         exp.Insert(
                             this=exp.var("ROW")
                             if self._match_text_seq("ROW")
+                            else None
+                            if self._match_text_seq("VALUES", advance=False)
                             else self._parse_value(values=False),
                             expression=self._match_text_seq("VALUES") and self._parse_value(),
                             where=self._parse_where(),

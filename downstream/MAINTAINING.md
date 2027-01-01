@@ -380,6 +380,13 @@ drops the ordering of `PRIMARY KEY` columns (Databricks accepts neither `ASC`/`D
 `databricks-primary-key-ordering`. `tests/test_benchbox_adapter_rewrites_engines.py` proves
 each rewrite on the engines listed in ENGINE-GAPS.md.
 
+`dialect_rewrites.py` also holds the rewrites that replace text substitution in BenchBox adapters:
+`unquote_interval_amounts`, `decimal_literals_to_numeric` and `uppercase_quoted_table_names` for
+BigQuery, `array_join_series_to_range` and `enable_block_position_columns` for ClickHouse, and
+`split_interval_amount_and_unit` for Databend (generated with the Snowflake dialect). The decimal and
+Databend rewrites build `Introducer` nodes to write text their generators cannot, so apply them last.
+A statement parsed as a `Command` is left unchanged by all of them.
+
 `sqlglot/benchbox/ddl.py` follows the same rule for DDL: `DdlOptions` and `SingleStoreKeys` are frozen
 dataclasses, table names, key columns and type names arrive as arguments, and no table of a benchmark
 exists in the fork. The module and `tests/test_benchbox_ddl.py` are the `original` entry `benchbox-ddl`.

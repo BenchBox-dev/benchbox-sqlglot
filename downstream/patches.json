@@ -2,7 +2,7 @@
   "schema": 1,
   "distribution": "benchbox-sqlglot",
   "import_package": "benchbox._vendor.sqlglot",
-  "version": "30.41.0.15",
+  "version": "30.41.0.16",
   "upstream": {
     "repository": "https://github.com/tobymao/sqlglot",
     "tag": "v30.41.0",
@@ -1476,6 +1476,42 @@
       ],
       "reason": "Presto and Trino take the precision and scale of DECIMAL '1.10' from its text: leading zeros do not count and trailing zeros do. The parser dropped both, so DECIMAL '1.1' and DECIMAL '1.2' became the same whole number in GROUP BY, DISTINCT, UNION and SUM. PrestoParser now writes them into the cast type through TYPE_LITERAL_PARSERS, which Trino inherits. Athena and Dune also inherit from Trino but opt out with DECIMAL_LITERAL_SETS_TYPE, because neither was run on a real engine. Explicit casts and text that is not a plain decimal keep their type. Tests cover signs, leading and trailing zeros, precision and scale 38, and the unchanged dialects.",
       "patch": "downstream/patches/presto-decimal-literal-scale.patch"
+    },
+    {
+      "id": "adapter-text-rewrites",
+      "source": "d9a55b5e546ce7f60d8e6bf1e177894b72160254",
+      "status": "original",
+      "depends": [
+        "benchbox-shapes"
+      ],
+      "paths": [
+        "sqlglot/benchbox/dialect_rewrites.py",
+        "tests/test_benchbox_adapter_text_rewrites.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_adapter_text_rewrites"
+      ],
+      "reason": "Rewrites in dialect_rewrites.py (an original file, so no patch is needed) for SQL that BenchBox adapters changed with pattern replacement: unquote_interval_amounts, decimal_literals_to_numeric and uppercase_quoted_table_names for BigQuery, array_join_series_to_range and enable_block_position_columns for ClickHouse, and split_interval_amount_and_unit for Databend, which is generated with the Snowflake dialect. Working on parsed expressions leaves string literals, comments and quoted text as written."
+    },
+    {
+      "id": "bigquery-merge-insert-values",
+      "source": "5a0aca73cf6f641b46e115891ff345d6e09dd841",
+      "status": "carried",
+      "upstream_state": "not_offered",
+      "upstream_reason": "Upstream main (100ae20) still reads BigQuery's MERGE INSERT VALUES as a column list; the fix is a general parser fix and a candidate to offer.",
+      "depends": [
+        "null-ordering-source-semantics",
+        "clickhouse-group-by-all-modifiers"
+      ],
+      "paths": [
+        "sqlglot/parser.py",
+        "tests/dialects/test_bigquery.py"
+      ],
+      "tests": [
+        "tests.dialects.test_bigquery"
+      ],
+      "reason": "BigQuery does not tokenize VALUES as a keyword, so `WHEN NOT MATCHED THEN INSERT VALUES (...)` was read as a call to VALUES in the column list and generated as `INSERT (VALUES(...))`. The MERGE parser now looks for the VALUES word before it reads a column list, which builds the tree other dialects already build. INSERT ROW, INSERT * and column lists, including a column named values, are unchanged.",
+      "patch": "downstream/patches/bigquery-merge-insert-values.patch"
     }
   ]
 }
