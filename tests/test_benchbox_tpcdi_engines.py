@@ -7,6 +7,7 @@ locally each class skips when its engine is not available.
 """
 
 import datetime
+import random
 import tempfile
 import unittest
 from decimal import Decimal
@@ -17,11 +18,13 @@ from sqlglot import exp
 from sqlglot.benchbox.engine_rewrites import (
     arg_extremes_to_array_agg,
     cast_compared_columns,
+    databend_functions,
     exact_decimal_quotients,
     expand_star_exclude,
     ignore_nulls_to_array_agg,
     ignore_nulls_to_running_group_max,
     lowercase_identifiers,
+    prejoin_distinct_range_lookups,
     range_windows_to_self_join,
     strftime_to_date_parts,
     to_timestamp_text_to_cast,
@@ -918,6 +921,148 @@ class TestPostgresTpcdiRewritesOnDuckDB(unittest.TestCase):
             "SELECT * EXCLUDE (s, k), t.* EXCLUDE (g, h, x) FROM t",
             lambda tree: expand_star_exclude(tree, {"t": ["g", "h", "x", "s", "k"]}),
         )
+
+
+class DistinctRangeLookups:
+    SETUP = (
+        "CREATE OR REPLACE TABLE raw (id INT, k VARCHAR, st VARCHAR, ts TIMESTAMP)",
+        "INSERT INTO raw VALUES (1, 'a', 'x', '2020-01-01 00:00'), (2, 'a', 'x', '2020-01-01 23:59'), "
+        "(2, 'a', 'x', '2020-01-01 23:59'), (3, 'a', 'x', '2020-02-01 12:00'), (4, 'b', 'x', '2020-01-15 00:00'), "
+        "(5, NULL, 'x', '2020-01-15 00:00'), (6, 'a', 'x', NULL), (7, 'none', 'x', '2020-01-15 00:00'), "
+        "(8, 'a', 'missing', '2020-01-15 00:00'), (9, 'a', 'x', '2019-12-31 00:00')",
+        "CREATE OR REPLACE TABLE status (id VARCHAR, name VARCHAR)",
+        "INSERT INTO status VALUES ('x', 'Done')",
+        "CREATE OR REPLACE TABLE security (sk INT, company INT, symbol VARCHAR, lo DATE, hi DATE)",
+        "INSERT INTO security VALUES (1, 10, 'a', '2020-01-01', '2020-02-01'), "
+        "(2, 20, 'a', '2020-02-01', '9999-12-31'), (3, 30, 'a', '2020-01-01', '2020-03-01'), "
+        "(3, 30, 'a', '2020-01-01', '2020-03-01'), (4, 40, 'b', NULL, '9999-12-31'), "
+        "(5, 50, 'b', '2020-01-01', NULL), (6, 60, NULL, '2000-01-01', '9999-12-31')",
+    )
+    QUERY = (
+        "WITH history AS (SELECT id, min(ts) AS create_ts FROM raw GROUP BY id), "
+        "trades AS (SELECT t.*, h.create_ts FROM raw AS t JOIN history AS h ON h.id = t.id) "
+        "SELECT t.id, st.name, s.sk, s.company, s.symbol FROM trades AS t "
+        "JOIN status AS st ON st.id = t.st "
+        "JOIN security AS s ON s.symbol = t.k AND CAST(t.create_ts AS DATE) >= s.lo "
+        "AND CAST(t.create_ts AS DATE) < s.hi"
+    )
+
+    COLUMNS = {
+        "raw": {"id": "INT", "k": "VARCHAR", "st": "VARCHAR", "ts": "TIMESTAMP"},
+        "security": {
+            "sk": "INT",
+            "company": "INT",
+            "symbol": "VARCHAR",
+            "lo": "DATE",
+            "hi": "DATE",
+        },
+    }
+
+    def render(self, tree):
+        return tree.sql("duckdb")
+
+    def rewrite(self, query):
+        rewritten = self.render(
+            prejoin_distinct_range_lookups(
+                sqlglot.parse_one(query, read="duckdb"), {"security": "trades"}, self.COLUMNS
+            )
+        )
+        self.assertIn("__bb_lookup", rewritten)
+        return rewritten
+
+
+@requires_engine("databend")
+@requires_engine("duckdb")
+class TestPrejoinDistinctRangeLookupsOnDatabend(DistinctRangeLookups, unittest.TestCase):
+    def render(self, tree):
+        return databend_functions(tree).sql("snowflake")
+
+    def test_rows_match_the_original_join_and_duckdb(self):
+        original = self.render(sqlglot.parse_one(self.QUERY, read="duckdb"))
+        with engines.connect("databend") as databend, engines.connect("duckdb") as duck:
+            for statement in self.SETUP:
+                databend.execute(statement)
+                duck.execute(statement)
+            expected, before, after = (
+                sorted(tuple(map(str, row)) for row in rows)
+                for rows in (
+                    duck.execute(self.QUERY),
+                    databend.execute(original),
+                    databend.execute(self.rewrite(self.QUERY)),
+                )
+            )
+        self.assertEqual(before, expected)
+        self.assertEqual(after, expected)
+        self.assertEqual(len(expected), 12)
+
+
+@requires_engine("duckdb")
+class TestPrejoinDistinctRangeLookupsOnDuckDB(DistinctRangeLookups, unittest.TestCase):
+    def test_rows_columns_and_types_match(self):
+        with engines.connect("duckdb") as duck:
+            for statement in self.SETUP:
+                duck.execute(statement)
+            for query in (self.QUERY, self.QUERY + " WHERE t.id < 3"):
+                rewritten = self.rewrite(query)
+                expected = sorted(duck.execute(query), key=sort_key)
+                self.assertEqual(sorted(duck.execute(rewritten), key=sort_key), expected)
+                self.assertEqual(
+                    duck.execute(f"DESCRIBE {rewritten}"), duck.execute(f"DESCRIBE {query}")
+                )
+            expected = duck.execute(self.QUERY)
+        self.assertEqual(sum(row[0] == 1 for row in expected), 3)
+        self.assertEqual(sum(row[0] == 2 for row in expected), 6)
+        self.assertEqual({row[0] for row in expected}, {1, 2, 3})
+
+    def test_random_versions_with_nulls_overlaps_and_duplicates_match(self):
+        rewritten, matched = self.rewrite(self.QUERY), 0
+        for seed in range(40):
+            rng = random.Random(seed)
+            days = [None, *(f"2020-01-{day:02d}" for day in range(1, 13))]
+            raw = [
+                (
+                    rng.randrange(40),
+                    rng.choice(["a", "b", "none", None]),
+                    rng.choice(["x", "x", "missing"]),
+                    day and f"{day} {rng.choice(['00:00:00', '23:59:59'])}",
+                )
+                for day in rng.choices(days, k=80)
+            ]
+            security = [
+                (
+                    rng.randrange(6),
+                    rng.randrange(3),
+                    rng.choice(["a", "b", None]),
+                    *rng.choices(days, k=2),
+                )
+                for _ in range(14)
+            ]
+            security += rng.sample(security, 4)
+            with self.subTest(seed=seed), engines.connect("duckdb") as duck:
+                for statement in self.SETUP:
+                    duck.execute(statement)
+                for table, rows in (("raw", raw), ("security", security)):
+                    duck.execute(f"DELETE FROM {table}")
+                    values = ", ".join(
+                        "(" + ", ".join("NULL" if v is None else repr(v) for v in row) + ")"
+                        for row in rows
+                    )
+                    duck.execute(f"INSERT INTO {table} VALUES {values}")
+                expected = sorted(duck.execute(self.QUERY), key=sort_key)
+                self.assertEqual(sorted(duck.execute(rewritten), key=sort_key), expected)
+                matched += len(expected)
+        self.assertGreater(matched, 500)
+
+    def test_a_conversion_error_inside_the_source_is_still_raised(self):
+        query = self.QUERY.replace(
+            "trades AS (SELECT t.*,", "trades AS (SELECT CAST(t.k AS INT) AS n, t.*,"
+        )
+        with engines.connect("duckdb") as duck:
+            for statement in self.SETUP:
+                duck.execute(statement)
+            for sql in (query, self.rewrite(query)):
+                with self.assertRaisesRegex(Exception, "Conversion"):
+                    duck.execute(sql.replace("SELECT t.id,", "SELECT t.n, t.id,"))
 
 
 @requires_engine("chdb")
