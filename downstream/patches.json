@@ -1476,6 +1476,22 @@
       ],
       "reason": "Presto and Trino take the precision and scale of DECIMAL '1.10' from its text: leading zeros do not count and trailing zeros do. The parser dropped both, so DECIMAL '1.1' and DECIMAL '1.2' became the same whole number in GROUP BY, DISTINCT, UNION and SUM. PrestoParser now writes them into the cast type through TYPE_LITERAL_PARSERS, which Trino inherits. Athena and Dune also inherit from Trino but opt out with DECIMAL_LITERAL_SETS_TYPE, because neither was run on a real engine. Explicit casts and text that is not a plain decimal keep their type. Tests cover signs, leading and trailing zeros, precision and scale 38, and the unchanged dialects.",
       "patch": "downstream/patches/presto-decimal-literal-scale.patch"
+    },
+    {
+      "id": "adapter-text-rewrites",
+      "source": "d9a55b5e546ce7f60d8e6bf1e177894b72160254",
+      "status": "original",
+      "depends": [
+        "benchbox-shapes"
+      ],
+      "paths": [
+        "sqlglot/benchbox/dialect_rewrites.py",
+        "tests/test_benchbox_adapter_text_rewrites.py"
+      ],
+      "tests": [
+        "tests.test_benchbox_adapter_text_rewrites"
+      ],
+      "reason": "Rewrites in dialect_rewrites.py (an original file, so no patch is needed) for SQL that BenchBox adapters changed with pattern replacement: unquote_interval_amounts, decimal_literals_to_numeric and uppercase_quoted_table_names for BigQuery, array_join_series_to_range and enable_block_position_columns for ClickHouse, and split_interval_amount_and_unit for Databend, which is generated with the Snowflake dialect. Working on parsed expressions leaves string literals, comments and quoted text as written."
     }
   ]
 }
