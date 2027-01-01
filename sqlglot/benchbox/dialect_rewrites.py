@@ -477,11 +477,24 @@ def unquote_interval_amounts(expression: E, copy: bool = True) -> E:
     return expression
 
 
-def decimal_literals_to_numeric(expression: E, copy: bool = True) -> E:
-    """Write every unquoted decimal number as a BigQuery ``NUMERIC '...'`` literal.
+def _exact_numeric_type(number: str) -> str | None:
+    integer, fraction = number.split(".")
+    integer_digits, scale = len(integer.lstrip("0")), len(fraction.rstrip("0"))
+    if integer_digits <= 29 and scale <= 9:
+        return "NUMERIC"
+    if integer_digits <= 38 and scale <= 38:
+        return "BIGNUMERIC"
+    return None
 
-    BigQuery reads ``0.05`` as ``FLOAT64``; ``NUMERIC '0.05'`` is exact. Integers, numbers with an
-    exponent, strings and literals that already have a type are left alone. ``.5`` is parsed as
+
+def decimal_literals_to_numeric(expression: E, copy: bool = True) -> E:
+    """Write every unquoted decimal number as an exact BigQuery ``NUMERIC '...'`` literal.
+
+    BigQuery reads ``0.05`` as ``FLOAT64``; ``NUMERIC '0.05'`` is exact. A number with more than 29
+    integer or 9 fractional digits becomes ``BIGNUMERIC``, and one that does not fit that type
+    either is left alone. So are integers, numbers with an exponent, strings, literals that already
+    have a type, and the quantile and weight of ``APPROX_QUANTILE``, which the generator needs as
+    plain numbers. ``.5`` is parsed as
     ``0.5`` and so is rewritten too. The result is meant for generation: the typed literal is an
     ``Introducer`` node, which type annotation does not know, so apply the rewrite last.
 
@@ -497,7 +510,12 @@ def decimal_literals_to_numeric(expression: E, copy: bool = True) -> E:
     for node in list(expression.find_all(exp.Literal)):
         if node.is_string or not _DECIMAL_NUMBER.fullmatch(node.this):
             continue
-        typed = exp.Introducer(this=exp.var("NUMERIC"), expression=exp.Literal.string(node.this))
+        if isinstance(node.parent, exp.ApproxQuantile) and node.arg_key in ("quantile", "weight"):
+            continue
+        numeric_type = _exact_numeric_type(node.this)
+        if numeric_type is None:
+            continue
+        typed = exp.Introducer(this=exp.var(numeric_type), expression=exp.Literal.string(node.this))
         typed.comments = node.comments
         if node is expression:
             return typed  # type: ignore[return-value]

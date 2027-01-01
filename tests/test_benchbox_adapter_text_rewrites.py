@@ -93,6 +93,29 @@ class TestDecimalLiteralsToNumeric(Case):
     def test_other_literals_are_kept(self):
         self.unchanged("SELECT 1, 1e-3, 1.5e3, '2.5', NUMERIC '0.05', CAST(a AS NUMERIC(10, 2))")
 
+    def test_type_fits_the_number(self):
+        for number, numeric_type in (
+            ("0.123456789", "NUMERIC"),
+            ("0.1234567890", "NUMERIC"),
+            ("0.1234567891", "BIGNUMERIC"),
+            ("0.0000033333", "BIGNUMERIC"),
+            (f"{'9' * 29}.5", "NUMERIC"),
+            (f"{'9' * 30}.5", "BIGNUMERIC"),
+            (f"{'9' * 38}.{'9' * 38}", "BIGNUMERIC"),
+        ):
+            with self.subTest(number=number):
+                self.check(f"SELECT {number}", f"SELECT {numeric_type} '{number}'")
+        for number in (f"{'9' * 39}.5", f"0.{'1' * 39}"):
+            with self.subTest(number=number):
+                self.unchanged(f"SELECT {number}")
+
+    def test_approx_quantile_is_still_lowered(self):
+        query = parse_one("SELECT APPROX_QUANTILE(x * 0.5, 0.95) FROM t", read="duckdb")
+        self.assertEqual(
+            decimal_literals_to_numeric(query).sql("bigquery"),
+            "SELECT APPROX_QUANTILES(x * NUMERIC '0.5', 20)[19] FROM t",
+        )
+
 
 class TestUppercaseQuotedTableNames(Case):
     dialect = "bigquery"
