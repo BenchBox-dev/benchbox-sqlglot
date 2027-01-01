@@ -174,6 +174,18 @@ class TestArrayJoinSeriesToRange(Case):
             "SELECT arrayJoin(GENERATE_SERIES(-5, -1)) AS x", "SELECT arrayJoin(range(-5, 0)) AS x"
         )
 
+    def test_end_exclusive_series_keeps_its_bound(self):
+        for series, expected in (
+            ("RANGE(1, 10)", "range(1, 10)"),
+            ("GENERATE_SERIES(1, 10)", "range(1, 11)"),
+        ):
+            with self.subTest(series=series):
+                query = parse_one(f"SELECT UNNEST({series})", read="duckdb")
+                self.assertEqual(
+                    array_join_series_to_range(query).sql("clickhouse"),
+                    f"SELECT arrayJoin({expected})",
+                )
+
     def test_literal_and_comment_are_kept(self):
         self.check(
             "SELECT 'arrayJoin(generate_series(1, 2))', arrayJoin(generate_series(1, 2)) "

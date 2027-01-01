@@ -567,7 +567,8 @@ def array_join_series_to_range(expression: E, copy: bool = True) -> E:
     """Write ``arrayJoin(generate_series(lo, hi))`` as ``arrayJoin(range(lo, hi + 1))``.
 
     ClickHouse has no scalar ``generate_series``; ``range`` excludes its upper bound. Only integer
-    literal bounds without a step are rewritten.
+    literal bounds without a step are rewritten. A series that already excludes its end, such as
+    DuckDB's ``RANGE(1, 10)``, keeps its upper bound.
 
     Args:
         expression: the expression to rewrite.
@@ -586,7 +587,8 @@ def array_join_series_to_range(expression: E, copy: bool = True) -> E:
         high = _integer_value(series.args.get("end"))
         if _integer_value(low) is None or high is None:
             continue
-        call = exp.Anonymous(this="range", expressions=[low, exp.Literal.number(high + 1)])
+        stop = high if series.args.get("is_end_exclusive") else high + 1
+        call = exp.Anonymous(this="range", expressions=[low, exp.Literal.number(stop)])
         call.comments = series.comments
         series.replace(call)
     return expression
